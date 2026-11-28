@@ -1,12 +1,15 @@
 // Настройки → Аккаунты (макет A1): у каждого аккаунта среды — модели (из Claude Code или ручной список для шлюзов),
 // модель и усилие по умолчанию, разрешён ли ultracode. Токены и env сюда не ходят — правится только описание.
-// Карточки сворачиваются (длинные списки моделей Anthropic), скрытые модели — под «Скрытые · N»,
-// свои модели — та же модель с другим окном контекста (glm-5.3@400k).
+// Карточки сворачиваются (длинные списки моделей Anthropic), скрытые модели — под «Скрытые · N».
+// Автокомпакт (владелец 28.11: «не понял, как настраивать — надо у сессии и у моделей»): в строке модели кнопка
+// «авто» — своё окно модели; ниже — окно остальным моделям аккаунта; у сессии своё — вкладка «Контекст».
+// «Своя модель» (та же модель ещё раз в списке, с другим окном) осталась для старых записей — под ссылкой.
 import { useEffect, useState } from 'react';
 import type { EnvId, ProfileInfo, SupervisorClient, ClientSet } from '../supervisor';
 import { CmdError, envLabel, profileLabel } from '../supervisor';
-import { highOptions, normalOptions } from '../lib/outputLimit';
-import { compactOptions } from '../lib/compactWindow';
+import { highOptions, normalOptions, tokensLabel } from '../lib/outputLimit';
+import { compactOptions, withModelWindow } from '../lib/compactWindow';
+import { CompactChip } from './CompactChip';
 import { UsageBars, UsageMini } from './UsageBars';
 import { EFFORT_LABEL, EFFORT_ORDER, addCustomModel, addManualModel, baseModelId, ctxLabel, customLabel, effortRange, findModel, type EffortLevel, type ModelChoice } from '../lib/modelsModel';
 import { hiddenModels, setModelHidden, subscribeHidden } from '../lib/modelVisibility';
@@ -85,6 +88,8 @@ function AccountCard({ p, client, env, onLogin, open, onToggle }: {
   const [err, setErr] = useState('');
   const [draft, setDraft] = useState('');
   const [showHidden, setShowHidden] = useState(false);
+  // форма «своя модель» (ещё одна запись той же модели со своим окном) — раскрыта ссылкой
+  const [showCustomAdd, setShowCustomAdd] = useState(false);
   // своя модель: база, окно в K, подпись
   const [cBase, setCBase] = useState('');
   const [cK, setCK] = useState('');
@@ -142,6 +147,15 @@ function AccountCard({ p, client, env, onLogin, open, onToggle }: {
             onClick={(e) => { e.preventDefault(); void toggleLong(m.id); }}
           >1M</button>
         )}
+      {p.compact !== undefined && (
+        <CompactChip
+          value={p.compact[m.id]}
+          above={{ source: p.compactWindow !== undefined ? 'account' : 'claude', ...(p.compactWindow !== undefined ? { window: p.compactWindow } : {}) }}
+          disabled={busy !== ''}
+          modelName={m.id}
+          onChange={(w) => void save({ compact: withModelWindow(p.compact, m.id, w) })}
+        />
+      )}
       {p.model === m.id && <span className="acct-def">по умолчанию</span>}
       <button
         type="button"
@@ -189,12 +203,18 @@ function AccountCard({ p, client, env, onLogin, open, onToggle }: {
         <div className="dim acct-note">обновлено {new Date(p.modelsAt).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</div>
       )}
 
+      {p.compact !== undefined && (
+        <div className="dim acct-note">В строке модели: <b>1M</b> — контекст модели, <b>авто</b> — её окно автокомпакта («—» — решает Claude Code; нажмите, чтобы задать своё: больше 200K включает 1M). Когда контекст доходит до окна, Claude Code сжимает историю — сессия не жжёт лимиты на огромном контексте (на 1M ставят 400–600K).</div>
+      )}
       <div className="acct-models" role="radiogroup" aria-label={`Модель по умолчанию · ${profileLabel(p)}`}>
         {custom.map((c) => (
           <label key={c.id} className={`acct-model ${p.model === c.id ? 'on' : ''}`}>
             <input type="radio" name={`def-${p.name}`} checked={p.model === c.id} disabled={busy !== ''} onChange={() => void save({ model: c.id })} />
             <span className="acct-mname">{customLabel(c)}{c.label ? <span className="dim mono"> {c.base}</span> : null}</span>
             <span className="acct-tag" data-tip={`Своя модель: ${c.base}${c.ctx > 200_000 ? ' с 1M' : ''}, Claude Code сжимает переписку, дойдя до ${ctxLabel(c.ctx)} токенов`}>своя</span>
+            <span className="acct-compact on is-fixed" data-tip={`Окно автокомпакта задано в самой записи — ${tokensLabel(c.ctx)}. Теперь удобнее кнопкой «авто» в строке самой модели: задайте его там, а эту запись уберите`}>
+              <span className="dim">авто</span> {tokensLabel(c.ctx)}
+            </span>
             {p.model === c.id && <span className="acct-def">по умолчанию</span>}
             <button
               type="button"
@@ -218,6 +238,7 @@ function AccountCard({ p, client, env, onLogin, open, onToggle }: {
           </button>
         )}
         {showHidden && hiddenList.map(modelRow)}
+        {showCustomAdd && (
         <form
           className="field-inline acct-add acct-custom-add"
           onSubmit={(e) => { e.preventDefault(); if (nextCustom) { void save({ custom: nextCustom }); setCBase(''); setCK(''); setCLabel(''); } }}
@@ -230,6 +251,10 @@ function AccountCard({ p, client, env, onLogin, open, onToggle }: {
           <input placeholder="название — необязательно" value={cLabel} onChange={(e) => setCLabel(e.target.value)} aria-label="Название своей модели" />
           <button className="btn sm" type="submit" disabled={!nextCustom || busy !== ''} data-tip="Окно 100–1000K. Появится в выборе модели этого аккаунта">Добавить</button>
         </form>
+        )}
+        <button type="button" className="acct-more acct-custom-toggle" aria-expanded={showCustomAdd} onClick={() => setShowCustomAdd((v) => !v)} data-tip="Та же модель ещё раз в списке выбора, со своим окном автокомпакта — например, «короткий» и «длинный» варианты. Обычному случаю хватает кнопки «авто» в строке модели">
+          <Icon name={showCustomAdd ? 'chevronDown' : 'chevronRight'} size={14} /> <span className="dim">+ свой вариант модели (другое окно)</span>
+        </button>
         {manual && (
           <form className="field-inline acct-add" onSubmit={(e) => { e.preventDefault(); if (next) { void save({ models: next }); setDraft(''); } }}>
             <input className="mono" placeholder="идентификатор, например glm-5.3-air" value={draft} onChange={(e) => setDraft(e.target.value)} />
@@ -263,12 +288,16 @@ function AccountCard({ p, client, env, onLogin, open, onToggle }: {
       </div>
       <div className="dim acct-note">Сколько модель может написать за один ответ вместе с размышлениями. На xhigh и max модель думает дольше — 32K обрезает размышления. Идущим сессиям применяется сразу.</div>
       <div className="acct-row">
-        <span>Автокомпакт</span>
-        <select aria-label="Окно автокомпакта по умолчанию" value={p.compactWindow ?? ''} disabled={busy !== ''} onChange={(e) => void save({ compactWindow: e.target.value === '' ? null : Number(e.target.value) })}>
-          {compactOptions(p.compactWindow).map((o) => <option key={o.label} value={o.value ?? ''}>{o.label}</option>)}
+        <span>Автокомпакт остальным моделям</span>
+        <select aria-label="Окно автокомпакта моделям без своего" value={p.compactWindow ?? ''} disabled={busy !== ''} onChange={(e) => void save({ compactWindow: e.target.value === '' ? null : Number(e.target.value) })}>
+          {compactOptions(p.compactWindow, 'как у Claude Code').map((o) => <option key={o.label} value={o.value ?? ''}>{o.label}</option>)}
         </select>
       </div>
-      <div className="dim acct-note">Когда контекст подходит к этому окну, Claude Code сжимает историю. Для моделей с окном 1M (glm) — 400–600K, чтобы сессия не жгла лимиты на огромном контексте. У сессии можно задать своё — во вкладке «Контекст».</div>
+      <div className="dim acct-note">
+        Когда контекст подходит к окну, Claude Code сжимает переписку в выжимку — сессия не жжёт лимиты на огромном контексте (для моделей с окном 1M — 400–600K).
+        Здесь — моделям{p.compact !== undefined ? ', у которых нет своего окна (кнопка «авто» в строке модели)' : ''}; у каждой сессии своё — вкладка «Контекст».
+        {!p.compactWindow && ' «Как у Claude Code» — сжатие у края окна модели.'}
+      </div>
       {p.usageSource !== undefined && (
         <>
           <label className="acct-row acct-check">

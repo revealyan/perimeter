@@ -15,7 +15,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { carryTranscript, readTranscriptItems, retargetTranscript, transcriptPath, writeTranscript } from './transcript.js';
 import type { ThinkingStore } from './thinkingStore.js';
 import { usageFromRateLimit } from './usage.js';
-import { BASE_PROFILE, KEY_TEMPLATES, ProfileRegistry, accountEnv, explicitConfigDir, gatewayModels, keyVar, profileConfigDir, profileFromTemplate, usesKey, usesSubToken, type ModelsFrom, type Profile } from './profiles.js';
+import { BASE_PROFILE, KEY_TEMPLATES, ProfileRegistry, accountEnv, explicitConfigDir, gatewayModels, keyVar, profileConfigDir, profileFromTemplate, usesKey, usesSubToken, type CompactSource, type ModelsFrom, type Profile } from './profiles.js';
 import { ACCOUNT_KEY_MARK, globalConfigFile, mcpAdd, mcpList, mcpRemove, mergeMcp, readUserMcp, validateMcp, withAccountKey, type McpConfig, type McpDeps, type McpServerInfo, type McpStatus } from './mcp.js';
 import { McpSharedStore, ZAI_KEY_HOST, ZAI_MCP_PRESET, accountKeyOf, configFor, gatewayHostOf, isZaiGateway, rekeyConfig, templateOf, toMcpConfig, type StoredMcp } from './mcpShared.js';
 import { searchCatalog, type CatalogDeps } from './mcpCatalog.js';
@@ -33,6 +33,12 @@ import {
   type Cmd, type EffortLevel, type Event, type Frame, type ModelInfoFrame, type Reply, type UsageInfo,
 } from '@perimeter/protocol';
 import type { SessionManager, SessionCreateOptions, SessionInfo } from './session/manager.js';
+
+/** Сводка сессии для клиента: как SessionInfo, аккаунт — внешним именем, плюс чьё окно автокомпакта у сессии. */
+export type PublicSession = Omit<SessionInfo, 'profile'> & {
+  profile?: string;
+  autoCompact: CompactSource & { inherited: CompactSource };
+};
 import { RingBuffer } from './ringbuffer.js';
 import { SUPERVISOR_VERSION } from './version.js';
 
@@ -673,7 +679,7 @@ export class WssServer {
         const defBefore = this.profiles.get(f.profile)?.model;
         // ключ до смены: его копии в MCP других аккаунтов (набор z.ai и т. п.) заменим новым
         const keyBefore = f.apiKey !== undefined ? this.accountKey(f.profile) : undefined;
-        const live = f.long !== undefined || f.custom !== undefined || f.compactWindow !== undefined
+        const live = f.long !== undefined || f.custom !== undefined || f.compact !== undefined || f.compactWindow !== undefined
           ? this.manager.list()
             .filter((s) => s.profile === internalName && s.state !== 'dead')
             .map((s) => ({ s, was: this.profiles.launchSession(internalName, s.model ?? defBefore, s.compactWindow) }))
@@ -686,6 +692,7 @@ export class WssServer {
             ...(f.model !== undefined ? { model: f.model } : {}),
             ...(f.long !== undefined ? { long: f.long } : {}),
             ...(f.custom !== undefined ? { custom: f.custom } : {}),
+            ...(f.compact !== undefined ? { compact: f.compact } : {}),
             ...(f.defaultEffort !== undefined ? { defaultEffort: f.defaultEffort } : {}),
             ...(f.ultracode !== undefined ? { ultracode: f.ultracode } : {}),
             ...(f.delegate !== undefined ? { delegate: f.delegate } : {}),
@@ -1620,24 +1627,8 @@ export class WssServer {
       v: PROTOCOL_VERSION, ts: Date.now(), seq: 0,
       type: 'event:hello',
       server: { version: SUPERVISOR_VERSION, uptimeMs: Date.now() - this.startedAt },
-      sessions: this.manager.list().map((s) => {
-        const profile = this.profiles.external(s.profile);
-        return {
-          id: s.id, name: s.name, state: s.state,
-          ...(s.needs !== null && s.needs !== undefined ? { needs: s.needs } : {}),
-          ...(s.model !== undefined ? { model: s.model } : {}),
-          ...(s.permissionMode !== undefined ? { permissionMode: s.permissionMode } : {}),
-          ...(profile !== undefined ? { profile } : {}),
-          ...(s.projectId !== undefined ? { projectId: s.projectId } : {}),
-          ...(s.archived !== undefined ? { archived: s.archived } : {}),
-          ...(s.effort !== undefined ? { effort: s.effort } : {}),
-          ...(s.ultracode === true ? { ultracode: true } : {}),
-          ...(s.parentSessionId !== undefined ? { parentSessionId: s.parentSessionId } : {}),
-          ...(s.agentOf !== undefined ? { agentOf: s.agentOf } : {}),
-          ...(s.movedTo !== undefined ? { movedTo: s.movedTo } : {}),
-          ...(s.movedFrom !== undefined ? { movedFrom: s.movedFrom } : {}),
-        };
-      }),
+      // та же сводка, что в session.list и ack настроек (одним местом — иначе hello терял поля, напр. compactWindow)
+      sessions: this.manager.list().map((s) => this.publicSession(s)),
       profiles: this.profiles.infos(),
       ...((this.projects?.list().length ?? 0) > 0 ? { projects: this.projects!.list() } : {}),
       ...(this.pool ? { pool: { warm: this.pool.warm, target: this.pool.target } } : {}),
@@ -2029,11 +2020,17 @@ export class WssServer {
   }
 
   /** Сессия для клиента: профиль под внешним именем (без профиля = аккаунт supervisor'а `default`). */
-  private publicSession(s: SessionInfo | undefined): SessionInfo | undefined {
+  private publicSession(s: SessionInfo | undefined): PublicSession | undefined {
     if (!s) return s;
     const { profile: internal, ...rest } = s;
     const profile = this.profiles.external(internal);
-    return { ...rest, ...(profile !== undefined ? { profile } : {}) };
+    // каким окном автокомпакта сессия запустится следующим процессом и чьё оно — клиенту не пересчитывать;
+    // модель как при запуске: своя, иначе умолчание аккаунта (applyProfile)
+    const model = rest.model ?? this.profiles.get(profile)?.model;
+    return { ...rest, ...(profile !== undefined ? { profile } : {}), autoCompact: {
+      ...this.profiles.compactSource(internal, model, rest.compactWindow),
+      inherited: this.profiles.compactSource(internal, model),
+    } };
   }
 
   /** Папки Claude Code всех аккаунтов (внешние имена) — где искать транскрипты. */

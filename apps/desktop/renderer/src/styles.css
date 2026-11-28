@@ -221,6 +221,20 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
   border: 1px solid var(--line); border-radius: var(--radius);
   color: var(--fg-2); font-size: var(--fs-sm); background: var(--surface);
 }
+/* сжатие контекста: разделитель ленты с цифрами; изложение — под кнопкой */
+.compact-line-wrap { margin: 14px 0 12px; }
+.compact-line { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: var(--fs-sm); color: var(--fg-2); }
+.compact-rule { flex: 1 1 0; min-width: 16px; height: 1px; background: linear-gradient(90deg, transparent, var(--line-strong)); }
+.compact-rule:last-child { background: linear-gradient(90deg, var(--line-strong), transparent); }
+.compact-label { display: inline-flex; align-items: center; gap: 6px; flex: none; font-weight: 600; color: var(--accent-hi); }
+.compact-meta { flex: none; font-size: var(--fs-xs); color: var(--dim); }
+.compact-err { flex: 1 1 auto; min-width: 0; font-size: var(--fs-xs); color: var(--warn); overflow-wrap: anywhere; }
+.compact-line-wrap.bad .compact-label { color: var(--warn); }
+.compact-toggle { display: inline-flex; align-items: center; gap: 4px; margin: 6px 0 0; padding: 2px 6px; border-radius: var(--radius); font-size: var(--fs-xs); color: var(--dim); }
+.compact-toggle:hover { color: var(--fg); background: var(--hover); }
+.compact-summary { margin-top: 6px; padding: 10px 14px; border-left: 2px solid var(--line-strong); border-radius: 0 var(--radius) var(--radius) 0; background: var(--surface); color: var(--fg-2); font-size: var(--fs-sm); max-height: 420px; overflow: auto; }
+.compact-summary .md > :first-child { margin-top: 0; }
+.compact-summary .md > :last-child { margin-bottom: 0; }
 /* метка среды на карточке/строке, когда в списке обе среды */
 .env-tag {
   display: inline-flex; align-items: center; gap: 4px; height: 16px; padding: 0 4px; flex: none;
@@ -1005,6 +1019,13 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .acct-more { display: flex; align-items: center; gap: 4px; width: 100%; background: none; border: none; border-top: 1px solid var(--line); padding: 6px 10px; color: var(--fg-2); font: inherit; font-size: var(--fs-sm); cursor: pointer; text-align: left; }
 .acct-more:hover { background: var(--hover); }
 /* своя модель: окно контекста меткой */
+.sb-own { color: var(--accent-hi); }
+.acct-compact { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 4px; border: 1px solid var(--line-strong); background: transparent; color: var(--fg-2); font-size: var(--fs-xs); font-weight: 600; cursor: pointer; white-space: nowrap; }
+.acct-compact:hover:not(:disabled):not(.is-fixed) { color: var(--fg); border-color: var(--fg-2); }
+.acct-compact.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-hi); }
+.acct-compact.is-fixed { cursor: default; font-weight: 500; }
+.acct-compact-select { flex: none; height: 24px; padding: 0 4px; font-size: var(--fs-xs); }
+.acct-custom-toggle { align-self: flex-start; border: 0; background: transparent; }
 .acct-tag { flex: none; font-size: var(--fs-xs); color: var(--accent-hi); background: var(--accent-soft); border-radius: 4px; padding: 2px 8px; white-space: nowrap; }
 .acct-custom-add { align-items: center; }
 .acct-add input.acct-ctx { flex: none; width: 72px; }

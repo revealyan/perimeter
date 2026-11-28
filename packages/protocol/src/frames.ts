@@ -53,6 +53,13 @@ const sessionSummary = z.object({
   ultracode: z.boolean().optional(), // ultracode включён для сессии
   /** окно автокомпакта сессии (autoCompactWindow, токены); нет — модели/аккаунта */
   compactWindow: z.number().int().optional(),
+  /** каким окном автокомпакта сессия запустится следующим процессом и чьё оно: сессия → модель → аккаунт → сам Claude Code */
+  autoCompact: z.object({
+    source: z.enum(['session', 'model', 'account', 'claude']),
+    window: z.number().int().optional(),
+    /** что действовало бы без своего окна сессии: модель → аккаунт → Claude Code */
+    inherited: z.object({ source: z.enum(['model', 'account', 'claude']), window: z.number().int().optional() }),
+  }).optional(),
   /** сессия-воркер: id родительской сессии (сквозной сабагент по аккаунтам); нет — обычная сессия */
   parentSessionId: z.string().uuid().optional(),
   /** чем порождена (имя инструмента делегирования); справочно для UI */
@@ -108,6 +115,9 @@ export function parseCustomModelId(id: string | undefined): { base: string; ctx:
   return ctx >= CTX_MIN && ctx <= CTX_MAX ? { base: m[1]!, ctx } : null;
 }
 
+/** Окно автокомпакта в токенах (границы — как у Claude Code: 20K…10M). */
+export const compactTokens = z.number().int().min(20_000).max(10_000_000);
+
 /** Профиль аккаунта (мультиакк): окружение для субпроцесса claude. */
 export const profileInfo = z.object({
   name: z.string(),
@@ -143,7 +153,9 @@ export const profileInfo = z.object({
   tasks: z.boolean().optional(),
   /** моделям без сведений об усилии (шлюз не сообщает) — стандартные уровни; по умолчанию: шлюзы — да */
   effortFallback: z.boolean().optional(),
-  /** окно автокомпакта по умолчанию у сессий аккаунта (токены); нет — как у модели */
+  /** автокомпакт по моделям аккаунта: id модели → окно (токены); нет записи — окно аккаунта, затем как у Claude Code */
+  compact: z.record(z.string().min(1).max(220), compactTokens).optional(),
+  /** окно автокомпакта остальным моделям аккаунта (токены); нет — как у Claude Code */
   compactWindow: z.number().int().optional(),
   /** показывать лимиты аккаунта (usage); по умолчанию — где источник есть (подписка Claude, z.ai) */
   usage: z.boolean().optional(),
@@ -315,8 +327,10 @@ export const cmdProfileUpdate = cmdBase.extend({
   tasks: z.boolean().optional(),
   /** стандартные уровни усилия моделям без сведений */
   effortFallback: z.boolean().optional(),
-  /** окно автокомпакта по умолчанию у сессий аккаунта; null — убрать */
-  compactWindow: z.number().int().min(20_000).max(10_000_000).nullable().optional(),
+  /** автокомпакт по моделям (вся карта); пустой — убрать все */
+  compact: z.record(z.string().min(1).max(220), compactTokens).optional(),
+  /** окно автокомпакта остальным моделям аккаунта; null — убрать */
+  compactWindow: compactTokens.nullable().optional(),
   /** показывать лимиты аккаунта */
   usage: z.boolean().optional(),
   /** новый ключ API аккаунта — только запись (в env профиля); обратно не отдаётся */
@@ -788,6 +802,10 @@ export const eventTurnResult = eventBase.extend({
   numTurns: z.number().int().nonnegative().optional(),
   durationMs: z.number().int().nonnegative().optional(),
   permissionDenials: z.number().int().nonnegative().optional(),
+  /** ход кончился ошибкой API (SDK is_error): текст ошибки — в result; иначе ход прошёл (пусть и без ответа — /compact) */
+  isError: z.boolean().optional(),
+  /** HTTP-статус ошибки API; null — без ответа */
+  apiErrorStatus: z.number().int().nullable().optional(),
 });
 
 export const eventSubagentStart = eventBase.extend({
@@ -859,6 +877,22 @@ export const eventApiRetry = eventBase.extend({
   delayMs: z.number().int().nonnegative(),
   status: z.number().int().nullable(),
   error: z.string(),
+});
+
+/**
+ * Сжатие контекста (/compact или автосжатие; SDK system/status compacting и system/compact_boundary).
+ * start — пошло; done — готово: сколько токенов было и стало, за сколько; failed — не вышло (error);
+ * summary — изложение, которое агент видит дальше вместо ранней истории (к последнему сжатию).
+ */
+export const eventContextCompact = eventBase.extend({
+  type: z.literal('event:context.compact'),
+  phase: z.enum(['start', 'done', 'failed', 'summary']),
+  trigger: z.enum(['manual', 'auto']).optional(),
+  preTokens: z.number().int().nonnegative().optional(),
+  postTokens: z.number().int().nonnegative().optional(),
+  durationMs: z.number().int().nonnegative().optional(),
+  error: z.string().optional(),
+  summary: z.string().optional(),
 });
 
 /** Окно лимита аккаунта (как /usage в Claude Code): сколько использовано, когда сбросится. */
@@ -1066,7 +1100,7 @@ export const EventSchema = z.discriminatedUnion('type', [
   eventHello, eventSessionState, eventSessionCreated, eventSessionInit, eventMessageAssistant,
   eventStreamDelta, eventMessageUser, eventPermissionRequest, eventPermissionResult,
   eventTurnResult, eventSubagentStart, eventSubagentMessage, eventSubagentStop, eventError,
-  eventTermOutput, eventTermExit, eventProfiles, eventApiRetry,
+  eventTermOutput, eventTermExit, eventProfiles, eventApiRetry, eventContextCompact,
   eventRbFrame, eventRbState, eventRbExit, eventProfileLogin, eventUsage,
 ]);
 export type Event = z.infer<typeof EventSchema>;
@@ -1083,7 +1117,7 @@ export const KNOWN_EVENT_TYPES: readonly string[] = [
   'event:stream.delta', 'event:message.user', 'event:permission.request', 'event:permission.result',
   'event:turn.result', 'event:subagent.start', 'event:subagent.message', 'event:subagent.stop',
   'event:error',
-  'event:term.output', 'event:term.exit', 'event:profiles', 'event:api.retry',
+  'event:term.output', 'event:term.exit', 'event:profiles', 'event:api.retry', 'event:context.compact',
   'event:rb.frame', 'event:rb.state', 'event:rb.exit', 'event:profile.login', 'event:usage',
 ] as const;
 

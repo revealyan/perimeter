@@ -204,3 +204,78 @@ describe('engine+manager: маппинг SDK → протокол', () => {
     expect(fake.interrupted).toBe(1);
   });
 });
+
+describe('сжатие контекста (event:context.compact)', () => {
+  const summaryLead = 'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.';
+  const compactEvents = (events: Event[]) => events.filter((e): e is Extract<Event, { type: 'event:context.compact' }> => e.type === 'event:context.compact');
+
+  it('/compact сообщением: start → done с цифрами → изложение; сессия занята, пока сжатие идёт (порядок как в настоящем SDK)', async () => {
+    const { m, events, factory } = managerWith(async function* () {
+      yield { type: 'system', subtype: 'init', tools: [], mcp_servers: [], model: 'm', permissionMode: 'default' };
+      await sleep(40);
+      yield { type: 'result', subtype: 'success', result: 'ок', is_error: false } as SdkMsg;
+      yield { type: 'system', subtype: 'status', status: 'compacting' } as SdkMsg;
+      await sleep(60); // сжатие идёт — состояние «работает» должно успеть дойти
+      yield { type: 'system', subtype: 'status', status: null, compact_result: 'success' } as SdkMsg;
+      yield { type: 'system', subtype: 'init', tools: [], mcp_servers: [], model: 'm', permissionMode: 'default' };
+      yield { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 965149, post_tokens: 17826, duration_ms: 115852 } } as SdkMsg;
+      yield { type: 'user', message: { role: 'user', content: `${summaryLead}\n\n<system-reminder>\n<x>\n</system-reminder>\nSummary:\n1. План: доделать` }, parent_tool_use_id: null } as SdkMsg;
+      yield { type: 'user', message: { role: 'user', content: 'обычная реплика' }, parent_tool_use_id: null } as SdkMsg;
+      yield { type: 'result', subtype: 'success', result: '', is_error: false } as SdkMsg;
+      await sleep(200);
+    });
+    const id = m.create({ factory });
+    await sleep(300);
+    const c = compactEvents(events);
+    expect(c.map((e) => e.phase)).toEqual(['start', 'done', 'summary']);
+    expect(c[1]).toMatchObject({ trigger: 'manual', preTokens: 965149, postTokens: 17826, durationMs: 115852 });
+    expect(c[2]!.summary).toBe('1. План: доделать'); // без вступления и system-reminder; дальше эхо реплики — не изложение
+    expect(c.every((e) => e.sessionId === id && e.seq > 0)).toBe(true);
+    const states = events.filter((e) => e.type === 'event:session.state').map((e) => e.state);
+    expect(states.slice(0, 4)).toEqual(['initializing', 'idle', 'working', 'idle']);
+    await m.stop(id);
+  });
+
+  it('сжатие не вышло: failed с текстом ошибки; прервали посреди сжатия — failed от итога хода', async () => {
+    const { m, events, factory } = managerWith(async function* () {
+      yield { type: 'system', subtype: 'init', tools: [], mcp_servers: [], model: 'm', permissionMode: 'default' };
+      yield { type: 'system', subtype: 'status', status: 'compacting' } as SdkMsg;
+      yield { type: 'system', subtype: 'status', status: null, compact_result: 'failed', compact_error: 'overloaded' } as SdkMsg;
+      yield { type: 'result', subtype: 'success', result: '', is_error: false } as SdkMsg;
+      yield { type: 'system', subtype: 'status', status: 'compacting' } as SdkMsg;
+      yield { type: 'result', subtype: 'success', result: '', is_error: false } as SdkMsg;
+      await sleep(200);
+    });
+    const id = m.create({ factory });
+    await sleep(300);
+    const c = compactEvents(events);
+    expect(c.map((e) => [e.phase, e.error])).toEqual([['start', undefined], ['failed', 'overloaded'], ['start', undefined], ['failed', undefined]]);
+    // сжатие держит сессию занятой, итог хода отпускает; status null без сжатия (смена режима и т. п.) — не наше событие
+    const states = events.filter((e) => e.type === 'event:session.state').map((e) => e.state).filter((x) => x !== 'dead');
+    expect(states).toEqual(['initializing', 'idle', 'working', 'idle', 'working', 'idle']);
+    await m.stop(id);
+  });
+
+  it('автосжатие среди хода: start и done без смены состояния (ход и так идёт)', async () => {
+    const { m, events, factory } = managerWith(async function* () {
+      yield { type: 'system', subtype: 'init', tools: [], mcp_servers: [], model: 'm', permissionMode: 'default' };
+      await sleep(120); // ждём готовности и только потом отправляем — состояние успевает стать idle
+      yield { type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'Context low' }] } };
+      yield { type: 'system', subtype: 'status', status: 'compacting' } as SdkMsg;
+      yield { type: 'system', subtype: 'status', status: null, compact_result: 'success' } as SdkMsg;
+      yield { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 190000 } } as SdkMsg;
+      yield { type: 'result', subtype: 'success', result: 'готово', is_error: false } as SdkMsg;
+      await sleep(200);
+    });
+    const id = m.create({ factory });
+    await sleep(40);
+    m.send(id, 'поехали');
+    await sleep(300);
+    const c = compactEvents(events);
+    expect(c.map((e) => [e.phase, e.trigger, e.preTokens, e.postTokens, e.durationMs])).toEqual([['start', undefined, undefined, undefined, undefined], ['done', 'auto', 190000, undefined, undefined]]);
+    // ход и так шёл — сжатие среди него состояний не меняет
+    expect(events.filter((e) => e.type === 'event:session.state').map((e) => e.state).filter((x) => x !== 'dead')).toEqual(['initializing', 'idle', 'working', 'idle']);
+    await m.stop(id);
+  });
+});
+

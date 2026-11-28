@@ -36,7 +36,8 @@ export function SessionHeader({ session, client, projectName, panelOpen, panelTa
 
   // просыпается по выбору — не «запускается» (это для новой сессии и после сообщения)
   const waking = isWaking(session, Date.now());
-  const stateLabel = waking ? 'просыпается' : STATE_LABEL[session.state] ?? session.state;
+  // сжатие контекста — не «думает»: /compact уже отработал, идёт само сжатие
+  const stateLabel = session.compacting ? 'сжимает контекст' : waking ? 'просыпается' : STATE_LABEL[session.state] ?? session.state;
   return (
     <header className="topbar">
       <div className="topbar-title">

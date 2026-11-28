@@ -81,6 +81,9 @@ export type SdkMsg =
       num_turns?: number;
       duration_ms?: number;
       permission_denials?: unknown[] | number;
+      /** ход кончился ошибкой API (subtype при этом success, текст ошибки — в result) */
+      is_error?: boolean;
+      api_error_status?: number | null;
     };
 
 /** Подмножество Query из SDK, которым пользуется engine. */

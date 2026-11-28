@@ -1,5 +1,5 @@
 // Мультиакк: загрузка profiles.json, слияние профиля в параметры фабрики,.unknown профиль отклоняется.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -80,6 +80,49 @@ describe('ProfileRegistry: делегирование (delegate)', () => {
     // битое значение в файле отбрасывается
     writeFileSync(f, JSON.stringify({ version: 1, profiles: [{ name: 'zai', delegate: 'да' }] }), 'utf8');
     expect(ProfileRegistry.load(f).delegateAllowed('zai')).toBe(false);
+  });
+});
+
+describe('автокомпакт по моделям', () => {
+  it('окно у самой модели: сессия > модель > окно аккаунта; больше 200K — запуск с 1M; свои модели работают как раньше', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cc-prof-')); dirs.push(dir);
+    const f = join(dir, 'profiles.json');
+    writeFileSync(f, JSON.stringify({ version: 1, profiles: [{ name: 'zai', long: ['glm-5.4'], compactWindow: 300000, compact: { 'glm-5.4': 400000, 'glm-5.3-air': 250000, 'bad': 5, 'x': 'нет' } }] }), 'utf8');
+    const reg = ProfileRegistry.load(f);
+    // битые записи отбрасываются — иначе event:hello не проходит схему
+    expect(reg.info('zai')?.compact).toEqual({ 'glm-5.4': 400000, 'glm-5.3-air': 250000 });
+    // модель с 1M (переключатель) — как была, с [1m]
+    expect(reg.launch('zai', 'glm-5.4')).toEqual({ model: 'glm-5.4[1m]', window: 400000 });
+    // модели без 1M окно больше 200K включает его — как у своей модели
+    expect(reg.launch('zai', 'glm-5.3-air')).toEqual({ model: 'glm-5.3-air[1m]', window: 250000 });
+    // без записи у модели — окно аккаунта (в launchSession), у самого launch окна нет
+    expect(reg.launch('zai', 'glm-5.3')).toEqual({ model: 'glm-5.3' });
+    expect(reg.launchSession('zai', 'glm-5.3')).toEqual({ model: 'glm-5.3', window: 300000 });
+    expect(reg.launchSession('zai', 'glm-5.4')).toEqual({ model: 'glm-5.4[1m]', window: 400000 });
+    // окно сессии важнее
+    expect(reg.launchSession('zai', 'glm-5.4', 500000)).toEqual({ model: 'glm-5.4[1m]', window: 500000 });
+    // сессия знает модель уже с [1m] — запись по id из списка всё равно её находит
+    expect(reg.launchSession('zai', 'glm-5.4[1m]')).toEqual({ model: 'glm-5.4[1m]', window: 400000 });
+    // своя модель — окно в id, карта её не касается
+    expect(reg.launch('zai', 'glm-5.3@400k')).toEqual({ model: 'glm-5.3[1m]', window: 400000 });
+    expect(reg.modelWindow('zai', 'glm-5.3@400k')).toBeUndefined();
+
+    reg.update('zai', { compact: { 'glm-5.4': 600000 } });
+    expect(reg.info('zai')?.compact).toEqual({ 'glm-5.4': 600000 });
+    expect(reg.launchSession('zai', 'glm-5.4')).toEqual({ model: 'glm-5.4[1m]', window: 600000 });
+    // чьё окно у сессии — тем же порядком
+    expect(reg.compactSource('zai', 'glm-5.4')).toEqual({ source: 'model', window: 600000 });
+    expect(reg.compactSource('zai', 'glm-5.4', 500000)).toEqual({ source: 'session', window: 500000 });
+    expect(reg.compactSource('zai', 'glm-5.3')).toEqual({ source: 'account', window: 300000 });
+    expect(reg.compactSource('zai', 'glm-5.3@400k')).toEqual({ source: 'model', window: 400000 });
+    reg.update('zai', { compact: {} });
+    expect(reg.info('zai')?.compact).toEqual({});
+    expect(reg.launchSession('zai', 'glm-5.4')).toEqual({ model: 'glm-5.4[1m]', window: 300000 });
+    expect(JSON.parse(readFileSync(f, 'utf8')).profiles[0]).not.toHaveProperty('compact');
+    expect(reg.compactSource('zai', 'glm-5.4')).toEqual({ source: 'account', window: 300000 });
+    expect(reg.compactSource('yan', 'opus')).toEqual({ source: 'claude' });
+    // модель больше не в списке аккаунта — запись не мешает
+    expect(reg.launch('zai', 'ушла-модель')).toEqual({ model: 'ушла-модель' });
   });
 });
 

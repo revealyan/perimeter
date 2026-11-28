@@ -30,6 +30,7 @@ vi.stubGlobal('WebSocket', FakeWS);
 vi.stubGlobal('requestAnimationFrame', () => 0);
 
 const { SupervisorClient, computeSyncSuggestions } = await import('./supervisor');
+const { retryPrompt } = await import('./lib/feedModel');
 
 const S1 = '11111111-1111-4111-8111-111111111111';
 const S2 = '22222222-2222-4222-8222-222222222222';
@@ -154,6 +155,29 @@ describe('SupervisorClient', () => {
     expect(c.sessions.get(S1)!.printing).toBe('недопеч');
     ws.recv({ type: 'event:turn.result', sessionId: S1, seq: 2, subtype: 'error_during_execution' });
     expect(c.sessions.get(S1)!.printing).toBeNull();
+  });
+
+  it('сжатие контекста: «сжимаю» на время сжатия, строка с цифрами в ленте, изложение под ней; «ход упал» после /compact не показывается', () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'idle' }]));
+    const v = c.sessions.get(S1)!;
+    v.items.push({ id: 'u1', kind: 'user', data: { text: '/compact' } });
+    // раньше: ход без текста агента считался упавшим
+    expect(retryPrompt(v)).toBeNull();
+    ws.recv({ type: 'event:session.state', sessionId: S1, seq: 1, state: 'working' });
+    ws.recv({ type: 'event:context.compact', sessionId: S1, seq: 2, phase: 'start' });
+    expect(v.compacting).toBeDefined();
+    ws.recv({ type: 'event:context.compact', sessionId: S1, seq: 3, phase: 'done', trigger: 'manual', preTokens: 965149, postTokens: 17826, durationMs: 115852 });
+    expect(v.compacting).toBeUndefined();
+    expect(v.items.at(-1)).toMatchObject({ kind: 'compact', data: { trigger: 'manual', preTokens: 965149, postTokens: 17826, durationMs: 115852 } });
+    ws.recv({ type: 'event:context.compact', sessionId: S1, seq: 4, phase: 'summary', summary: '1. Сделано: пульт.' });
+    expect(v.items.at(-1)!.data['summary']).toBe('1. Сделано: пульт.');
+    expect(retryPrompt(v)).toBeNull();
+    // не вышло — строка ошибки с текстом
+    ws.recv({ type: 'event:context.compact', sessionId: S1, seq: 5, phase: 'start' });
+    ws.recv({ type: 'event:context.compact', sessionId: S1, seq: 6, phase: 'failed', error: 'overloaded' });
+    expect(v.compacting).toBeUndefined();
+    expect(v.items.at(-1)).toMatchObject({ kind: 'compact', data: { failed: true, error: 'overloaded' } });
   });
 
   it('повторно присланный запрос разрешения (старый seq) принимается один раз', () => {

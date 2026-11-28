@@ -29,6 +29,12 @@ export interface Launch {
   window?: number;
 }
 
+/** Откуда окно автокомпакта сессии (см. ProfileRegistry.compactSource). */
+export interface CompactSource {
+  source: 'session' | 'model' | 'account' | 'claude';
+  window?: number;
+}
+
 export interface Profile {
   name: string;
   /** человекочитаемое имя для UI; отсутствует — показываем name */
@@ -63,7 +69,9 @@ export interface Profile {
   tasks?: boolean;
   /** стандартные уровни усилия моделям без сведений; по умолчанию: шлюзы — да */
   effortFallback?: boolean;
-  /** окно автокомпакта по умолчанию у сессий аккаунта (токены) */
+  /** автокомпакт по моделям: id модели → окно (токены); важнее compactWindow аккаунта */
+  compact?: Record<string, number>;
+  /** окно автокомпакта остальным моделям аккаунта (токены); нет — как у Claude Code */
   compactWindow?: number;
   /** показывать лимиты (usage); по умолчанию — где источник есть */
   usage?: boolean;
@@ -96,7 +104,9 @@ export interface ProfilePatch {
   maxOutputHigh?: number | null;
   tasks?: boolean;
   effortFallback?: boolean;
-  /** окно автокомпакта по умолчанию; null — убрать */
+  /** автокомпакт по моделям (вся карта); пустой — убрать все */
+  compact?: Record<string, number>;
+  /** окно автокомпакта остальным моделям; null — убрать */
   compactWindow?: number | null;
   usage?: boolean;
   /** новый ключ API (только запись в env профиля; в логи и клиенту не уходит) */
@@ -312,7 +322,8 @@ export class ProfileRegistry {
 
   /**
    * Запуск модели сессии: своя модель (`glm-5.3@400k`) — база, с [1m] при окне больше 200K, и окно контекста
-   * (кроме 1M — оно и так у [1m]); обычная — как launchModel. Своя модель узнаётся по id, даже если её удалили.
+   * (кроме 1M — оно и так у [1m]); обычная — как launchModel, а автокомпакт, заданный самой модели, — её окно
+   * (тоже с [1m] при окне больше 200K). Своя модель узнаётся по id, даже если её удалили.
    */
   launch(name: string | undefined, model: string | undefined): Launch {
     const c = parseCustomModelId(model);
@@ -321,7 +332,34 @@ export class ProfileRegistry {
       return { model: m, ...(c.ctx < 1_000_000 ? { window: c.ctx } : {}) };
     }
     const m = this.launchModel(name, model);
-    return m !== undefined ? { model: m } : {};
+    if (m === undefined) return {};
+    const w = this.modelWindow(name, model);
+    if (w === undefined) return { model: m };
+    if (w > 200_000 && !/\[1m\]$/i.test(m)) return { model: `${m}[1m]`, window: w };
+    return { model: m, ...(w < 1_000_000 ? { window: w } : {}) };
+  }
+
+  /**
+   * Чьё окно автокомпакта у сессии: сессия → модель (своя — окно в id; запись в списке аккаунта) → окно аккаунта
+   * (остальным моделям) → сам Claude Code (у края окна модели). window отсутствует только в последнем случае.
+   */
+  compactSource(name: string | undefined, model: string | undefined, sessionWindow?: number): CompactSource {
+    if (sessionWindow !== undefined) return { source: 'session', window: sessionWindow };
+    const own = parseCustomModelId(model);
+    if (own) return { source: 'model', window: own.ctx };
+    const byModel = this.modelWindow(name, model);
+    if (byModel !== undefined) return { source: 'model', window: byModel };
+    const account = this.get(this.external(name))?.compactWindow;
+    if (account !== undefined) return { source: 'account', window: account };
+    return { source: 'claude' };
+  }
+
+  /** Автокомпакт, заданный самой модели (в списке аккаунта); нет — undefined. Своя модель носит окно в id. */
+  modelWindow(name: string | undefined, model: string | undefined): number | undefined {
+    if (model === undefined || parseCustomModelId(model)) return undefined;
+    const map = this.get(this.external(name))?.compact;
+    // у модели с 1M запись — по id из списка, а сессия может знать модель уже с [1m]
+    return map?.[model] ?? map?.[model.replace(/\[1m\]$/i, '')];
   }
 
   /**
@@ -330,7 +368,7 @@ export class ProfileRegistry {
    */
   launchSession(name: string | undefined, model: string | undefined, sessionWindow?: number): Launch {
     const l = this.launch(name, model);
-    const w = sessionWindow ?? l.window ?? this.get(this.external(name))?.compactWindow;
+    const w = this.compactSource(name, model, sessionWindow).window;
     const { window: _w, ...rest } = l;
     return { ...rest, ...(w !== undefined && w < 1_000_000 ? { window: w } : {}) };
   }
@@ -387,6 +425,7 @@ export class ProfileRegistry {
       ...(p.maxOutputHigh !== undefined ? { maxOutputHigh: p.maxOutputHigh } : {}),
       tasks: this.tasksAllowed(name),
       effortFallback: this.effortFallback(name),
+      compact: p.compact ?? {}, // всегда: пустой — ни у одной модели своего; поля нет — supervisor старой версии
       ...(p.compactWindow !== undefined ? { compactWindow: p.compactWindow } : {}),
       ...(this.usageSource(name) !== undefined ? { usageSource: this.usageSource(name)!, usage: this.usageShown(name) } : {}),
       ...(keyHint(p) !== undefined ? { keyHint: keyHint(p)! } : {}),
@@ -510,6 +549,12 @@ export class ProfileRegistry {
       if (patch.ultracode !== undefined) r['ultracode'] = patch.ultracode;
       if (patch.delegate !== undefined) r['delegate'] = patch.delegate;
       if (patch.nativeAgents !== undefined) r['nativeAgents'] = patch.nativeAgents;
+      if (patch.compact !== undefined) {
+        // границы — как в протоколе; битые записи не пишем
+        const map = compactMap(patch.compact);
+        if (map) r['compact'] = map;
+        else delete r['compact'];
+      }
       for (const k of ['maxOutput', 'maxOutputHigh', 'compactWindow'] as const) {
         if (patch[k] === null) delete r[k];
         else if (patch[k] !== undefined) r[k] = patch[k];
@@ -717,9 +762,20 @@ function normalizeProfile(raw: unknown): Profile | null {
     ...(tokens(r['maxOutputHigh']) !== undefined ? { maxOutputHigh: tokens(r['maxOutputHigh'])! } : {}),
     ...(typeof r['tasks'] === 'boolean' ? { tasks: r['tasks'] } : {}),
     ...(typeof r['effortFallback'] === 'boolean' ? { effortFallback: r['effortFallback'] } : {}),
+    ...(compactMap(r['compact']) !== undefined ? { compact: compactMap(r['compact'])! } : {}),
     ...(typeof r['compactWindow'] === 'number' && Number.isInteger(r['compactWindow']) && r['compactWindow'] >= 20_000 ? { compactWindow: r['compactWindow'] } : {}),
     ...(typeof r['usage'] === 'boolean' ? { usage: r['usage'] } : {}),
   };
+}
+
+/** Автокомпакт по моделям из файла: id → окно 20 000…10 000 000; битые записи отбрасываются. */
+function compactMap(v: unknown): Record<string, number> | undefined {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return undefined;
+  const out: Record<string, number> = {};
+  for (const [k, w] of Object.entries(v as Record<string, unknown>)) {
+    if (k !== '' && typeof w === 'number' && Number.isInteger(w) && w >= 20_000 && w <= 10_000_000) out[k] = w;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /** Лимит токенов из файла: целое 1000…1 000 000, иначе нет. */

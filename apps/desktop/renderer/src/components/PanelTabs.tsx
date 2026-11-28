@@ -2,7 +2,7 @@
 // Задачи (план из TodoWrite и идущие команды), Контекст (кольцо и разбивка).
 // Файлы, Терминал и Браузер — в FilesTab / TerminalTab / BrowserTab.
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import type { SessionView, SupervisorClient } from '../supervisor';
+import type { ProfileInfo, SessionView, SupervisorClient } from '../supervisor';
 import { profileLabel } from '../supervisor';
 import { fmtCost, fmtDuration, fmtTokens, shortPath, type CtxView } from '../lib/toolFormat';
 import { changesTotal, mergePatches, runningCommands, sessionCost, type FileChange, type Plan, type RunningCmd } from '../lib/feedModel';
@@ -11,7 +11,7 @@ import { DiffView } from './DiffView';
 import { Icon, type IconName } from './Icon';
 import { MultiLine } from './ui';
 import { modeLabel } from './SessionHeader';
-import { compactOptions } from '../lib/compactWindow';
+import { compactOptions, inheritedLabel, sourceLabel, type CompactEffective } from '../lib/compactWindow';
 import { tokensLabel } from '../lib/outputLimit';
 
 function splitDir(p: string): { dir: string; base: string } {
@@ -164,6 +164,13 @@ export function TasksTab({ session, client, plan, onReveal }: { session: Session
 
 // ─── Контекст ───────────────────────────────────────────────────────────────
 
+/** Подпись «без своего окна»: чьё достанется сессии — считает supervisor (старый — как раньше, по аккаунту). */
+function inheritedCompactLabel(session: SessionView, profile: ProfileInfo | undefined): string {
+  const inh = session.autoCompact?.inherited;
+  if (inh) return inheritedLabel(inh);
+  return inheritedLabel(profile?.compactWindow !== undefined ? { source: 'account', window: profile.compactWindow } : { source: 'claude' });
+}
+
 export function ContextTab({ session, client, ctx }: { session?: SessionView | undefined; client: SupervisorClient; ctx: CtxView | null }) {
   const profile = session?.profile ? client.profiles.find((p) => p.name === session.profile) : undefined;
   const cost = session ? sessionCost(session) : undefined;
@@ -201,17 +208,21 @@ export function ContextTab({ session, client, ctx }: { session?: SessionView | u
         {session && (
           <div className="ctx-compact">
             <label>
-              <span>Автокомпакт</span>
+              <span>Автокомпакт сессии</span>
               <select
-                aria-label="Окно автокомпакта"
+                aria-label="Окно автокомпакта сессии"
                 value={session.compactWindow ?? ''}
                 disabled={client.status !== 'live' || session.state === 'working' || session.state === 'waiting_permission' || session.state === 'waiting_input'}
                 onChange={(e) => void client.setSessionSettings(session.id, { compactWindow: e.target.value === '' ? null : Number(e.target.value) })}
               >
-                {compactOptions(session.compactWindow, `как у аккаунта${profile?.compactWindow ? ` (${tokensLabel(profile.compactWindow)})` : ''}`).map((o) => <option key={o.label} value={o.value ?? ''}>{o.label}</option>)}
+                {compactOptions(session.compactWindow, inheritedCompactLabel(session, profile)).map((o) => <option key={o.label} value={o.value ?? ''}>{o.label}</option>)}
               </select>
             </label>
-            <div className="dim panel-note">Когда контекст подходит к этому окну, Claude Code сжимает историю. Меняется между ходами — процесс перезапустится с той же историей.</div>
+            <div className="panel-note">
+              Сейчас: <b>{session.autoCompact?.window !== undefined ? tokensLabel(session.autoCompact.window) : 'решает Claude Code'}</b>
+              {session.autoCompact?.window !== undefined && <span className="dim"> — {sourceLabel(session.autoCompact)}.</span>}
+            </div>
+            <div className="dim panel-note">Когда контекст подходит к окну, Claude Code сжимает историю в выжимку. Здесь — только этой сессии; своим окном можно наделить саму модель (Настройки → Аккаунты, кнопка «авто» в строке модели). Меняется между ходами — процесс перезапустится с той же историей.</div>
           </div>
         )}
       </section>

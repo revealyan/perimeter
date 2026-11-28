@@ -7,6 +7,7 @@ import { envLabel } from '../supervisor';
 import { ctxView, fmtBytes, fmtCost, fmtDuration, fmtTokens } from '../lib/toolFormat';
 import { changesTotal, fileChanges, sessionCost } from '../lib/feedModel';
 import { tokensLabel } from '../lib/outputLimit';
+import { effectiveLabel } from '../lib/compactWindow';
 import { barWindows, resetIn, shortLabel, usageTone } from '../lib/usageModel';
 import { updateBadge } from '../lib/updateModel';
 import { useUpdate } from '../lib/useUpdate';
@@ -85,12 +86,15 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings }: {
       {session && (
         <>
           <span className="sb-sep">·</span>
-          <button className="sb-item" onClick={() => onTab('context')} data-tip={ctx ? `Контекст: ${ctx.used !== undefined ? fmtTokens(ctx.used) : '?'} из ${ctx.max !== undefined ? fmtTokens(ctx.max) : '?'} токенов` : 'Контекст появится, когда процесс сессии запущен'}>
+          <button className="sb-item" onClick={() => onTab('context')} data-tip={`${ctx ? `Контекст: ${ctx.used !== undefined ? fmtTokens(ctx.used) : '?'} из ${ctx.max !== undefined ? fmtTokens(ctx.max) : '?'} токенов` : 'Контекст появится, когда процесс сессии запущен'} · автокомпакт: ${effectiveLabel(session.autoCompact)}`}>
             <span className="dim">ctx</span> {ctx ? `${ctx.pct}%` : '—'}
             <span className={`sb-meter ${ctx && ctx.pct >= 80 ? 'hot' : ctx && ctx.pct >= 60 ? 'warm' : ''}`} style={{ '--p': ctx?.pct ?? 0 } as CSSProperties}><span /></span>
-            {ctx?.used !== undefined && ctx.max !== undefined && <span className="dim">{fmtTokens(ctx.used)}/{fmtTokens(ctx.max)}</span>}
+            {/* окно автокомпакта, когда его задали (сессия, модель или аккаунт), — вместо абсолютных чисел: строка узкая */}
+            {session.autoCompact?.window !== undefined
+              ? <span className={session.autoCompact.source === 'session' ? 'sb-own' : ''}>авто {tokensLabel(session.autoCompact.window)}</span>
+              : ctx?.used !== undefined && ctx.max !== undefined && <span className="dim">{fmtTokens(ctx.used)}/{fmtTokens(ctx.max)}</span>}
           </button>
-          <button className="sb-item" disabled={!live || session.state === 'creating'} data-tip="/compact — агент сожмёт историю в выжимку и освободит контекст (идёт обычным ходом)" onClick={() => client.sendText(session.id, '/compact')}>
+          <button className="sb-item" disabled={!live || session.state === 'creating'} data-tip={`/compact — агент сожмёт историю в выжимку и освободит контекст (идёт обычным ходом). Сам сожмёт, когда контекст подойдёт к окну автокомпакта: ${effectiveLabel(session.autoCompact)}`} onClick={() => client.sendText(session.id, '/compact')}>
             <Icon name="minimize" size={12} /> <span className="dim">сжать</span>
           </button>
           {usageWins.length > 0 && (
@@ -103,11 +107,6 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings }: {
                 </span>
               ))}
             </span>
-          )}
-          {session.compactWindow !== undefined && (
-            <button className="sb-item" onClick={() => onTab('context')} data-tip="Свой автокомпакт сессии: Claude Code сжимает историю у этого окна. Поменять — вкладка «Контекст»">
-              <span className="dim">авто</span> {tokensLabel(session.compactWindow)}
-            </button>
           )}
           {ch && ch.files > 0 && (
             <>

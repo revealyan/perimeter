@@ -4,6 +4,7 @@
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { cleanCompactSummary, userContentText } from './compactSummary.js';
 
 /** Слаг пути проекта: не-буквенно-цифровые символы → '-' (правило Claude Code). */
 export function projectSlug(cwd: string): string {
@@ -55,7 +56,7 @@ export function writeTranscript(claudeConfigDir: string, cwd: string, claudeSess
 
 /** Элемент ленты UI (совпадает по форме с FeedItem клиента). */
 export interface TranscriptItem {
-  kind: 'user' | 'text' | 'thinking' | 'tool-use' | 'tool-result' | 'state';
+  kind: 'user' | 'text' | 'thinking' | 'tool-use' | 'tool-result' | 'state' | 'compact';
   data: Record<string, unknown>;
 }
 
@@ -140,10 +141,36 @@ export function readTranscriptItems(
           items.push({ kind: 'tool-use', data: { id: b['id'], name: b['name'], input: b['input'], result: undefined, isError: false, done: true } });
         }
       }
+    } else if (type === 'system' && obj['subtype'] === 'compact_boundary') {
+      // сжатие контекста: строка «Контекст сжат» с цифрами; изложение — следующей user-строкой (isCompactSummary)
+      const md: Record<string, unknown> = typeof obj['compactMetadata'] === 'object' && obj['compactMetadata'] !== null
+        ? (obj['compactMetadata'] as Record<string, unknown>)
+        : {};
+      const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined);
+      const pre = num(md['preTokens'] ?? md['pre_tokens']);
+      const post = num(md['postTokens'] ?? md['post_tokens']);
+      const dur = num(md['durationMs'] ?? md['duration_ms']);
+      items.push({
+        kind: 'compact',
+        data: {
+          ...(md['trigger'] === 'manual' || md['trigger'] === 'auto' ? { trigger: md['trigger'] } : {}),
+          ...(pre !== undefined ? { preTokens: pre } : {}),
+          ...(post !== undefined ? { postTokens: post } : {}),
+          ...(dur !== undefined ? { durationMs: dur } : {}),
+        },
+      });
     } else if (type === 'user' && obj['message'] && typeof obj['message'] === 'object') {
-      // мета-строки (caveat, размеры картинок, сообщения других сессий) и саммари компакта — не реплики
-      if (obj['isMeta'] === true || obj['isCompactSummary'] === true || obj['isVisibleInTranscriptOnly'] === true) continue;
       const msg = obj['message'] as { content?: unknown };
+      // изложение сжатия — под строкой «Контекст сжат» (что агент помнит дальше), не репликой
+      if (obj['isCompactSummary'] === true) {
+        const text = userContentText(msg.content);
+        const summary = text !== null ? cleanCompactSummary(text) : null;
+        const last = items[items.length - 1];
+        if (last?.kind === 'compact' && summary !== null) last.data['summary'] = summary;
+        continue;
+      }
+      // мета-строки (caveat, размеры картинок, сообщения других сессий) — не реплики
+      if (obj['isMeta'] === true || obj['isVisibleInTranscriptOnly'] === true) continue;
       // набранная реплика: CLI пишет её строкой, а не массивом блоков
       if (typeof msg.content === 'string') {
         const text = userText(msg.content);

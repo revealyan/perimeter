@@ -38,7 +38,7 @@ export interface PermissionCard {
 
 export interface FeedItem {
   id: string;
-  kind: 'user' | 'text' | 'thinking' | 'tool-use' | 'tool-result' | 'turn' | 'subagent' | 'permission-log' | 'error' | 'state';
+  kind: 'user' | 'text' | 'thinking' | 'tool-use' | 'tool-result' | 'turn' | 'subagent' | 'permission-log' | 'error' | 'state' | 'compact';
   data: Record<string, unknown>;
   ts?: number;
 }
@@ -83,6 +83,10 @@ export interface SessionView {
   ultracode?: boolean;
   /** окно автокомпакта сессии (токены); нет — модели/аккаунта */
   compactWindow?: number;
+  /** каким окном автокомпакта сессия запустится следующим процессом и чьё оно (считает supervisor); нет — старый supervisor */
+  autoCompact?: { source: 'session' | 'model' | 'account' | 'claude'; window?: number; inherited: { source: 'model' | 'account' | 'claude'; window?: number } };
+  /** идёт сжатие контекста (/compact, автосжатие): строка активности «сжимаю контекст…»; нет — не идёт */
+  compacting?: { at: number };
   /** сессия-воркер (сквозной сабагент): id родительской сессии */
   parentSessionId?: string;
   /** чем порождён воркер (имя инструмента делегирования); справочно */
@@ -113,7 +117,7 @@ export interface SessionView {
   activity?: Activity;
   /** запрос к модели не прошёл и повторяется (гаснет с первым ответом модели или концом хода) */
   retry?: { attempt: number; maxRetries: number; delayMs: number; status: number | null; error: string; at: number };
-  lastResult?: { costUsd?: number; numTurns?: number; durationMs?: number; subtype?: string };
+  lastResult?: { costUsd?: number; numTurns?: number; durationMs?: number; subtype?: string; isError?: boolean };
 }
 
 export interface ProjectInfo {
@@ -166,7 +170,9 @@ export interface ProfileInfo {
   tasks?: boolean;
   /** стандартные уровни усилия моделям без сведений */
   effortFallback?: boolean;
-  /** окно автокомпакта по умолчанию у сессий аккаунта */
+  /** автокомпакт по моделям: id модели → окно (токены); пусто — ни у одной модели своего; поля нет — supervisor старой версии */
+  compact?: Record<string, number>;
+  /** окно автокомпакта моделям без своего (токены); нет — как у Claude Code */
   compactWindow?: number;
   /** показывать лимиты (usage) */
   usage?: boolean;
@@ -343,14 +349,16 @@ export interface ProfilePatch {
   maxOutputHigh?: number | null;
   tasks?: boolean;
   effortFallback?: boolean;
-  /** окно автокомпакта по умолчанию; null — убрать */
+  /** автокомпакт по моделям (вся карта); пустой — убрать все */
+  compact?: Record<string, number>;
+  /** окно автокомпакта моделям без своего; null — убрать */
   compactWindow?: number | null;
   /** показывать лимиты */
   usage?: boolean;
 }
 
 /** Поля сессии из кадров сервера (hello / session.list / ack настроек) → вид сессии. */
-type SessionFields = { model?: string; permissionMode?: string; profile?: string; projectId?: string; archived?: boolean; effort?: EffortLevel; ultracode?: boolean; compactWindow?: number; parentSessionId?: string; agentOf?: string; movedTo?: string; movedFrom?: string };
+type SessionFields = { model?: string; permissionMode?: string; profile?: string; projectId?: string; archived?: boolean; effort?: EffortLevel; ultracode?: boolean; compactWindow?: number; autoCompact?: SessionView['autoCompact']; parentSessionId?: string; agentOf?: string; movedTo?: string; movedFrom?: string };
 function applySessionFields(v: SessionView, s: SessionFields): void {
   if (s.model) v.model = s.model;
   if (s.permissionMode) v.permissionMode = s.permissionMode;
@@ -362,6 +370,8 @@ function applySessionFields(v: SessionView, s: SessionFields): void {
   v.ultracode = s.ultracode === true;
   if (s.compactWindow !== undefined) v.compactWindow = s.compactWindow;
   else delete v.compactWindow;
+  if (s.autoCompact !== undefined) v.autoCompact = s.autoCompact;
+  else delete v.autoCompact;
   // воркер делегирования: отсутствие полей = обычная сессия (не залипает после потери родителя)
   if (s.parentSessionId) v.parentSessionId = s.parentSessionId;
   else delete v.parentSessionId;
@@ -1381,6 +1391,8 @@ export class SupervisorClient {
     const p = (r.data as { profile?: ProfileInfo } | undefined)?.profile;
     if (!p) throw new CmdError('BAD_REPLY', 'supervisor не вернул профиль');
     this.putProfile(p);
+    // окно автокомпакта у модели или аккаунта касается и остальных сессий — их сводки обновятся
+    if (patch.compact !== undefined || patch.compactWindow !== undefined) void this.refreshSessions();
     return p;
   }
 
@@ -1858,6 +1870,7 @@ export class SupervisorClient {
         }
         s.lastResult = {
           ...(e.subtype !== undefined ? { subtype: e.subtype } : {}),
+          ...(e.isError === true ? { isError: true } : {}),
           ...(e.totalCostUsd !== undefined ? { costUsd: e.totalCostUsd } : {}),
           ...(e.numTurns !== undefined ? { numTurns: e.numTurns } : {}),
           ...(e.durationMs !== undefined ? { durationMs: e.durationMs } : {}),
@@ -1865,7 +1878,25 @@ export class SupervisorClient {
         s.items.push({ id: `i${e.seq}`, kind: 'turn', data: { ...s.lastResult }, ts: e.ts });
         // не взятые за ход реплики Claude Code возьмёт следующим ходом — встают после итога этого хода
         clearQueued(s, false);
+        delete s.compacting;
         break;
+      case 'event:context.compact': {
+        // сжатие контекста: «сжимаю» в строке активности → строка в ленте с цифрами → изложение под ней
+        if (e.phase === 'start') s.compacting = { at: e.ts || Date.now() };
+        else if (e.phase === 'summary') {
+          const last = [...s.items].reverse().find((it) => it.kind === 'compact');
+          if (last && e.summary) last.data['summary'] = e.summary;
+        } else {
+          delete s.compacting;
+          s.items.push({
+            id: `i${e.seq}`, kind: 'compact', ts: e.ts,
+            data: e.phase === 'failed'
+              ? { failed: true, ...(e.error ? { error: e.error } : {}) }
+              : { ...(e.trigger ? { trigger: e.trigger } : {}), ...(e.preTokens !== undefined ? { preTokens: e.preTokens } : {}), ...(e.postTokens !== undefined ? { postTokens: e.postTokens } : {}), ...(e.durationMs !== undefined ? { durationMs: e.durationMs } : {}) },
+          });
+        }
+        break;
+      }
       case 'event:subagent.start':
         s.items.push({ id: `i${e.seq}`, kind: 'subagent', data: { phase: 'start', parent: e.parentToolUseId, ...(e.agentType ? { agentType: e.agentType } : {}) }, ts: e.ts });
         break;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FeedItem } from '../supervisor';
 import {
-  bindDelegateWorkers, changedRange, changesTotal, extractPlan, feedBlocks, fileChanges, lastAction, mergePatches, runningCommands, segments,
+  bindDelegateWorkers, changedRange, changesTotal, extractPlan, feedBlocks, fileChanges, lastAction, mergePatches, retryPrompt, runningCommands, segments,
   sessionCost, stepResult, stepsSummary,
 } from './feedModel';
 
@@ -188,3 +188,47 @@ describe('bindDelegateWorkers', () => {
   });
 });
 });
+
+describe('«Повторить» после упавшего хода (retryPrompt)', () => {
+  const API = 'API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}';
+  const ask = (text: string, extra: Record<string, unknown> = {}) => it_('user', { text, ...extra });
+
+  it('ход прошёл без текста агента (/compact, ход одних инструментов) — не «ход упал»', () => {
+    expect(retryPrompt({ items: [ask('/compact'), it_('turn', { subtype: 'success' }), it_('compact', { preTokens: 100, postTokens: 10 })] })).toBeNull();
+    expect(retryPrompt({ items: [ask('/compact'), it_('compact', { preTokens: 100, postTokens: 10 }), it_('turn', { subtype: 'success' })] })).toBeNull();
+    expect(retryPrompt({ items: [ask('сделай'), tool('Bash', { command: 'ls' }, 'ok'), it_('turn', { subtype: 'success' })] })).toBeNull();
+  });
+
+  it('ошибка API: итог хода с ошибкой или текст ошибки без итога — повторить последнее сообщение', () => {
+    expect(retryPrompt({ items: [ask('сделай'), it_('text', { text: API }), it_('turn', { subtype: 'success', isError: true })] })).toBe('сделай');
+    expect(retryPrompt({ items: [ask('сделай'), it_('text', { text: API })] })).toBe('сделай');
+    expect(retryPrompt({ items: [ask('сделай'), it_('turn', { subtype: 'error_during_execution' })] })).toBe('сделай');
+  });
+
+  it('обычный ответ, реплика в очереди, слеш-команда и оборванный без ответа ход', () => {
+    expect(retryPrompt({ items: [ask('сделай'), it_('text', { text: 'готово' })] })).toBeNull();
+    // в очереди уже ждёт реплика — её не повторяем, повторяем задачу
+    expect(retryPrompt({ items: [ask('сделай'), it_('text', { text: API }), it_('turn', { isError: true }), ask('ещё', { queued: true })] })).toBe('сделай');
+    expect(retryPrompt({ items: [ask('/effort max')] })).toBeNull();
+    expect(retryPrompt({ items: [ask('/compact'), it_('compact', { failed: true })] })).toBeNull();
+    // процесса нет, ответа нет — «повторить» уместно
+    expect(retryPrompt({ items: [ask('сделай')] })).toBe('сделай');
+    expect(retryPrompt({ items: [] })).toBeNull();
+  });
+});
+
+describe('лента: строка сжатия среди хода', () => {
+  it('закрывает блок агента и идёт отдельно; агент после неё — новый блок с итогом хода', () => {
+    const b = feedBlocks([
+      it_('user', { text: 'сделай' }, 1000),
+      it_('text', { text: 'смотрю' }),
+      it_('compact', { preTokens: 190000, postTokens: 20000, trigger: 'auto' }),
+      tool('Bash', { command: 'ls' }, 'ok'),
+      it_('turn', { subtype: 'success' }),
+    ]);
+    expect(b.map((x) => x.kind)).toEqual(['user', 'agent', 'event', 'agent']);
+    expect((b[3] as Extract<typeof b[number], { kind: 'agent' }>).turn?.kind).toBe('turn');
+    expect((b[3] as Extract<typeof b[number], { kind: 'agent' }>).startTs).toBe(1000);
+  });
+});
+

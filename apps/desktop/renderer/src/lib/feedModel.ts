@@ -5,6 +5,8 @@ import type { FeedItem } from '../supervisor';
 import { editPatch, editStats, shortPath, type Patch } from './toolFormat';
 import { countOf } from './ru';
 import { clip, splitLines } from './multiline';
+import { isApiErrorText } from './apiErrors';
+import { isQueued } from './queued';
 
 const asObj = (v: unknown): Record<string, unknown> | null =>
   typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -38,9 +40,16 @@ export function feedBlocks(items: FeedItem[]): FeedBlock[] {
       out.push({ kind: 'user', key: it.id, item: it });
       continue;
     }
+    if (it.kind === 'compact') {
+      // строка-разделитель (сжатие среди хода): агент до неё и после — разные блоки, строка — между ними
+      agent = null;
+      out.push({ kind: 'event', key: it.id, item: it });
+      continue;
+    }
     if (it.kind === 'turn') {
       if (agent) agent.turn = it;
-      else out.push({ kind: 'agent', key: it.id, items: [], turn: it, ...(lastUserTs !== undefined ? { startTs: lastUserTs } : {}) });
+      // ход без единого блока агента: упавший — блок с «ход прерван»; прошедший (/compact, слеш-команда) — пустого блока не рисуем
+      else if (turnFailed(it)) out.push({ kind: 'agent', key: it.id, items: [], turn: it, ...(lastUserTs !== undefined ? { startTs: lastUserTs } : {}) });
       agent = null;
       continue;
     }
@@ -417,4 +426,39 @@ export function bindDelegateWorkers(items: FeedItem[], workers: Array<{ id: stri
   const ids = workers.map((w) => w.id);
   cards.forEach((cardId, i) => { if (ids[i] !== undefined) map.set(cardId, ids[i]!); });
   return map;
+}
+
+/** Итог хода — ошибка (SDK is_error или error-подтип). */
+export function turnFailed(it: FeedItem): boolean {
+  return it.kind === 'turn' && (it.data['isError'] === true || String(it.data['subtype'] ?? '').startsWith('error'));
+}
+
+/**
+ * Последняя реплика человека, если ход после неё упал и её стоит отправить заново («Повторить» после ошибки API
+ * или оборванного без ответа хода); null — ход прошёл (пусть и без текста: /compact, ход одних инструментов)
+ * или реплики нет. Итог хода — главная улика: упавшим он бывает только с ошибкой (isError / error-подтип).
+ */
+export function retryPrompt(s: { items: FeedItem[] }): string | null {
+  for (let i = s.items.length - 1; i >= 0; i--) {
+    const it = s.items[i]!;
+    if (isQueued(it)) continue; // ещё ждёт своей очереди — повторять нечего
+    if (it.kind === 'turn') {
+      if (!turnFailed(it)) return null;
+      continue;
+    }
+    if (it.kind === 'compact') {
+      if (it.data['failed'] !== true) return null; // сжатие прошло — ход сделал своё
+      continue;
+    }
+    if (it.kind === 'text') {
+      if (!isApiErrorText(String(it.data['text'] ?? ''))) return null; // после реплики агент ответил — ход жил
+      continue;
+    }
+    if (it.kind === 'user') {
+      const t = String(it.data['text'] ?? '').trim();
+      // слеш-команда — не задача: у сжатия своя строка с итогом
+      return t !== '' && !t.startsWith('/') ? t : null;
+    }
+  }
+  return null;
 }

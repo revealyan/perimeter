@@ -675,6 +675,11 @@ export class SessionManager {
         else this.setState(sessionId, 'working');
         return;
       }
+      case 'event:context.compact':
+        // /compact пришёл сообщением: ход формально кончился (result), а сжатие идёт до минуты — сессия занята,
+        // как в ходу: строка активности и очередь работают, простой не тикает
+        if (draft.phase === 'start' && this.curState(sessionId) === 'idle') this.setState(sessionId, 'working');
+        return;
       case 'event:turn.result':
         this.setState(sessionId, 'idle');
         return;

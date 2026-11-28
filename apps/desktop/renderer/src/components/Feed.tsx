@@ -8,7 +8,8 @@ import { AskPrompt } from './Ask';
 import { Icon } from './Icon';
 import { FullText } from './ui';
 import { compactJson, fmtCost, fmtDuration, resultView, shortPath, toolHead, type ResultView } from '../lib/toolFormat';
-import { bindDelegateWorkers, changedRange, feedBlocks, isRunning, lastAction, segments, stepResult, stepsSummary, type FeedBlock } from '../lib/feedModel';
+import { bindDelegateWorkers, changedRange, feedBlocks, isRunning, lastAction, retryPrompt, segments, stepResult, stepsSummary, type FeedBlock } from '../lib/feedModel';
+import { compactLine, compactingText } from '../lib/compactLine';
 import { lineSummary, moreLines } from '../lib/multiline';
 import { clock, countOf } from '../lib/ru';
 import { STATE_LABEL } from './labels';
@@ -19,20 +20,6 @@ import { isQueued } from '../lib/queued';
 
 /** Уже этой ширины «Рядом» в дифе не влезает — построчно. */
 const COMPACT_W = 760;
-
-/** Последнее сообщение пользователя (для «Повторить» после упавшего хода); null — пусто. */
-function retryPrompt(s: SessionView): string | null {
-  for (let i = s.items.length - 1; i >= 0; i--) {
-    const it = s.items[i]!;
-    if (it.kind === 'user') {
-      const t = String(it.data['text'] ?? '').trim();
-      return t !== '' ? t : null;
-    }
-    // после сообщения пользователя была ошибка API — годится; иначе ход прошёл дальше
-    if (it.kind === 'text' && !isApiErrorText(String(it.data['text'] ?? ''))) return null;
-  }
-  return null;
-}
 
 /** Связь карточек делегирования с воркерами + действия блока (открыть ленту, остановить). */
 export interface DelegateTools {
@@ -165,8 +152,8 @@ export function Feed({ session, client, onOpenChange, onOpenSession }: {
             />
           )}
           {session.retry && <RetryLine retry={session.retry} gateway={client.profiles.find((p) => p.name === session.profile)?.keyEditable === true} />}
-          {/* ход идёт — что именно делается (как «Thinking…» в Claude Code): не кажется, что всё зависло */}
-          {session.state === 'working' && session.permissions.length === 0 && !session.retry && <ActivityLine session={session} />}
+          {/* ход идёт (или сжимается контекст) — что именно делается (как «Thinking…» в Claude Code): не кажется, что всё зависло */}
+          {(session.state === 'working' || session.compacting !== undefined) && session.permissions.length === 0 && !session.retry && <ActivityLine session={session} />}
           {queuedItems.map((it) => <UserBlock key={it.id} item={it} />)}
           {/* ход упал ошибкой API и не идёт повтор — «повторить» и «сменить модель» */}
           {retryPrompt(session) !== null && session.retry === undefined && session.state !== 'working' && (
@@ -271,6 +258,14 @@ function AgentBlock({ block, model, live, printing, compact, waiting, onOpenChan
 /** Строка активности: что модель шлёт прямо сейчас / какой инструмент выполняется; тишина дольше 20 с — видна. */
 function ActivityLine({ session }: { session: SessionView }) {
   const now = useNow(true);
+  if (session.compacting) {
+    return (
+      <div className="activity-line" role="status" aria-live="polite">
+        <span className="activity-dots" aria-hidden><span /><span /><span /></span>
+        <span>{compactingText(session.compacting.at, now)}</span>
+      </div>
+    );
+  }
   const lastTool = [...session.items].reverse().find((it) => it.kind === 'tool-use');
   const runningTool = !session.activity && lastTool && lastTool.data['done'] !== true ? String(lastTool.data['name'] ?? '') || null : null;
   return (
@@ -335,11 +330,41 @@ function EventLine({ item }: { item: FeedItem }) {
     }
     case 'subagent':
       return <div className="event-line">{item.data['phase'] === 'start' ? `субагент${item.data['agentType'] ? ` ${String(item.data['agentType'])}` : ''} запущен` : 'субагент закончил'}</div>;
+    case 'compact':
+      return <CompactLine item={item} />;
     case 'turn':
       return null;
     default:
       return null;
   }
+}
+
+/**
+ * Сжатие контекста (/compact или само, у окна автокомпакта): разделитель ленты с цифрами — было → стало, за сколько;
+ * под ним кнопкой — изложение, которое агент видит дальше вместо ранней истории.
+ */
+function CompactLine({ item }: { item: FeedItem }) {
+  const [open, setOpen] = useState(false);
+  const c = compactLine(item.data);
+  return (
+    <div className={`compact-line-wrap${c.tone === 'bad' ? ' bad' : ''}`}>
+      <div className="compact-line" role="note" aria-label={c.title}>
+        <span className="compact-rule" aria-hidden />
+        <span className="compact-label"><Icon name="minimize" size={12} /> {c.title}</span>
+        {c.meta !== '' && <span className="compact-meta mono">{c.meta}</span>}
+        {c.error && <span className="compact-err">{c.error}</span>}
+        <span className="compact-rule" aria-hidden />
+      </div>
+      {c.summary !== null && (
+        <>
+          <button className="compact-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
+            <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} /> что осталось в памяти
+          </button>
+          {open && <div className="compact-summary"><Markdown text={c.summary} /></div>}
+        </>
+      )}
+    </div>
+  );
 }
 
 // ─── шаги ───────────────────────────────────────────────────────────────────

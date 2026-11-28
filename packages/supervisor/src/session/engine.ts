@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import type { ContentBlock, EffortLevel, Event } from '@perimeter/protocol';
 import { AsyncQueue } from './asyncQueue.js';
 import { outputTokensEnv } from './outputTokens.js';
+import { cleanCompactSummary, userContentText } from '../compactSummary.js';
 import type { PermissionResult, QueryLike, SdkMsg, SdkUserInput, SystemInitMsg } from './types.js';
 
 /** Omit, распределяющийся по юниону (иначе теряются ключи вариантов). */
@@ -63,6 +64,10 @@ export class SessionEngine {
   private stopping = false;
   /** текст текущего thinking-блока из потоковых дельт — запас, если в итоговом сообщении текста нет */
   private streamThinking = '';
+  /** идёт сжатие контекста (между status compacting и его итогом) */
+  private compacting = false;
+  /** после compact_boundary ждём изложение (сообщение «This session is being continued…») */
+  private awaitSummary = false;
 
   constructor(opts: EngineOptions) {
     this.opts = opts;
@@ -262,11 +267,51 @@ export class SessionEngine {
     });
   }
 
+  /**
+   * Сжатие контекста: status compacting → «сжимаю»; status null + compact_result failed → «не вышло».
+   * Успех и цифры — из compact_boundary (приходит следом). status null без сжатия (смена режима) — не наше.
+   */
+  private handleStatus(m: Record<string, unknown>): void {
+    if (m['status'] === 'compacting') {
+      if (this.compacting) return;
+      this.compacting = true;
+      this.emit({ type: 'event:context.compact', phase: 'start' });
+      return;
+    }
+    const wasCompacting = this.compacting;
+    this.compacting = false;
+    if (m['compact_result'] === 'failed') {
+      const err = typeof m['compact_error'] === 'string' ? m['compact_error'].slice(0, 2000) : undefined;
+      this.emit({ type: 'event:context.compact', phase: 'failed', ...(err ? { error: err } : {}) });
+    } else if (wasCompacting && m['compact_result'] === undefined) {
+      // сжатие кончилось без итога (прервали) — строка не должна крутиться вечно
+      this.emit({ type: 'event:context.compact', phase: 'failed' });
+    }
+  }
+
+  private handleCompactBoundary(m: Record<string, unknown>): void {
+    this.compacting = false;
+    const md = (typeof m['compact_metadata'] === 'object' && m['compact_metadata'] !== null ? m['compact_metadata'] : {}) as Record<string, unknown>;
+    const int = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined);
+    const pre = int(md['pre_tokens']); const post = int(md['post_tokens']); const dur = int(md['duration_ms']);
+    this.emit({
+      type: 'event:context.compact',
+      phase: 'done',
+      ...(md['trigger'] === 'manual' || md['trigger'] === 'auto' ? { trigger: md['trigger'] } : {}),
+      ...(pre !== undefined ? { preTokens: pre } : {}),
+      ...(post !== undefined ? { postTokens: post } : {}),
+      ...(dur !== undefined ? { durationMs: dur } : {}),
+    });
+    this.awaitSummary = true; // следом SDK присылает изложение сообщением от имени пользователя
+  }
+
   private handleMsg(msg: SdkMsg): void {
     switch (msg.type) {
       case 'system':
         if (msg.subtype === 'init') this.handleInit(msg as unknown as SystemInitMsg);
         else if (msg.subtype === 'api_retry') this.handleRetry(msg as Record<string, unknown>);
+        else if (msg.subtype === 'status') this.handleStatus(msg as Record<string, unknown>);
+        else if (msg.subtype === 'compact_boundary') this.handleCompactBoundary(msg as Record<string, unknown>);
         return; // thinking_tokens/… — пока не мапим
       case 'assistant':
         this.handleAssistant(msg);
@@ -341,6 +386,15 @@ export class SessionEngine {
       this.closeSubagentIfMainResult(msg);
       return;
     }
+    if (this.awaitSummary) {
+      const text = userContentText(msg.message?.content);
+      const summary = text !== null ? cleanCompactSummary(text) : null;
+      if (summary !== null) {
+        this.awaitSummary = false;
+        this.emit({ type: 'event:context.compact', phase: 'summary', summary });
+        return;
+      }
+    }
     const tr = extractToolResult(msg.message?.content);
     if (tr) {
       this.closeSubagentIfToolUseId(tr.toolUseId);
@@ -402,6 +456,9 @@ export class SessionEngine {
       this.emit({ type: 'event:subagent.stop', parentToolUseId: parent });
     }
     this.openSubagents.clear();
+    // ход кончился посреди сжатия (прервали) — закрыть строку «сжимаю»
+    if (this.compacting) { this.compacting = false; this.emit({ type: 'event:context.compact', phase: 'failed' }); }
+    this.awaitSummary = false;
     const u = msg.usage ?? {};
     // настоящий SDK: modelUsage с camelCase-ключами; model_usage/snake_case — терпимость к старому формату
     const mu = msg.modelUsage ?? msg.model_usage;
@@ -409,6 +466,8 @@ export class SessionEngine {
       type: 'event:turn.result',
       subtype: msg.subtype,
       ...(msg.result !== undefined ? { result: msg.result } : {}),
+      ...(msg.is_error === true ? { isError: true } : {}),
+      ...(msg.api_error_status !== undefined ? { apiErrorStatus: msg.api_error_status } : {}),
       ...(msg.total_cost_usd !== undefined ? { totalCostUsd: msg.total_cost_usd } : {}),
       ...(msg.usage ? { usage: {
         inputTokens: u['input_tokens'] ?? 0,

@@ -70,6 +70,8 @@ class DemoSessionManager extends SessionManager {
 
 /** Пробуждение остывшей на стенде (respawn): процесс «поднимается» дольше — видно «просыпается…» (DEMO_WAKE_MS). */
 const DEMO_WAKE_MS = Number(process.env['DEMO_WAKE_MS'] ?? 1500);
+/** /compact на стенде: сколько идёт сжатие (видно «сжимаю контекст…» с таймером). */
+const DEMO_COMPACT_MS = Number(process.env['DEMO_COMPACT_MS'] ?? 4000);
 /** id транскрипта сессии стенда — тот же после пробуждения (resume), иначе ресинк потерял бы историю */
 const demoClaudeIds = new Map<string, string>();
 
@@ -226,6 +228,42 @@ function scriptedFactory(sess: { cwd?: string; model?: string; permissionMode?: 
           const body = Array.from({ length: 160 }, (_, i) => `export const step${i} = (x: number): number => x * ${i + 1}; // шаг ${i}`).join('\n');
           yield* tool('Write', { file_path: `${cwd}/packages/supervisor/src/steps.ts`, content: body }, { type: 'create', filePath: `${cwd}/packages/supervisor/src/steps.ts` }, { streamMs: 25 });
           yield* say('Готово: модуль записан.');
+        } else if (/^\/?compact\b/i.test(text)) {
+          // /compact: порядок как в настоящем SDK (проверено 28.11) — итог хода, status compacting (сжатие идёт
+          // DEMO_COMPACT_MS), статус с итогом, граница с цифрами, изложение сообщением от имени пользователя, итог
+          yield result();
+          yield { type: 'system', subtype: 'status', status: 'compacting' } as SdkMsg;
+          for (let i = 0; i < DEMO_COMPACT_MS / 100 && !interrupted; i++) await sleep(100);
+          if (interrupted) { yield result('error_during_execution'); continue; }
+          yield { type: 'system', subtype: 'status', status: null, compact_result: 'success' } as SdkMsg;
+          const md = { trigger: 'manual', preTokens: 965149, postTokens: 17826, durationMs: DEMO_COMPACT_MS };
+          log({ type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted', level: 'info', compactMetadata: md }); // как пишет CLI
+          yield { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: md.trigger, pre_tokens: md.preTokens, post_tokens: md.postTokens, duration_ms: md.durationMs } } as SdkMsg;
+          const summary = [
+            'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.',
+            '',
+            '<system-reminder>',
+            '<tools-used-before-summary>Bash, Edit, Read</tools-used-before-summary>',
+            '</system-reminder>',
+            'Summary:',
+            '1. Primary Request and Intent:',
+            '   Периметр — десктоп-пульт к Claude Code. Владелец просил:',
+            '   - переделать строку активности;',
+            '   - поиск сессий, как `/resume`;',
+            '   - переезд между серверами пакетом.',
+            '',
+            '2. Key Technical Concepts:',
+            '   - лента в терминальной манере, блоки «ты» / «агент»;',
+            '   - сжатие контекста: `event:context.compact` (start → done → summary).',
+            '',
+            '9. Optional Next Step:',
+            '   Проверить строку сжатия на стенде и выпустить v0.2.16.',
+          ].join('\n');
+          const su = { type: 'user', message: { role: 'user', content: summary } } as SdkMsg;
+          log({ ...su, isCompactSummary: true });
+          yield su;
+          ctxTokens = 18_000;
+          yield result();
         } else if (/долго/i.test(text)) {
           yield* say('Это длинный ответ, чтобы было время нажать Stop. '.repeat(40), 60);
         } else {
@@ -335,8 +373,10 @@ writeFileSync(profilesFile, JSON.stringify({ version: 1, profiles: process.env['
   { name: 'yan', displayName: 'Claude · подписка', description: 'claude.ai', model: 'sonnet', defaultEffort: 'high', delegate: true },
   // шлюз z.ai: список моделей у провайдера (подделка ниже), 1M у GLM 5.3, усилия у GLM нет, ultracode выключен
   {
-    name: 'zai', displayName: 'z.ai · GLM', description: 'api.z.ai', model: 'glm-5.3', long: ['glm-5.3'],
+    name: 'zai', displayName: 'z.ai · GLM', description: 'api.z.ai', model: 'glm-5.3', long: ['glm-5.3', 'glm-5.4'],
     ultracode: false,
+    // автокомпакт: у самой модели (кнопка «авто» в строке), остальным — окно аккаунта; и старая запись «своя модель»
+    compact: { 'glm-5.3': 400000 }, compactWindow: 300000, custom: [{ id: 'glm-5.4@400k', base: 'glm-5.4', ctx: 400000 }],
     // демо-ключ (не настоящий): чтобы в настройках было видно поле «Ключ API» и подсказку «…demo»
     env: { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'demo-key-not-real-0000demo' },
   },

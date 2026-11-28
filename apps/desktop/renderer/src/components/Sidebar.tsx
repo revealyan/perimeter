@@ -7,6 +7,7 @@ import { envLabel, envShort, isRemote, profileLabel } from '../supervisor';
 import { LOCAL, connections } from '../connections';
 import { groupOf, waitingInfo, type GroupId } from '../lib/sessionGroups';
 import { activityText } from '../lib/activity';
+import { compactingText } from '../lib/compactLine';
 import { loginNeeded } from '../lib/loginNeeded';
 import { layoutEnvs, mergeProjects, projectGroups } from '../lib/envSections';
 import { lastAction } from '../lib/feedModel';
@@ -195,7 +196,7 @@ function SessionRow({ s, client, env, active, onSelect, project, group, inProjec
           <div className="srow-sub">
             {!inProject && <><ProjectTag name={project} /> · </>}
             {/* пока модель пишет — то же, что строка активности в ленте («готовит Write…»), без счётчика тишины */}
-            <span className="srow-action mono">{s.activity ? activityText(s.activity, null, s.activity.at) : lastAction(s.items, s.printing)}</span>
+            <span className="srow-action mono">{s.compacting ? compactingText(s.compacting.at, Date.now()) : s.activity ? activityText(s.activity, null, s.activity.at) : lastAction(s.items, s.printing)}</span>
           </div>
           <div className="srow-progress" aria-hidden><span /></div>
         </>

@@ -216,6 +216,57 @@ describe('WSS-сервер', () => {
     c.close();
   });
 
+  it('автокомпакт: сводка сессии (new/settings/list) говорит чьё окно — модель, сессия или аккаунт', async () => {
+    const manager = new SessionManager();
+    const profiles = new ProfileRegistry([
+      { name: 'zai', model: 'glm-5.4', long: ['glm-5.4'], compact: { 'glm-5.4': 400_000 }, compactWindow: 300_000 },
+    ]);
+    const server = new WssServer(manager, {
+      port: 0,
+      profiles,
+      sessionFactory: () => queryLike(async function* () {
+        yield { type: 'system', subtype: 'init', tools: [], mcp_servers: [], model: 'm', permissionMode: 'auto' } as SdkMsg;
+        await sleep(1500);
+      }),
+    });
+    const port = await server.start();
+    running.push(() => server.stop());
+    const c = await connect(port);
+    type Sess = { autoCompact?: unknown; compactWindow?: number };
+    type Ack = { ok?: boolean; code?: string; data?: { sessionId?: string; session?: Sess; sessions?: Array<{ id: string } & Sess> } };
+    const ackOf = async (id: string): Promise<Ack> => {
+      for (let i = 0; i < 80 && !c.ackOf(id); i++) await sleep(25);
+      return c.ackOf(id) as Ack;
+    };
+
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'h1', type: 'cmd:hello', lastSeq: {} });
+    await c.wait('event:hello');
+
+    // модель со своим окном
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'n1', type: 'cmd:session.new', profile: 'zai' });
+    const a1 = await ackOf('n1');
+    expect(a1.ok).toBe(true);
+    const sid = a1.data?.sessionId ?? '';
+    const created = c.frames.find((f) => 'type' in f && f.type === 'event:session.created') as { session?: Sess } | undefined;
+    expect(created?.session?.autoCompact).toEqual({ source: 'model', window: 400_000, inherited: { source: 'model', window: 400_000 } });
+
+    // своё окно сессии — важнее; «без своего» — окно модели
+    await sleep(1200); // init → idle: настройки занятой сессии не принимаются
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 's1', type: 'cmd:session.settings', sessionId: sid, compactWindow: 500_000 });
+    const a2 = await ackOf('s1');
+    expect(a2.ok).toBe(true);
+    expect(a2.data?.session?.compactWindow).toBe(500_000);
+    expect(a2.data?.session?.autoCompact).toEqual({ source: 'session', window: 500_000, inherited: { source: 'model', window: 400_000 } });
+
+    // окно у модели сняли — без своего сессия осталась бы с окном аккаунта
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'p1', type: 'cmd:profile.update', profile: 'zai', compact: {} });
+    expect((await ackOf('p1')).ok).toBe(true);
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'l1', type: 'cmd:session.list' });
+    const a3 = await ackOf('l1');
+    expect(a3.data?.sessions?.find((x) => x.id === sid)?.autoCompact).toEqual({ source: 'session', window: 500_000, inherited: { source: 'account', window: 300_000 } });
+    c.close();
+  });
+
   it('инвариант 4: карточка разрешения и ответ уходят через сокет; pending ждёт реконнекта', async () => {
     const manager = new SessionManager();
     const server = new WssServer(manager, { port: 0, sessionFactory: () => queryLike(async function* (hooks) {
