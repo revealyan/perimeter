@@ -270,15 +270,19 @@ describe('WSS-сервер', () => {
   it('сессия из Claude Desktop (вкладка Code): поиск видит её в папке Desktop, заведение копирует транскрипт в аккаунт Perimeter', async () => {
     const home = mkdtempSync(join(tmpdir(), 'cc-desk-'));
     const cfg = mkdtempSync(join(tmpdir(), 'cc-cfg-'));
-    const prevXdg = process.env['XDG_CONFIG_HOME'];
+    // корень папки Desktop зависит от системы: Windows — %APPDATA%, иначе — XDG_CONFIG_HOME
+    const rootKey = process.platform === 'win32' ? 'APPDATA' : 'XDG_CONFIG_HOME';
+    const prevRoot = process.env[rootKey];
     const prevCfg = process.env['CLAUDE_CONFIG_DIR'];
-    process.env['XDG_CONFIG_HOME'] = join(home, '.config');
+    const appData = join(home, 'appdata');
+    mkdirSync(appData, { recursive: true });
+    process.env[rootKey] = appData;
     process.env['CLAUDE_CONFIG_DIR'] = cfg;
     try {
       const sid = '33333333-3333-4333-8333-333333333333';
       const proj = join(home, 'proj');
       mkdirSync(proj, { recursive: true });
-      const desktop = join(home, '.config', 'Claude', 'claude-code-sessions', 'acct-1');
+      const desktop = join(appData, 'Claude', 'claude-code-sessions', 'acct-1');
       const src = transcriptPath(desktop, proj, sid);
       mkdirSync(dirname(src), { recursive: true });
       writeFileSync(src, [
@@ -312,7 +316,7 @@ describe('WSS-сервер', () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
       rmSync(cfg, { recursive: true, force: true });
-      if (prevXdg === undefined) delete process.env['XDG_CONFIG_HOME']; else process.env['XDG_CONFIG_HOME'] = prevXdg;
+      if (prevRoot === undefined) delete process.env[rootKey]; else process.env[rootKey] = prevRoot;
       if (prevCfg === undefined) delete process.env['CLAUDE_CONFIG_DIR']; else process.env['CLAUDE_CONFIG_DIR'] = prevCfg;
     }
   });
