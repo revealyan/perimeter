@@ -536,6 +536,29 @@ if (flavor === 'local') {
   setTimeout(() => { void manager.stop(s5); }, 6000);
 }
 
+// чужие сессии Claude Code (запущены напрямую, до Perimeter): транскрипты в базовом аккаунте — для строки
+// «Вне Perimeter · N» в сайдбаре и «В проект» (одна — в папке готового проекта, другая — в папке без проекта).
+// DEMO_FOREIGN=0 — без них.
+if (process.env.DEMO_FOREIGN !== '0') {
+  const cfg = process.env.CLAUDE_CONFIG_DIR!;
+  const rag = join(root, 'rag-toy');
+  mkdirSync(rag, { recursive: true });
+  const foreign: Array<[string, string, string, string]> = [
+    [DEMO_ROOT, 'f0000000-0000-4000-8000-000000000001', 'старый рефакторинг ленты', 'Причешу ленту перед релизом'],
+    [rag, 'f0000000-0000-4000-8000-000000000002', 'протокол: кадры сжатия', 'Опиши кадры сжатия контекста'],
+  ];
+  for (const [cwd, id, title, first] of foreign) {
+    // папка как в настоящем транскрипте: одна — в папке готового проекта, другая — своя (для неё заведём проект)
+    const dir = isInside(DEMO_ROOT, cwd) ? demoCwd(cwd) : cwd;
+    const f = transcriptPath(cfg, dir, id);
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, [
+      JSON.stringify({ type: 'user', cwd: dir, timestamp: new Date().toISOString(), message: { role: 'user', content: first } }),
+      JSON.stringify({ type: 'assistant', cwd: dir, message: { role: 'assistant', content: [{ type: 'text', text: 'Смотрю.' }] } }),
+      JSON.stringify({ type: 'ai-title', aiTitle: title }),
+    ].join('\n') + '\n');
+  }
+}
 console.log(`demo-supervisor: ws://127.0.0.1:${actualPort} · данные ${root} · панели в ${DEMO_ROOT}`);
 const chromium = findChromium();
 console.log(chromium

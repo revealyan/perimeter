@@ -96,6 +96,15 @@ button { font: inherit; color: inherit; }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--fg); }
 .btn.ghost:hover { background: var(--hover); }
 .btn.danger-ghost { background: transparent; border-color: transparent; color: var(--err); }
+.btn.danger { background: var(--err); border-color: var(--err); color: #fff; font-weight: 600; }
+.btn.danger:hover:not(:disabled) { background: var(--err); filter: brightness(1.08); }
+/* «убрать Perimeter с сервера» (чистка после себя) */
+.su-open { margin-top: 10px; }
+.srv-uninstall { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--err); border-radius: var(--radius); display: flex; flex-direction: column; gap: 8px; }
+.su-head { display: flex; align-items: center; gap: 6px; color: var(--err); }
+.su-list { margin: 0; padding-left: 18px; font-size: var(--fs); color: var(--fg); display: flex; flex-direction: column; gap: 4px; }
+.acct-check.off { opacity: 0.6; }
+.su-confirm { width: 150px; }
 .btn.danger-ghost:hover { background: var(--err-soft); }
 .btn.stop { background: transparent; border-color: color-mix(in srgb, var(--err) 70%, transparent); color: var(--err); font-weight: 600; }
 .btn.stop:hover { background: var(--err-soft); }
@@ -301,6 +310,19 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .srow.archived .srow-name { color: var(--dim); font-weight: 400; }
 .archive-toggle { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: none; padding: 6px 8px; border-radius: var(--radius); color: var(--fg-2); cursor: pointer; }
 .archive-toggle:hover { background: var(--surface); }
+/* чужие сессии Claude Code (были до Perimeter): строка над архивом */
+.foreign-toggle { color: var(--accent-hi); }
+.foreign-note { padding: 0 8px 4px 30px; font-size: var(--fs-xs); line-height: 1.35; }
+/* поиск: галки и действие «в проект» */
+.ss-row { position: relative; }
+.ss-pick { position: absolute; left: 10px; top: 9px; width: 14px; height: 14px; border: 1.5px solid var(--line-strong); border-radius: 3px; background: var(--surface); flex: none; }
+.ss-row.picked .ss-pick { background: var(--accent); border-color: var(--accent); }
+.ss-row.picked .ss-pick::after { content: ''; position: absolute; left: 3.5px; top: 0.5px; width: 4px; height: 8px; border: solid var(--accent-fg); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.ss-row.with-pick { padding-left: 32px; }
+.ss-row.picked { background: var(--accent-soft); }
+.ss-bar { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-top: 1px solid var(--line); font-size: var(--fs-sm); flex-wrap: wrap; }
+.ss-bar-plan { color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 160px; }
+.ss-report { margin: 0; padding: 8px 14px; font-size: var(--fs-sm); border-top: 1px solid var(--line); }
 .rename-input { flex: 1; min-width: 0; background: var(--code); color: var(--fg); border: 1px solid var(--accent); border-radius: 4px; padding: 1px 6px; font: inherit; outline: none; }
 .wcard, .srow { position: relative; }
 .row-menu-wrap { position: absolute; right: 6px; top: 6px; }

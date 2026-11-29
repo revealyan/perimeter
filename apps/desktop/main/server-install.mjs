@@ -16,6 +16,13 @@ const { Client } = ssh2;
 const repoRoot = join(import.meta.dirname, '..', '..', '..');
 const SERVER_FILES = ['supervisor.mjs', 'package.json', 'package-lock.json', 'manifest.json', 'server.env', 'perimeter-server.sh', 'start.sh'];
 
+/** Открытый ключ приложения — только если подключение ходит его ключом (свой ключ владельца серверу не передаём). */
+const PUB_LINE_RE = /^ssh-ed25519 [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9._@:-]+)?$/;
+
+export function appKeyArg(appKey) {
+  return typeof appKey === 'string' && PUB_LINE_RE.test(appKey.trim()) ? appKey.trim() : '-';
+}
+
 /** Аргумент для sh в одинарных кавычках. */
 export function shq(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -50,6 +57,46 @@ export function parseStatus(text) {
     ...(kv.linger !== undefined ? { linger: kv.linger } : {}),
     // возможности сервера группами (git · терминал · браузер · docker); старый скрипт их не сообщает — нет поля
     ...(Object.keys(kv).some((k) => k.startsWith('feature_')) ? { features: featuresOf(kv) } : {}),
+  };
+}
+
+/**
+ * Вывод `perimeter-server.sh uninstall-plan` (строки ключ=значение) — что уйдёт с сервера и сколько весит.
+ * project=… — папки, которые можно удалить; project_skip=… — показываем, не трогаем (вне домашней папки, ссылки).
+ */
+export function parseUninstallPlan(text) {
+  const kv = {};
+  const projectPaths = [];
+  const projectSkipped = [];
+  for (const line of String(text).split(/\r?\n/)) {
+    if (line.startsWith('project=')) { projectPaths.push(line.slice(8)); continue; }
+    if (line.startsWith('project_skip=')) { projectSkipped.push(line.slice(13)); continue; }
+    const i = line.indexOf('=');
+    if (i > 0) kv[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  const num = (k) => Number(kv[k]) || 0;
+  return {
+    mode: kv.mode === 'user' ? 'user' : 'system',
+    serviceUser: kv.svc_user ?? '',
+    serviceHome: kv.svc_home ?? '',
+    systemd: kv.systemd === 'yes',
+    unit: kv.unit === 'yes',
+    managed: kv.unit_managed === 'yes',
+    active: kv.active ?? '',
+    data: kv.data === 'yes',
+    dataBytes: num('data_bytes'),
+    projects: num('projects'),
+    projectsBytes: num('projects_bytes'),
+    projectPaths,
+    projectSkipped,
+    claudeHome: kv.claude_home === 'yes',
+    claudeHomeBytes: num('claude_home_bytes'),
+    dockerData: kv.docker_data === 'yes',
+    dockerBytes: num('docker_bytes'),
+    appKey: kv.app_key === 'yes',
+    running: kv.running ?? '',
+    /** сколько сессий в работе; null — служба не отвечает */
+    busy: kv.busy === undefined || kv.busy === 'unknown' || kv.busy === '' ? null : num('busy'),
   };
 }
 
@@ -264,6 +311,45 @@ export class ServerInstaller {
       const b = await this.bundle();
       const script = readFileSync(join(b.dir, 'perimeter-server.sh'), 'utf8');
       const r = await this.withSsh(conn, (c) => runScript(c, script, ['feature', name, serviceUserArg(conn)], { onLine }));
+      const ok = r.code === 0;
+      return { ok, message: resultMessage(r.lines, ok) };
+    } catch (e) {
+      return { ok: false, message: String(e?.message ?? e) };
+    } finally {
+      this.busy.delete(conn.id);
+    }
+  }
+
+  /**
+   * «Чистка после себя» (владелец 29.11: «ушёл с впс и почисти всё»): что уйдёт с сервера и сколько весит — только
+   * читает (perimeter-server.sh uninstall-plan). appKey — открытый ключ приложения этого подключения или undefined.
+   */
+  async uninstallPlan(conn, appKey) {
+    try {
+      const b = await this.bundle();
+      const script = readFileSync(join(b.dir, 'perimeter-server.sh'), 'utf8');
+      const r = await this.withSsh(conn, (c) => runScript(c, script, ['uninstall-plan', serviceUserArg(conn), String(conn.remotePort ?? 8790), appKeyArg(appKey)]));
+      if (r.code !== 0) return { ok: false, message: resultMessage(r.lines, false) };
+      return { ok: true, ...parseUninstallPlan(r.lines.join('\n')) };
+    } catch (e) {
+      return { ok: false, message: String(e?.message ?? e) };
+    }
+  }
+
+  /**
+   * Убрать Perimeter с сервера: службу, ~/.perimeter, ключ приложения; галками — проекты, ~/.claude, данные docker.
+   * dry — только перечислить (сухой прогон на сервере): окно показывает ход и включает настоящую кнопку.
+   * → { ok, message }
+   */
+  async uninstall(conn, { projects = false, claudeHome = false, docker = false, dry = false, appKey } = {}, onLine) {
+    if (this.busy.has(conn.id)) return { ok: false, message: 'на этом сервере уже идёт установка' };
+    this.busy.add(conn.id);
+    try {
+      const b = await this.bundle();
+      const script = readFileSync(join(b.dir, 'perimeter-server.sh'), 'utf8');
+      const flag = (v) => (v ? '1' : '0');
+      const args = ['uninstall', flag(projects), flag(claudeHome), flag(docker), flag(dry), appKeyArg(appKey), serviceUserArg(conn), String(conn.remotePort ?? 8790)];
+      const r = await this.withSsh(conn, (c) => runScript(c, script, args, { onLine }));
       const ok = r.code === 0;
       return { ok, message: resultMessage(r.lines, ok) };
     } catch (e) {

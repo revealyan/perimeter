@@ -319,10 +319,12 @@ function EnvOffline({ env, client, localSup }: { env: EnvId; client: SupervisorC
   );
 }
 
-export function Sidebar({ clients, envs, activeEnv, localSup, onSelect, onCreate, onNewProject, onAddConnection, onSync, onTransfer, onSearchAll, onLogin }: {
+export function Sidebar({ clients, envs, activeEnv, localSup, onSelect, onCreate, onNewProject, onAddConnection, onSync, onTransfer, onSearchAll, onSearchForeign, onLogin }: {
   clients: ClientSet;
   /** поиск по истории всех сессий (Ctrl+K) */
   onSearchAll?: () => void;
+  /** поиск сразу с фильтром «вне Perimeter» — строка «Вне Perimeter · N» */
+  onSearchForeign?: () => void;
   /** войти в аккаунт среды (свой компьютер без рабочего аккаунта) */
   onLogin?: (env: EnvId, profile: string) => void;
   /** включённые подключения (VPS…, этот компьютер) */
@@ -345,6 +347,8 @@ export function Sidebar({ clients, envs, activeEnv, localSup, onSelect, onCreate
   const [search, setSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [showArchive, setShowArchive] = useState(false);
+  // чужие сессии Claude Code (были до Perimeter) — строка над архивом; только у подключённых сред
+  const foreignCount = envs.reduce((n, env) => n + (clients.get(env).status === 'live' ? clients.get(env).foreign.length : 0), 0);
   const [collapsed, setCollapsed] = useState<Record<EnvId, boolean>>({});
   const isCollapsedEnv = (env: EnvId) => collapsed[env] ?? localStorage.getItem(collapsedKey(env)) === 'on';
   const [filter, setFilterState] = useState<ProjectFilter>(loadFilter);
@@ -535,6 +539,21 @@ export function Sidebar({ clients, envs, activeEnv, localSup, onSelect, onCreate
           );
         })}
 
+        {foreignCount > 0 && (
+          <section className="sgroup">
+            <button
+              className="archive-toggle foreign-toggle"
+              onClick={() => (onSearchForeign ?? onSearchAll)?.()}
+              data-tip="Сессии Claude Code, запущенные напрямую — были до Perimeter или в терминале. Открыть поиск: завести в проект"
+            >
+              <Icon name="search" />
+              <span>Вне Perimeter · {foreignCount}</span>
+              <span className="spacer" />
+              <Icon name="chevronRight" size={14} />
+            </button>
+            <div className="dim foreign-note">сессии Claude Code напрямую — завести в проект</div>
+          </section>
+        )}
         {layout.archived.length > 0 && (
           <section className="sgroup">
             <button className="archive-toggle" onClick={() => setShowArchive(!showArchive)} aria-expanded={showArchive}>

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SessionIndex, parseTranscript, searchSessions } from './sessionSearch.js';
+import { SessionIndex, desktopSessionDirs, parseTranscript, searchSessions } from './sessionSearch.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -59,3 +59,26 @@ describe('поиск сессий', () => {
     expect(searchSessions(all, 'нет-такого')).toEqual([]);
   });
 });
+
+describe('папки сессий Claude Desktop', () => {
+  const mk = (...parts: string[]) => { const d = join(...parts); mkdirSync(d, { recursive: true }); return d; };
+
+  it('каждая папка аккаунта с projects — отдельный источник; без projects — нет; без папки Desktop — пусто', () => {
+    const home = tmp();
+    const cfg = join(home, '.config');
+    expect(desktopSessionDirs(home, 'linux', { XDG_CONFIG_HOME: cfg })).toEqual([]);
+    const root = join(cfg, 'Claude', 'claude-code-sessions');
+    const a1 = mk(root, '11111111-1111-4111-8111-111111111111');
+    mk(a1, 'projects');
+    mk(root, '22222222-2222-4222-8222-222222222222', 'other'); // не projects — не берём
+    writeFileSync(join(root, 'sessions-index.json'), '{}'); // файлы не считаем
+    expect(desktopSessionDirs(home, 'linux', { XDG_CONFIG_HOME: cfg })).toEqual([a1]);
+    // projects прямо в корне (без уровня аккаунта) — источник сам корень
+    mk(root, 'projects');
+    expect(desktopSessionDirs(home, 'linux', { XDG_CONFIG_HOME: cfg })).toEqual([root, a1]);
+    // macOS и Windows — свои корни; не существует — пусто
+    expect(desktopSessionDirs(home, 'darwin', {})).toEqual([]);
+    expect(desktopSessionDirs(home, 'win32', { APPDATA: join(home, 'nope') })).toEqual([]);
+  });
+});
+

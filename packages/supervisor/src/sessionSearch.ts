@@ -1,8 +1,29 @@
 // Поиск сессий как /resume в Claude Code (владелец 2026-11-26: «поиск сессий уже существующих, типа как в клод коде;
 // мб даже в фоне автоматом сканить и дать уведомление»): все транскрипты всех аккаунтов этого сервера — и заведённые
 // Perimeter'ом, и запущенные Claude Code напрямую (CLI). Поиск по названию, репликам, папке и содержимому.
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+
+/** «Аккаунт»-псевдоним сессий из приложения Claude Desktop (вкладка Code): их папка — не аккаунт Perimeter. */
+export const DESKTOP_ACCOUNT = 'desktop';
+
+/**
+ * Папки с транскриптами Claude Desktop (вкладка Code): <корень>/claude-code-sessions/<id аккаунта>/projects/…,
+ * реже <корень>/claude-code-sessions/projects/…. Возвращаем то, что содержит projects (как configDir аккаунта).
+ * Папки нет (не ставили Desktop) — пусто; поиск тогда как раньше, по аккаунтам Perimeter.
+ */
+export function desktopSessionDirs(home: string, platform: NodeJS.Platform, env: NodeJS.ProcessEnv = process.env): string[] {
+  const root = platform === 'win32'
+    ? join(env['APPDATA'] ?? join(home, 'AppData', 'Roaming'), 'Claude', 'claude-code-sessions')
+    : platform === 'darwin'
+      ? join(home, 'Library', 'Application Support', 'Claude', 'claude-code-sessions')
+      : join(env['XDG_CONFIG_HOME'] ?? join(home, '.config'), 'Claude', 'claude-code-sessions');
+  let entries: string[];
+  try { entries = readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => join(root, d.name)); } catch { return []; }
+  const out: string[] = [];
+  for (const dir of [root, ...entries]) if (existsSync(join(dir, 'projects'))) out.push(dir);
+  return out;
+}
 
 export interface FoundSession {
   claudeSessionId: string;

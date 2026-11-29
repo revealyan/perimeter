@@ -12,7 +12,9 @@ import { listKeys } from './serverKeys.js';
 
 /** Путь внутри папки (или она сама) — по relative, а не по «/»: на Windows разделитель другой. */
 export function isInside(child: string, parent: string): boolean {
-  const rel = relative(parent, child);
+  // Windows: пути нечувствительны к регистру — транскрипт мог записать C:\Users\…, проект — c:\users\…
+  const fold = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const rel = relative(fold(parent), fold(child));
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
@@ -69,7 +71,7 @@ export async function gitState(path: string, exec: Run = run): Promise<Inventory
   // C:\Users\RUNNER~1 (v0.2.11 упал на этом в CI)
   const prefix = await exec('git', ['-C', path, 'rev-parse', '--show-prefix']);
   if (prefix.code === 0 && prefix.stdout.trim() !== '') return null;
-  const [remote, branch, head, status, unpushed, refs, stash, ignored] = await Promise.all([
+  const [remote, branch, head, status, unpushed, refs, stash, ignored, userName, userEmail] = await Promise.all([
     exec('git', ['-C', path, 'remote', 'get-url', 'origin']),
     exec('git', ['-C', path, 'branch', '--show-current']),
     exec('git', ['-C', path, 'rev-parse', 'HEAD']),
@@ -78,6 +80,8 @@ export async function gitState(path: string, exec: Run = run): Promise<Inventory
     exec('git', ['-C', path, 'for-each-ref', '--format=%(refname:short)|%(upstream:short)|%(upstream:track)', 'refs/heads']),
     exec('git', ['-C', path, 'stash', 'list']),
     exec('git', ['-C', path, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory']),
+    exec('git', ['-C', path, 'config', '--local', 'user.name']),
+    exec('git', ['-C', path, 'config', '--local', 'user.email']),
   ]);
   const lines = status.stdout.split(/\r?\n/).filter((l) => l.trim() !== '');
   const localBranches = refs.stdout.split(/\r?\n/).filter(Boolean).map((l) => l.split('|')).filter(([, up, track]) => !up || /ahead/.test(track ?? '')).map(([b]) => b!);
@@ -92,6 +96,8 @@ export async function gitState(path: string, exec: Run = run): Promise<Inventory
     localBranches,
     stash: stash.stdout.split(/\r?\n/).filter((l) => l.trim() !== '').length,
     ignored: ignored.stdout.split(/\r?\n/).map((l) => l.trim().replace(/\/$/, '')).filter((l) => l !== '' && !heavyOrInner(l)).slice(0, 20),
+    userName: userName.stdout.trim() || null,
+    userEmail: userEmail.stdout.trim() || null,
   };
 }
 

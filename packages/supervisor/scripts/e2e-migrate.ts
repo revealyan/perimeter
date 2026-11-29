@@ -4,6 +4,7 @@
 //   npx tsx packages/supervisor/scripts/e2e-migrate.ts
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
@@ -46,6 +47,9 @@ function makeHome(withProject: boolean): string {
     writeFileSync(join(app, 'README.md'), '# app\n');
     git(app, 'add', '.');
     git(app, 'commit', '-q', '-m', 'init');
+    // git-имя — только в самом репозитории, глобального нет (как на Velohost): едет с проектом
+    git(app, 'config', '--local', 'user.name', 'e2e-local');
+    git(app, 'config', '--local', 'user.email', 'e2e-local@example.com');
     writeFileSync(join(app, '.env'), 'TOKEN=1\n');
     writeFileSync(join(dir, 'projects.json'), JSON.stringify({ version: 1, root, projects: [{ id: 'p-app', name: 'app', path: app, profile: 'gw' }] }));
   } else {
@@ -100,7 +104,7 @@ try {
   await a.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'запомни слово КАШТАН' });
   await done;
   // экспорт → куски → цель
-  const ex = await a.cmd({ type: 'cmd:migrate.export', selection: { accounts: ['gw'], mcp: [], projects: ['app'], sessions: 'active', thinking: true, browser: false, gitIdentity: false, secrets: true } });
+  const ex = await a.cmd({ type: 'cmd:migrate.export', selection: { accounts: ['gw'], mcp: [], projects: ['app'], sessions: 'active', thinking: true, browser: false, gitIdentity: true, secrets: true } });
   let off = 0;
   let pkg: string | undefined;
   for (;;) {
@@ -131,6 +135,8 @@ try {
   const history = JSON.stringify(req?.body['messages'] ?? []);
   check('ход на цели — с историей с источника (resume перенесённого транскрипта)', history.includes('КАШТАН') && history.includes('какое слово?'), `в запросе ${history.length} симв., КАШТАН: ${history.includes('КАШТАН')}`);
   const app2 = join(dstHome, 'projects', 'app-2');
+  const dstGlobal = spawnSync('git', ['config', '--global', 'user.name'], { env: { ...process.env, HOME: dstHome }, encoding: 'utf8' });
+  check('git-имя из репозитория источника — в репозитории на цели, глобальное на цели не появилось', git(app2, 'config', '--local', 'user.name').trim() === 'e2e-local' && git(app2, 'config', '--local', 'user.email').trim() === 'e2e-local@example.com' && dstGlobal.status !== 0, `local: ${git(app2, 'config', '--local', 'user.name').trim()}; global status ${dstGlobal.status}`);
   check('файлы: проект из бандла с .env, чужая папка цела', git(app2, 'log', '--oneline').includes('init') && execFileSync('cat', [join(app2, '.env')], { encoding: 'utf8' }) === 'TOKEN=1\n' && execFileSync('cat', [join(dstHome, 'projects', 'app', 'своё.txt')], { encoding: 'utf8' }) === 'цель: не трогать', app2);
   a.ws.close();
   b.ws.close();

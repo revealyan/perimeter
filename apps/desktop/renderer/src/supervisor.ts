@@ -15,6 +15,8 @@ import { attachOrphanResults, feedFits, feedSignature, mergeCachedFeed, toCached
 import { clearQueued } from './lib/queued';
 import { hasResult } from './lib/sessionGroups';
 import { nextActivity, type Activity } from './lib/activity';
+import { planAdopt } from './lib/foreignAdopt';
+import { pathBase } from './lib/paths';
 import { isCold, isQuietState, WAKE_COLD_THROTTLE_MS, WAKE_HOLD_MAX_MS, WAKE_SELECT_DELAY_MS, WAKE_TOUCH_THROTTLE_MS } from './lib/wake';
 
 /** closed — клиент закрыт намеренно (подключение выключено/удалено), не переподключается */
@@ -44,6 +46,13 @@ export interface FeedItem {
 }
 
 /** Найденная сессия (cmd:sessions.search): своя (perimeterId) или вне Perimeter (запущена Claude Code напрямую). */
+/** Итог «в проект» для чужих сессий: заведённые (id), созданные проекты (имена), не вышло (с причиной). */
+export interface AdoptResult {
+  adopted: string[];
+  created: string[];
+  failed: { title: string; error: string }[];
+}
+
 export interface FoundSession {
   claudeSessionId: string; account: string; cwd: string | null; title: string; firstPrompt: string | null;
   updatedAt: number; bytes: number; messages: number; gitBranch: string | null; entrypoint: string | null;
@@ -956,6 +965,49 @@ export class SupervisorClient {
     const sid = (r.data as { sessionId: string }).sessionId;
     await this.refreshSessions();
     return sid;
+  }
+
+  /**
+   * Сессии Claude Code вне Perimeter на этой среде (владелец 29.11: «не вижу поиска сессий, которые были на компе
+   * до нас») — для строки «Вне Perimeter · N» в сайдбаре. Обновляет фоновый скан и поиск.
+   */
+  foreign: FoundSession[] = [];
+  private foreignInFlight: Promise<void> | null = null;
+
+  /** Перечитать чужие сессии. Ошибки молча: старый supervisor без поиска. */
+  refreshForeign(): Promise<void> {
+    if (this.foreignInFlight) return this.foreignInFlight;
+    this.foreignInFlight = this.searchSessions('', true, 500)
+      .then((r) => { this.foreign = r.sessions; }, () => undefined)
+      .finally(() => { this.foreignInFlight = null; this.notify(); });
+    return this.foreignInFlight;
+  }
+
+  /**
+   * Завести чужие сессии пачкой — «в проект»: каждая в проект своей папки (Claude Code ищет историю по папке),
+   * для папок без проекта он создаётся. Заведённые появляются в сайдбаре «остывшими», первый ход поднимет с историей.
+   */
+  async adoptToProject(items: FoundSession[]): Promise<AdoptResult> {
+    const plan = planAdopt(items, this.projects);
+    const res: AdoptResult = { adopted: [], created: [], failed: [...plan.failed] };
+    for (const g of plan.groups) {
+      if (!g.project) {
+        const id = await this.newProject(g.create ?? pathBase(g.cwd), g.cwd);
+        const made = id !== null ? this.projects.find((p) => p.id === id) : undefined;
+        if (!made) {
+          res.failed.push(...g.sessions.map((x) => ({ title: x.title, error: 'не удалось создать проект для папки' })));
+          continue;
+        }
+        g.project = made;
+        res.created.push(made.name);
+      }
+      for (const x of g.sessions) {
+        try { res.adopted.push(await this.adoptSession(x.account, x.claudeSessionId, x.title)); }
+        catch (e) { res.failed.push({ title: x.title, error: e instanceof Error ? e.message : String(e) }); }
+      }
+    }
+    await this.refreshForeign();
+    return res;
   }
 
   /** «Окружение»: что стоит в этой среде и ресурсы (cmd:env.probe). */

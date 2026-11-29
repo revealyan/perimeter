@@ -110,6 +110,15 @@ export function migrationPlan(src: Inventory, dst: Inventory): PlanItem[] {
   if (src.thinking.bytes > 0) items.push({ id: 'data:thinking', group: 'data', title: 'Журнал размышлений', action: 'copy', on: true, bytes: src.thinking.bytes, detail: 'тексты размышлений перенесённых сессий — без него старые размышления пропадут' });
   if (src.browserProfile.exists) items.push({ id: 'data:browser', group: 'data', title: 'Профиль браузера', action: 'copy', on: false, bytes: src.browserProfile.bytes, detail: 'входы на сайты во вкладке «Браузер»; проще войти заново — при смене IP сайты часто просят вход' });
   if (src.git.name && !dst.git.name) items.push({ id: 'data:gitid', group: 'data', title: 'Имя и почта для git', action: 'copy', on: true, detail: `${src.git.name}${src.git.email ? ` <${src.git.email}>` : ''}` });
+  // глобального git-имени нет, а в репозиториях задано — едет с каждым проектом (иначе на цели коммиты падают)
+  const localGit = src.projects.filter((p) => p.exists && p.git?.userName);
+  if (!src.git.name && localGit.length > 0) {
+    const g = localGit[0]!.git!;
+    items.push({
+      id: 'data:gitlocal', group: 'data', title: 'Имя и почта для git', action: 'copy', on: true,
+      detail: `глобальных нет — у ${localGit.map((p) => `«${p.name}»`).join(', ')} заданы в репозитории, поедут с проектом: ${g.userName}${g.userEmail ? ` <${g.userEmail}>` : ''}`,
+    });
+  }
   // ─── сделать на цели ───
   if (src.github.keyComment !== null) {
     items.push(dst.github.keyComment !== null

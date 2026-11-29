@@ -180,6 +180,43 @@ describe('SupervisorClient', () => {
     expect(v.items.at(-1)).toMatchObject({ kind: 'compact', data: { failed: true, error: 'overloaded' } });
   });
 
+  it('чужие сессии «в проект»: пачкой — каждая в проект своей папки, без проекта он создаётся; список чужих обновляется', async () => {
+    const { c, ws } = connected();
+    ws.recv(hello([]));
+    c.projects = [{ id: 'p1', name: 'perimeter', path: '/home/yan/projects/perimeter' }] as typeof c.projects;
+    const foreign = [
+      { claudeSessionId: 'f1', account: 'default', cwd: '/home/yan/projects/perimeter', title: 'старая в периметре', firstPrompt: null, updatedAt: 2, bytes: 1, messages: 3, gitBranch: null, entrypoint: 'cli' },
+      { claudeSessionId: 'f2', account: 'default', cwd: '/home/yan/rag-toy', title: 'раг', firstPrompt: null, updatedAt: 1, bytes: 1, messages: 2, gitBranch: null, entrypoint: 'cli' },
+      { claudeSessionId: 'f3', account: 'default', cwd: null, title: 'без папки', firstPrompt: null, updatedAt: 0, bytes: 1, messages: 2, gitBranch: null, entrypoint: 'cli' },
+    ];
+    const adopted: string[] = [];
+    // сервер стенда: отвечает на команды сразу (ответ — синхронно в момент отправки кадра)
+    const send0 = ws.send.bind(ws);
+    ws.send = (d: string) => {
+      send0(d);
+      const f = JSON.parse(d) as Record<string, unknown>;
+      const reply = (data: unknown) => ws.recv(ack(f['id'], data));
+      if (f['type'] === 'cmd:sessions.search') reply({ sessions: f['foreign'] === true ? foreign.filter((x) => !adopted.includes(x.claudeSessionId)) : foreign, total: foreign.length });
+      else if (f['type'] === 'cmd:project.new') reply({ project: { id: 'p9', name: f['name'], path: f['path'] } });
+      else if (f['type'] === 'cmd:sessions.adopt') { adopted.push(String(f['claudeSessionId'])); reply({ sessionId: `S-${String(f['claudeSessionId'])}` }); }
+      else if (f['type'] === 'cmd:session.list') reply({ sessions: [] });
+    };
+    // кадры клиент шлёт пачкой по таймеру — таймеры прокручиваем
+    const scan = c.refreshForeign();
+    await vi.runAllTimersAsync();
+    await scan;
+    expect(c.foreign.map((x) => x.claudeSessionId)).toEqual(['f1', 'f2', 'f3']);
+    const adopting = c.adoptToProject(c.foreign);
+    await vi.runAllTimersAsync();
+    const r = await adopting;
+    expect(r).toMatchObject({ adopted: ['S-f1', 'S-f2'], created: ['rag-toy'] });
+    expect(r.failed.map((x) => x.title)).toEqual(['без папки']);
+    expect(ws.last('cmd:project.new')).toMatchObject({ name: 'rag-toy', path: '/home/yan/rag-toy' });
+    expect(ws.sent.filter((f) => f['type'] === 'cmd:sessions.adopt').map((f) => f['claudeSessionId'])).toEqual(['f1', 'f2']);
+    // заведённые — больше не «вне Perimeter» (строка в сайдбаре их не считает)
+    expect(c.foreign.map((x) => x.claudeSessionId)).toEqual(['f3']);
+  });
+
   it('повторно присланный запрос разрешения (старый seq) принимается один раз', () => {
     const { c, ws } = connected();
     ws.recv(hello([{ id: S1, name: 'a', state: 'waiting_permission' }]));

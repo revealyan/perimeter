@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Conn } from '../connections';
 import { FEATURES, defaultPick, describeServer, featuresNeedConfirm, packagesLine, type FeatureId, type ServerStatus } from '../lib/serverInstallModel';
+import { ServerUninstall } from './ServerUninstall';
 
 const TONE_CLASS = { ok: 'ok-text', warn: 'warn-text', err: 'err-text', dim: 'dim' } as const;
 
@@ -24,6 +25,8 @@ export function ServerInstall({ conn }: { conn: Conn }) {
   const [confirm, setConfirm] = useState<'' | 'install' | 'rollback' | 'features'>('');
   /** выбранные возможности сервера (по умолчанию — всё недостающее, что ставится кнопкой) */
   const [pick, setPick] = useState<FeatureId[] | null>(null);
+  /** открыта панель «Убрать Perimeter с сервера» (чистка после себя) */
+  const [uninstall, setUninstall] = useState(false);
   const logRef = useRef<HTMLPreElement>(null);
 
   const refresh = async (): Promise<void> => {
@@ -189,6 +192,16 @@ export function ServerInstall({ conn }: { conn: Conn }) {
       )}
       {result && <div className={`${result.ok ? 'ok-text' : 'err-text'} acct-note`} role="status">{result.text}</div>}
       {log.length > 0 && <pre ref={logRef} className="srv-log mono">{log.join('\n')}</pre>}
+      {ipcM.serverUninstallPlan && ipcM.serverUninstall && (
+        <>
+          {!uninstall && (
+            <button className="btn danger-ghost sm su-open" onClick={() => setUninstall(true)} data-tip="После переезда на другой сервер: убрать службу, данные Perimeter и ключ приложения с этого сервера">
+              Убрать Perimeter с этого сервера…
+            </button>
+          )}
+          {uninstall && <ServerUninstall conn={conn} />}
+        </>
+      )}
     </section>
   );
 }

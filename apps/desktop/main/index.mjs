@@ -9,7 +9,7 @@ import { Tunnel, testConnection } from './tunnel.mjs';
 import { ConnectionManager, migrateClientDir, validateInput } from './connections.mjs';
 import { ServerInstaller } from './server-install.mjs';
 import { ensureLocalServer, localSupervisorEnv } from './local-server.mjs';
-import { installKeyWithPassword } from './ssh-keys.mjs';
+import { installKeyWithPassword, keysDir } from './ssh-keys.mjs';
 import { LocalSupervisor } from './local-sup.mjs';
 import { AppUpdater } from './updater.mjs';
 import { ServerAutoUpdate } from './server-autoupdate.mjs';
@@ -286,6 +286,23 @@ ipcMain.handle('perimeter:server-rollback', async (_e, id) => {
 ipcMain.handle('perimeter:server-feature', async (_e, arg) => {
   const id = String(arg?.id ?? '');
   try { return await installer.feature(connOf(id), String(arg?.name ?? ''), logTo(id)); } catch (e) { return { ok: false, message: e.message }; }
+});
+// «Чистка после себя»: убрать Perimeter с сервера после переезда. Ключ приложения передаём, только если подключение
+// ходит его ключом (~/.perimeter-client/keys) — свой ключ владельца из authorized_keys не убираем.
+const appPublicKeyOf = async (conn) => {
+  const k = conn?.privateKey;
+  if (typeof k !== 'string' || dirname(k) !== keysDir()) return undefined;
+  try { return readFileSync(`${k}.pub`, 'utf8').trim() || undefined; } catch { return undefined; }
+};
+ipcMain.handle('perimeter:server-uninstall-plan', async (_e, id) => {
+  try { return await installer.uninstallPlan(connOf(id), await appPublicKeyOf(connOf(id))); } catch (e) { return { ok: false, message: e.message }; }
+});
+ipcMain.handle('perimeter:server-uninstall', async (_e, arg) => {
+  const id = String(arg?.id ?? '');
+  try {
+    const opts = { projects: arg?.projects === true, claudeHome: arg?.claudeHome === true, docker: arg?.docker === true, dry: arg?.dry === true };
+    return await installer.uninstall(connOf(id), { ...opts, appKey: await appPublicKeyOf(connOf(id)) }, logTo(id));
+  } catch (e) { return { ok: false, message: e.message }; }
 });
 // «Установить недостающее» (git, xvfb, сборка node-pty…): только имена пакетов — без опций apt (ведущий «-»)
 ipcMain.handle('perimeter:server-packages', async (_e, arg) => {

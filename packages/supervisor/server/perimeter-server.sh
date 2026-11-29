@@ -3,6 +3,8 @@
 #   sh perimeter-server.sh status   [пользователь] [порт]          — что стоит (строки ключ=значение)
 #   sh perimeter-server.sh install  <папка сборки> <пользователь> <порт> — поставить версию из папки, переключить службу
 #   sh perimeter-server.sh rollback [пользователь] [порт]          — вернуть прошлую версию (previous)
+#   sh perimeter-server.sh uninstall-plan [пользователь] [порт] [ключ приложения] — что уйдёт с сервера и сколько весит (только читает)
+#   sh perimeter-server.sh uninstall <проекты 0|1> <claude 0|1> <docker 0|1> <сухой 0|1> <ключ|-> [пользователь] [порт] — убрать Perimeter с сервера
 # Под root — системная служба perimeter с User=<пользователь> (нет такого — создаётся; пусто — берётся из юнита);
 # не под root — служба systemd самого пользователя (переживает выход из ssh только с linger). Root службой не бывает.
 # Раскладка у пользователя службы, ~/.perimeter/server/:
@@ -37,6 +39,8 @@ setup() {
   fi
   SVC_HOME=
   if [ -n "$SVC" ]; then SVC_HOME=$(getent passwd "$SVC" | cut -d: -f6 || true); fi
+  # только для проверок скрипта (временная домашняя папка): приложение и ssh-сеанс эту переменную не задают
+  if [ -n "${PERIMETER_SVC_HOME:-}" ]; then SVC_HOME=$PERIMETER_SVC_HOME; fi
   BASE=
   if [ -n "$SVC_HOME" ]; then BASE=$SVC_HOME/.perimeter/server; fi
 }
@@ -552,6 +556,190 @@ cmd_feature() {
   esac
 }
 
+# ─── убрать Perimeter с сервера («чистка после себя», владелец 29.11: «ушёл с впс и почисти всё») ──────────
+# Убираем только своё: службу, ~/.perimeter (сессии, аккаунты, настройки, журнал, сборки), ключ приложения;
+# галками — папки проектов, Claude Code пользователя службы (~/.claude), данные docker без root.
+# Системное (пакеты, браузер, dockerd) и прочее в домашней папке не трогаем.
+# Удалить папку можно только настоящую и строго внутри домашней папки пользователя службы.
+
+# размер папки в байтах (КБ из du × 1024 — для окна хватает); нет папки — 0
+dir_bytes() {
+  if [ -d "$1" ]; then du -sk "$1" 2>/dev/null | awk '{print $1 * 1024}' | head -n 1; else printf '0\n'; fi
+}
+
+# папки проектов из ~/.perimeter/projects.json — по одной на строку; разбирает node из сборки (или системный),
+# без node — грубо по тексту (файл с отступами: поле на своей строке)
+project_paths() {
+  f=$SVC_HOME/.perimeter/projects.json
+  [ -f "$f" ] || return 0
+  n=$(any_node || true)
+  if [ -n "$n" ] && [ -x "$n" ]; then
+    "$n" -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const p of j.projects||[])if(typeof p.path==="string")console.log(p.path)}catch{}' "$f" </dev/null 2>/dev/null || true
+    return 0
+  fi
+  tr ',' '\n' <"$f" | sed -n 's/.*"path": *"\([^"]*\)".*/\1/p'
+}
+
+removable_dir() {
+  case $1 in
+    "$SVC_HOME"/*) ;;
+    *) return 1 ;;
+  esac
+  [ -d "$1" ] && [ ! -L "$1" ]
+}
+
+cmd_uninstall_plan() {
+  setup "${1:-}"
+  [ -n "$SVC_HOME" ] && [ "$SVC_HOME" != / ] || fail "не нашёл домашнюю папку пользователя службы ${SVC:-?}"
+  key=${3:--}
+  log "mode=$MODE"
+  log "svc_user=$SVC"
+  log "svc_home=$SVC_HOME"
+  if command -v systemctl >/dev/null 2>&1; then log "systemd=yes"; else log "systemd=no"; fi
+  if [ -f "$UNIT_FILE" ]; then
+    log "unit=yes"
+    if grep -q '/.perimeter/server/current/start.sh' "$UNIT_FILE"; then log "unit_managed=yes"; else log "unit_managed=no"; fi
+  else
+    log "unit=no"
+  fi
+  log "active=$(sysd is-active "$UNIT" 2>/dev/null </dev/null || true)"
+  if [ -d "$SVC_HOME/.perimeter" ]; then log "data=yes"; else log "data=no"; fi
+  log "data_bytes=$(dir_bytes "$SVC_HOME/.perimeter")"
+  n=0
+  bytes=0
+  skipped=0
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if removable_dir "$p"; then
+      n=$((n + 1))
+      bytes=$((bytes + $(dir_bytes "$p")))
+      log "project=$p"
+    else
+      skipped=$((skipped + 1))
+      log "project_skip=$p"
+    fi
+  done <<EOF
+$(project_paths)
+EOF
+  log "projects=$n"
+  log "projects_bytes=$bytes"
+  log "projects_skipped=$skipped"
+  if [ -d "$SVC_HOME/.claude" ]; then log "claude_home=yes"; else log "claude_home=no"; fi
+  log "claude_home_bytes=$(dir_bytes "$SVC_HOME/.claude")"
+  if [ -d "$SVC_HOME/.local/share/docker" ]; then log "docker_data=yes"; else log "docker_data=no"; fi
+  log "docker_bytes=$(dir_bytes "$SVC_HOME/.local/share/docker")"
+  if [ "$key" != "-" ] && [ -f "$SVC_HOME/.ssh/authorized_keys" ] && grep -qxF -- "$key" "$SVC_HOME/.ssh/authorized_keys"; then log "app_key=yes"; else log "app_key=no"; fi
+  out=$(hello "$(any_node || true)" "${2:-8790}" || true)
+  log "running=$(printf '%s\n' "$out" | sed -n 1p)"
+  b=$(printf '%s\n' "$out" | sed -n 2p)
+  log "busy=${b:-unknown}"
+}
+
+# dry=1 — только перечислить, что сделаем (строками), ничего не меняя
+cmd_uninstall() {
+  projects=${1:-0}
+  claude=${2:-0}
+  docker=${3:-0}
+  dry=${4:-0}
+  key=${5:--}
+  setup "${6:-}"
+  for f in $projects $claude $docker $dry; do
+    case $f in 0 | 1) ;; *) fail "флаги uninstall: 0 или 1" ;; esac
+  done
+  [ -n "$SVC_HOME" ] && [ "$SVC_HOME" != / ] || fail "не нашёл домашнюю папку пользователя службы ${SVC:-?}"
+  # (проверка на настоящем сервере; во временной папке проверки скрипта системного юнита тут нет)
+  if [ -z "${PERIMETER_SVC_HOME:-}" ] && [ "$MODE" != system ] && [ -f "/etc/systemd/system/$UNIT.service" ]; then
+    fail "служба системная (ставили под root) — убрать её можно только тем же входом (root)"
+  fi
+  do_sysd() {
+    if [ "$dry" = 1 ]; then log "сухой прогон: systemctl $*"; else sysd "$@" </dev/null >/dev/null 2>&1; fi
+  }
+  do_rm() {
+    if [ "$dry" = 1 ]; then log "сухой прогон: удалить $1"; else rm -rf -- "$1"; fi
+  }
+  # список проектов — до удаления данных (projects.json в них)
+  projects_list=$(project_paths)
+  # 1. служба: остановить, выключить; наш юнит — убрать с файлом, чужой — файл оставить
+  stopped=no
+  if [ -f "$UNIT_FILE" ]; then
+    managed=no
+    if grep -q '/.perimeter/server/current/start.sh' "$UNIT_FILE"; then managed=yes; fi
+    do_sysd stop "$UNIT" || true
+    do_sysd disable "$UNIT" || true
+    if [ "$managed" = yes ]; then
+      do_rm "$UNIT_FILE"
+      do_rm "$UNIT_FILE.before-installer"
+      if [ "$dry" = 1 ]; then log "сухой прогон: daemon-reload"; else sysd daemon-reload </dev/null 2>/dev/null || true; fi
+      stopped=yes
+      log "служба остановлена, юнит убран"
+    else
+      log "служба остановлена и выключена; юнит не наш — файл оставлен: $UNIT_FILE"
+    fi
+  else
+    log "юнита службы нет — нечего останавливать"
+  fi
+  # 2. данные Perimeter
+  if [ -d "$SVC_HOME/.perimeter" ]; then
+    do_rm "$SVC_HOME/.perimeter"
+    log "удалены данные Perimeter: $SVC_HOME/.perimeter"
+  fi
+  # 3. ключ приложения этого подключения (свой ключ владельца не трогаем — его сюда не передают)
+  if [ "$key" != "-" ] && [ -f "$SVC_HOME/.ssh/authorized_keys" ] && grep -qxF -- "$key" "$SVC_HOME/.ssh/authorized_keys"; then
+    if [ "$dry" = 1 ]; then
+      log "сухой прогон: убрать ключ приложения из authorized_keys"
+    else
+      ak=$SVC_HOME/.ssh/authorized_keys
+      tmp=$(mktemp "$SVC_HOME/.ssh/.authorized_keys.XXXXXX") || fail "не создать временный файл рядом с authorized_keys"
+      grep -vxF -- "$key" "$ak" >"$tmp" || true
+      cat "$tmp" >"$ak"
+      rm -f "$tmp"
+      chmod 600 "$ak"
+      log "ключ приложения убран из authorized_keys"
+    fi
+  fi
+  # 4. проекты — только настоящие папки строго внутри домашней
+  if [ "$projects" = 1 ]; then
+    n=0
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      if removable_dir "$p"; then
+        do_rm "$p"
+        n=$((n + 1))
+        log "удалён проект: $p"
+      else
+        log "пропущен (вне домашней папки пользователя службы или ссылка): $p"
+      fi
+    done <<EOF
+$projects_list
+EOF
+    log "проектов удалено: $n"
+  fi
+  # 5. Claude Code пользователя службы — вход и история
+  if [ "$claude" = 1 ] && [ -d "$SVC_HOME/.claude" ]; then
+    do_rm "$SVC_HOME/.claude"
+    log "удалён Claude Code пользователя службы: $SVC_HOME/.claude"
+  fi
+  # 6. docker без root: служба пользователя и данные
+  if [ "$docker" = 1 ]; then
+    if [ "$dry" = 1 ]; then
+      log "сухой прогон: выключить службу docker пользователя"
+    elif [ "$MODE" = user ]; then
+      sysd disable --now docker.service </dev/null >/dev/null 2>&1 || true
+    else
+      runuser -u "$SVC" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$SVC")" systemctl --user disable --now docker.service </dev/null >/dev/null 2>&1 || true
+    fi
+    if [ -d "$SVC_HOME/.local/share/docker" ]; then
+      do_rm "$SVC_HOME/.local/share/docker"
+      log "удалены данные docker без root"
+    fi
+  fi
+  # 7. linger включал установщик — выключаем (служба уходила)
+  if [ "$stopped" = yes ] && [ "$MODE" = user ]; then
+    if [ "$dry" = 1 ]; then log "сухой прогон: loginctl disable-linger $SVC"; else loginctl disable-linger "$SVC" </dev/null >/dev/null 2>&1 || true; fi
+  fi
+  if [ "$dry" = 1 ]; then log "готово: сухой прогон — ничего не удалено"; else log "готово: Perimeter убран с сервера"; fi
+}
+
 cmd=${1:-}
 if [ $# -gt 0 ]; then shift; fi
 case $cmd in
@@ -561,5 +749,7 @@ case $cmd in
   rollback) cmd_rollback "$@" ;;
   packages) cmd_packages "$@" ;;
   feature) cmd_feature "$@" ;;
-  *) fail "неизвестная команда «$cmd» (status | install | rollback | packages | feature)" ;;
+  uninstall-plan) cmd_uninstall_plan "$@" ;;
+  uninstall) cmd_uninstall "$@" ;;
+  *) fail "неизвестная команда «$cmd» (status | install | rollback | packages | feature | uninstall-plan | uninstall)" ;;
 esac

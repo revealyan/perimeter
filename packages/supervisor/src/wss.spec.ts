@@ -267,6 +267,56 @@ describe('WSS-сервер', () => {
     c.close();
   });
 
+  it('сессия из Claude Desktop (вкладка Code): поиск видит её в папке Desktop, заведение копирует транскрипт в аккаунт Perimeter', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'cc-desk-'));
+    const cfg = mkdtempSync(join(tmpdir(), 'cc-cfg-'));
+    const prevXdg = process.env['XDG_CONFIG_HOME'];
+    const prevCfg = process.env['CLAUDE_CONFIG_DIR'];
+    process.env['XDG_CONFIG_HOME'] = join(home, '.config');
+    process.env['CLAUDE_CONFIG_DIR'] = cfg;
+    try {
+      const sid = '33333333-3333-4333-8333-333333333333';
+      const proj = join(home, 'proj');
+      mkdirSync(proj, { recursive: true });
+      const desktop = join(home, '.config', 'Claude', 'claude-code-sessions', 'acct-1');
+      const src = transcriptPath(desktop, proj, sid);
+      mkdirSync(dirname(src), { recursive: true });
+      writeFileSync(src, [
+        JSON.stringify({ type: 'user', cwd: proj, message: { role: 'user', content: 'сделай красиво' } }),
+        JSON.stringify({ type: 'assistant', cwd: proj, message: { role: 'assistant', content: [{ type: 'text', text: 'делаю' }] } }),
+        JSON.stringify({ type: 'ai-title', aiTitle: 'красота' }),
+      ].join('\n'));
+      const manager = new SessionManager();
+      const server = new WssServer(manager, { port: 0, sessionFactory: () => queryLike(async function* () { await sleep(800); }) });
+      const port = await server.start();
+      running.push(() => server.stop());
+      const c = await connect(port);
+      type Ack = { ok?: boolean; data?: Record<string, unknown> };
+      const reply = async (id: string): Promise<Ack> => {
+        for (let i = 0; i < 200 && !c.ackOf(id); i++) await sleep(25);
+        return c.ackOf(id) as Ack;
+      };
+      c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'h1', type: 'cmd:hello', lastSeq: {} });
+      await reply('h1');
+      c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'q', type: 'cmd:sessions.search', query: 'красота', foreign: true });
+      const found = ((await reply('q')).data?.['sessions'] as Array<{ claudeSessionId: string; account: string; cwd: string | null; title: string }>) ?? [];
+      expect(found.map((x) => [x.claudeSessionId, x.account, x.cwd])).toEqual([[sid, 'desktop', proj]]);
+      c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'a', type: 'cmd:sessions.adopt', account: 'desktop', claudeSessionId: sid });
+      const ack = await reply('a');
+      expect(ack.ok).toBe(true);
+      // Claude Code возьмёт историю только из папки аккаунта Perimeter — транскрипт скопирован; оригинал Desktop на месте
+      expect(existsSync(transcriptPath(cfg, proj, sid))).toBe(true);
+      expect(existsSync(src)).toBe(true);
+      expect(manager.list().map((x) => [x.claudeSessionId, x.cwd, x.profile])).toEqual([[sid, proj, undefined]]);
+      c.close();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(cfg, { recursive: true, force: true });
+      if (prevXdg === undefined) delete process.env['XDG_CONFIG_HOME']; else process.env['XDG_CONFIG_HOME'] = prevXdg;
+      if (prevCfg === undefined) delete process.env['CLAUDE_CONFIG_DIR']; else process.env['CLAUDE_CONFIG_DIR'] = prevCfg;
+    }
+  });
+
   it('инвариант 4: карточка разрешения и ответ уходят через сокет; pending ждёт реконнекта', async () => {
     const manager = new SessionManager();
     const server = new WssServer(manager, { port: 0, sessionFactory: () => queryLike(async function* (hooks) {

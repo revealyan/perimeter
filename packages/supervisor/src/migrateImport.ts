@@ -185,6 +185,9 @@ export async function importPackage(file: string, m: Manifest, chosen: Set<strin
             await run('git', ['-C', dest, 'stash', 'store', '-m', 'перенесено с другого сервера', stash]);
           }
           if (p.branch) await run('git', ['-C', dest, 'checkout', '-q', p.branch]);
+          // git-имя из репозитория источника (не глобальное) — обратно в настройки репозитория
+          if (p.gitUser?.name) await run('git', ['-C', dest, 'config', '--local', 'user.name', p.gitUser.name]);
+          if (p.gitUser?.email) await run('git', ['-C', dest, 'config', '--local', 'user.email', p.gitUser.email]);
           // remote — как был у источника (бандл был только способом доставки)
           if (p.remote) await run('git', ['-C', dest, 'remote', 'set-url', 'origin', p.remote]);
           else await run('git', ['-C', dest, 'remote', 'remove', 'origin']);

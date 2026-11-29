@@ -195,9 +195,11 @@ export default function App() {
     const scan = async () => {
       for (const env of liveKey ? liveKey.split(',') : []) {
         try {
-          const r = await clients.get(env).searchSessions('', true, 500);
+          // то же — в стор: строка «Вне Perimeter · N» в сайдбаре (старый supervisor без поиска — молча)
+          await clients.get(env).refreshForeign();
+          const found = clients.get(env).foreign;
           const first = localStorage.getItem(`perimeter:foreign-seen:${env}`) === null;
-          const { fresh, seen } = newForeign(r.sessions, loadSeen(localStorage, env), first);
+          const { fresh, seen } = newForeign(found, loadSeen(localStorage, env), first);
           saveSeen(localStorage, env, seen);
           if (stop || fresh.length === 0) continue;
           notifications.push({ level: 'info', env, key: `foreign:${env}`, title: `новых сессий Claude Code вне Perimeter — ${fresh.length}`, text: 'запущены Claude Code напрямую; откроются здесь с историей', action: { label: 'показать', run: () => setSearch({ foreign: true }) } });
@@ -360,6 +362,7 @@ export default function App() {
           onSync={setSyncEnv}
           onTransfer={(env, sid) => setTransfer({ env, sid })}
           onSearchAll={() => setSearch({ foreign: false })}
+          onSearchForeign={() => setSearch({ foreign: true })}
           onLogin={(env, profile) => setLoginFor({ env, profile })}
         />
       )}

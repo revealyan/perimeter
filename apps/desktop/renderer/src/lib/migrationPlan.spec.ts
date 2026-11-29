@@ -3,7 +3,7 @@ import type { AccountKind, Inventory, InventoryAccount, InventoryProject } from 
 import { fmtBytes, migrationPlan, projectRoute } from './migrationPlan';
 
 const proj = (o: Partial<InventoryProject>): InventoryProject => ({ name: 'p', path: '/home/yan/projects/p', exists: true, bytes: 1000, files: 3, heavy: [], truncated: false, git: null, sessions: 0, ...o });
-const git = (o: Partial<NonNullable<InventoryProject['git']>> = {}) => ({ remote: 'git@github.com:u/p.git', branch: 'main', head: 'abc', dirty: 0, untracked: 0, unpushed: 0, localBranches: [], stash: 0, ignored: [], ...o });
+const git = (o: Partial<NonNullable<InventoryProject['git']>> = {}) => ({ remote: 'git@github.com:u/p.git', branch: 'main', head: 'abc', dirty: 0, untracked: 0, unpushed: 0, localBranches: [], stash: 0, ignored: [], userName: null, userEmail: null, ...o });
 const inv = (o: Partial<Inventory> = {}): Inventory => ({
   server: { host: 'h', user: 'yan', home: '/home/yan', platform: 'linux', version: 'v', storageRoot: '/home/yan/projects' },
   accounts: [], mcpShared: [], projects: [],
@@ -53,6 +53,14 @@ describe('план переезда', () => {
     expect(by('ses:empty').action).toBe('skip');
     expect(by('data:thinking').on).toBe(true);
     expect(by('data:browser').on).toBe(false);
+  });
+
+  it('git-имя: глобального на источнике нет, а в репозитории задано — едет с проектом (строкой в плане); с глобальным — как раньше', () => {
+    const src = inv({ projects: [proj({ name: 'perimeter', git: git({ userName: 'revealyan', userEmail: 'r@example.com' }) })] });
+    const local = migrationPlan(src, inv({})).filter((i) => i.id.startsWith('data:git'));
+    expect(local.map((i) => [i.id, i.action, i.on, i.detail])).toEqual([['data:gitlocal', 'copy', true, 'глобальных нет — у «perimeter» заданы в репозитории, поедут с проектом: revealyan <r@example.com>']]);
+    const global = migrationPlan(inv({ git: { name: 'yan', email: null } }), inv({})).filter((i) => i.id.startsWith('data:git'));
+    expect(global.map((i) => i.id)).toEqual(['data:gitid']);
   });
 
   it('ключ GitHub — не копируем: на цели создать (или уже есть); вне Perimeter — списком дел', () => {

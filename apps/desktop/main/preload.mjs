@@ -112,6 +112,14 @@ contextBridge.exposeInMainWorld('perimeterIPC', {
   serverPackages(connId, pkgs) {
     return ipcRenderer.invoke('perimeter:server-packages', { id: connId, pkgs });
   },
+  /** «чистка после себя»: что уйдёт с сервера (только читает) */
+  serverUninstallPlan(connId) {
+    return ipcRenderer.invoke('perimeter:server-uninstall-plan', connId);
+  },
+  /** убрать Perimeter с сервера; dry — сухой прогон (перечислить, ничего не удаляя) */
+  serverUninstall(connId, opts) {
+    return ipcRenderer.invoke('perimeter:server-uninstall', { id: connId, ...opts });
+  },
   onServerLog(cb) {
     const h = (_e, m) => cb(m);
     ipcRenderer.on('perimeter:server-log', h);

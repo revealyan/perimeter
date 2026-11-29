@@ -32,7 +32,12 @@ export interface MigrateSelection {
 }
 
 export interface ManifestAccount { name: string; kind: string; needsLogin: boolean; secretIncluded: boolean }
-export interface ManifestProject { name: string; route: 'bundle' | 'archive'; remote: string | null; branch: string | null; head: string | null; patch: boolean; files: boolean; profile?: string; model?: string }
+export interface ManifestProject {
+  name: string; route: 'bundle' | 'archive'; remote: string | null; branch: string | null; head: string | null; patch: boolean; files: boolean;
+  profile?: string; model?: string;
+  /** git-имя/почта, заданные в самом репозитории (бандл несёт историю, но не настройки) — когда глобальных нет или они другие */
+  gitUser?: { name: string | null; email: string | null };
+}
 export interface ManifestSession { id: string; name: string; account: string; project: string | null; archived: boolean; parentSessionId?: string }
 export interface Manifest {
   format: typeof PACKAGE_FORMAT;
@@ -96,7 +101,7 @@ function copyOwnDir(src: string, dst: string): boolean {
   } catch { return false; }
 }
 
-async function packProject(p: ExportDeps['projects'][number], dir: string, run: Run): Promise<ManifestProject> {
+async function packProject(p: ExportDeps['projects'][number], dir: string, run: Run, gitGlobal: { name: string | null; email: string | null } | null): Promise<ManifestProject> {
   mkdirSync(dir, { recursive: true });
   const g = await gitState(p.path, async (cmd, args) => { const r = await run(cmd, args); return { code: r.code, stdout: r.stdout }; });
   const base = { name: p.name, ...(p.profile !== undefined ? { profile: p.profile } : {}), ...(p.model !== undefined ? { model: p.model } : {}) };
@@ -104,6 +109,15 @@ async function packProject(p: ExportDeps['projects'][number], dir: string, run: 
     // не git — весь проект без тяжёлого
     await tarCreate({ gzip: true, file: join(dir, 'files.tgz'), cwd: p.path, portable: true, filter: heavyFilter(p.path) }, ['.']);
     return { ...base, route: 'archive', remote: null, branch: null, head: null, patch: false, files: true };
+  }
+  // git-имя, заданное в самом репозитории (а не глобально), — с проектом: иначе на цели коммиты падают
+  // «Author identity unknown» (Velohost 29.11: имя только локально в репозитории perimeter)
+  let gitUser: ManifestProject['gitUser'];
+  if (gitGlobal) {
+    const [ln, le] = await Promise.all([run('git', ['-C', p.path, 'config', '--local', 'user.name']), run('git', ['-C', p.path, 'config', '--local', 'user.email'])]);
+    const name = ln.stdout.trim() || null;
+    const email = le.stdout.trim() || null;
+    if ((name && name !== gitGlobal.name) || (email && email !== gitGlobal.email)) gitUser = { name: name && name !== gitGlobal.name ? name : null, email: email && email !== gitGlobal.email ? email : null };
   }
   // все refs (ветки, теги, stash) — бандлом: цель клонирует из него, remote ей не нужен
   const hasCommits = g.head !== null;
@@ -126,7 +140,7 @@ async function packProject(p: ExportDeps['projects'][number], dir: string, run: 
     await tarCreate({ gzip: true, file: join(dir, 'files.tgz'), cwd: p.path, portable: true }, list);
     files = true;
   }
-  return { ...base, route: 'bundle', remote: g.remote, branch: g.branch || null, head: g.head, patch, files };
+  return { ...base, route: 'bundle', remote: g.remote, branch: g.branch || null, head: g.head, patch, files, ...(gitUser ? { gitUser } : {}) };
 }
 
 export interface ExportResult { id: string; file: string; bytes: number; sha256: string; manifest: Manifest }
@@ -170,11 +184,18 @@ export async function exportPackage(sel: MigrateSelection, d: ExportDeps): Promi
       writeFileSync(join(stage, 'mcp-shared.json'), JSON.stringify({ version: 1, servers: mcp }, null, 2), { mode: 0o600 });
       manifest.mcp = Object.keys(mcp).sort();
     }
+    // ─── git-имя (глобальное) — до проектов: им решаем, что из локального везти ───
+    let gitGlobal: { name: string | null; email: string | null } | null = null;
+    if (sel.gitIdentity) {
+      const [n, e] = await Promise.all([run('git', ['config', '--global', 'user.name']), run('git', ['config', '--global', 'user.email'])]);
+      gitGlobal = { name: n.stdout.trim() || null, email: e.stdout.trim() || null };
+      if (gitGlobal.name || gitGlobal.email) manifest.git = gitGlobal;
+    }
     // ─── проекты ───
     for (const name of sel.projects) {
       const p = d.projects.find((x) => x.name === name);
       if (!p || !existsSync(p.path)) continue;
-      manifest.projects.push(await packProject(p, join(stage, 'projects', String(manifest.projects.length)), run));
+      manifest.projects.push(await packProject(p, join(stage, 'projects', String(manifest.projects.length)), run, gitGlobal));
     }
     // ─── сессии ───
     if (sel.sessions !== 'none') {
@@ -211,11 +232,6 @@ export async function exportPackage(sel: MigrateSelection, d: ExportDeps): Promi
       const skip = new Set(['Cache', 'Code Cache', 'GPUCache', 'GrShaderCache', 'ShaderCache', 'Crashpad', 'CacheStorage', 'ScriptCache']);
       await tarCreate({ gzip: true, file: join(stage, 'browser.tgz'), cwd: d.rbProfileDir, portable: true, filter: (p) => !p.split('/').some((s) => skip.has(s)) && !/Singleton/.test(p) }, ['.']);
       manifest.browser = true;
-    }
-    if (sel.gitIdentity) {
-      const [n, e] = await Promise.all([run('git', ['config', '--global', 'user.name']), run('git', ['config', '--global', 'user.email'])]);
-      const g = { name: n.stdout.trim() || null, email: e.stdout.trim() || null };
-      if (g.name || g.email) manifest.git = g;
     }
     writeFileSync(join(stage, 'manifest.json'), JSON.stringify(manifest, null, 2));
     const file = join(outDir, `${id}.tgz`);

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ServerInstaller, parseStatus, planOf, resultMessage, serviceUserArg, shq } from './server-install.mjs';
+import { ServerInstaller, appKeyArg, parseStatus, parseUninstallPlan, planOf, resultMessage, serviceUserArg, shq } from './server-install.mjs';
 
 const FILES = ['supervisor.mjs', 'package.json', 'package-lock.json', 'manifest.json', 'server.env', 'perimeter-server.sh', 'start.sh'];
 const dirs = [];
@@ -126,6 +126,44 @@ describe('ServerInstaller на поддельном ssh', () => {
     const r = await inst.rollback(conn);
     expect(r).toEqual({ ok: true, message: 'готово: supervisor 0.1.0-bbbbbbbb отвечает' });
     expect(c.execs.at(-1).cmd).toMatch(/sh 'rollback' 'yan' '8790'$/);
+  });
+
+  it('чистка после себя: план разбирается и уходит uninstall-plan с ключом приложения; uninstall — флаги, сухой прогон, чужой ключ не передаётся', async () => {
+    const text = [
+      'mode=user', 'svc_user=yan', 'svc_home=/home/yan', 'systemd=yes', 'unit=yes', 'unit_managed=yes', 'active=active',
+      'data=yes', 'data_bytes=1000', 'project=/home/yan/projects/app', 'project_skip=/etc', 'projects=1', 'projects_bytes=2000', 'projects_skipped=1',
+      'claude_home=yes', 'claude_home_bytes=3000', 'docker_data=no', 'docker_bytes=0', 'app_key=yes', 'running=0.1.0-x', 'busy=0',
+    ].join('\n');
+    const p = parseUninstallPlan(text);
+    expect(p).toMatchObject({
+      mode: 'user', serviceUser: 'yan', serviceHome: '/home/yan', unit: true, managed: true, data: true, dataBytes: 1000,
+      projects: 1, projectsBytes: 2000, projectPaths: ['/home/yan/projects/app'], projectSkipped: ['/etc'],
+      claudeHome: true, claudeHomeBytes: 3000, dockerData: false, appKey: true, busy: 0,
+    });
+    expect(parseUninstallPlan('mode=system\nbusy=unknown')).toMatchObject({ mode: 'system', busy: null });
+
+    const key = 'ssh-ed25519 AAAABBBB perimeter@pc';
+    const c = fakeClient([
+      { match: /uninstall-plan/, out: text },
+      { match: /uninstall/, out: 'сухой прогон: удалить /home/yan/.perimeter\nготово: сухой прогон — ничего не удалено\n' },
+      { match: /uninstall/, out: 'ОШИБКА: служба системная (ставили под root) — убрать её можно только тем же входом (root)\n' , code: 1 },
+    ]);
+    const inst = new ServerInstaller({ getBundle: async () => fakeBundle(), connect: async () => c });
+    const plan = await inst.uninstallPlan(conn, key);
+    expect(plan.ok).toBe(true);
+    expect(plan.projectPaths).toEqual(['/home/yan/projects/app']);
+    expect(c.execs[0].cmd).toMatch(/sh 'uninstall-plan' 'yan' '8790' 'ssh-ed25519 AAAABBBB perimeter@pc'$/);
+    expect(c.ended).toBe(true);
+    expect(await inst.uninstall(conn, { projects: true, dry: true, appKey: key })).toEqual({ ok: true, message: 'готово: сухой прогон — ничего не удалено' });
+    expect(c.execs[1].cmd).toMatch(/sh 'uninstall' '1' '0' '0' '1' 'ssh-ed25519 AAAABBBB perimeter@pc' 'yan' '8790'$/);
+    // ключ не той формы (или свой ключ владельца) на сервер не уходит; ошибка сервера — словами
+    expect(appKeyArg('ssh-rsa AAAA own@pc; rm -rf /')).toBe('-');
+    await inst.uninstall(conn, { appKey: 'ssh-rsa AAAA own@pc; rm -rf /' });
+    expect(c.execs[2].cmd).toMatch(/sh 'uninstall' '0' '0' '0' '0' '-' 'yan' '8790'$/);
+    const bad = fakeClient([{ match: /uninstall/, out: 'ОШИБКА: служба системная (ставили под root) — убрать её можно только тем же входом (root)\n', code: 1 }]);
+    const inst2 = new ServerInstaller({ getBundle: async () => fakeBundle(), connect: async () => bad });
+    expect(await inst2.uninstall(conn, { docker: true })).toEqual({ ok: false, message: 'служба системная (ставили под root) — убрать её можно только тем же входом (root)' });
+    expect(bad.execs[0].cmd).toMatch(/sh 'uninstall' '0' '0' '1' '0' '-' 'yan' '8790'$/);
   });
 
   it('нет ssh — ошибка словами, не исключение', async () => {

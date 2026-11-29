@@ -1,6 +1,6 @@
 // Блок «Supervisor на сервере»: подписи и кнопки по статусу установщика (АДР 004).
 import { describe, expect, it } from 'vitest';
-import { BUSY_WARNING, describeServer, packagesLine, type ServerStatus } from './serverInstallModel';
+import { BUSY_WARNING, describeServer, packagesLine, uninstallAlways, uninstallBlocked, uninstallOptions, type ServerStatus, type UninstallPlan } from './serverInstallModel';
 
 const base: ServerStatus = {
   ok: true, appVersion: '0.1.0-cccccccc', mode: 'system', sshUser: 'root', serviceUser: 'yan', systemd: true,
@@ -65,5 +65,41 @@ describe('возможности сервера группами', () => {
     expect(featuresNeedConfirm(st, ['terminal'])).toBe(true);
     expect(featuresNeedConfirm(st, ['docker'])).toBe(false);
     expect(featuresNeedConfirm({ ...st, busy: 0 }, ['terminal'])).toBe(false);
+  });
+});
+
+describe('чистка после себя: что уйдёт с сервера', () => {
+  const plan: UninstallPlan = {
+    mode: 'system', serviceUser: 'yan', serviceHome: '/home/yan', systemd: true, unit: true, managed: true, active: 'active',
+    data: true, dataBytes: 1_100_000_000, projects: 2, projectsBytes: 20_000_000,
+    projectPaths: ['/home/yan/projects/perimeter', '/home/yan/rag-toy'], projectSkipped: ['/etc', '/home/yan/link'],
+    claudeHome: true, claudeHomeBytes: 56_000_000, dockerData: false, dockerBytes: 0, appKey: true, running: '0.2.17', busy: 0,
+  };
+
+  it('обязательное — строками: служба (наша — с файлом), данные с размером, ключ приложения', () => {
+    expect(uninstallAlways(plan)).toEqual([
+      'служба perimeter — остановить и убрать',
+      'данные Perimeter — 1.0 ГБ: сессии и их история, аккаунты, настройки, журнал размышлений, сборки',
+      'ключ этого приложения в ~/.ssh/authorized_keys (свой ключ не трогаем)',
+    ]);
+    expect(uninstallAlways({ ...plan, unit: true, managed: false, data: false, appKey: false })).toEqual([
+      'служба perimeter — юнит не наш: остановить, файл оставить',
+      'данных Perimeter на сервере нет',
+    ]);
+  });
+
+  it('галки — только то, что на сервере есть; пропускаемое показываем', () => {
+    const o = uninstallOptions(plan);
+    expect(o.map((x) => [x.id, x.available])).toEqual([['projects', true], ['claudeHome', true], ['docker', false]]);
+    expect(o[0]!.detail).toBe('~/projects/perimeter · ~/rag-toy · не тронем: /etc, ~/link');
+    expect(o[1]!.detail).toContain('~/.claude');
+  });
+
+  it('нельзя без плана и пока на сервере идут ходы', () => {
+    expect(uninstallBlocked(null)).toBe('план с сервера не получен');
+    expect(uninstallBlocked({})).toBe('план с сервера не получен'); // ответ без плана (ошибка ssh)
+    expect(uninstallBlocked(plan)).toBeNull();
+    expect(uninstallBlocked({ ...plan, busy: 1 })).toBe('на сервере 1 идёт ход — дождитесь конца или нажмите «Стоп»');
+    expect(uninstallBlocked({ ...plan, busy: null })).toBeNull();
   });
 });

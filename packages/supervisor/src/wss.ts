@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { checkGithub, createKey, listKeys } from './serverKeys.js';
 import { collectInventory, isInside } from './migrate.js';
 import { probeEnv } from './envProbe.js';
-import { SessionIndex, searchSessions } from './sessionSearch.js';
+import { DESKTOP_ACCOUNT, SessionIndex, desktopSessionDirs, searchSessions } from './sessionSearch.js';
 import { appendChunk, exportPackage, readChunk, readManifest, runGit, sha256File, type ExportDeps } from './migratePackage.js';
 import { importPackage, previewImport, type ImportDeps, type ImportTarget } from './migrateImport.js';
 import { randomUUID } from 'node:crypto';
@@ -1378,8 +1378,16 @@ export class WssServer {
         if (known) { this.sendReply(ws, this.ack(f.id, { sessionId: known.id })); return; }
         const found = this.sessionIndex.scan(this.searchDirs()).find((x) => x.claudeSessionId === f.claudeSessionId && x.account === f.account);
         if (!found) { this.sendReply(ws, this.err(f.id, 'NOT_FOUND', 'транскрипт не найден — обновите поиск')); return; }
-        const profile = this.profiles.internal(f.account);
+        const desktop = f.account === DESKTOP_ACCOUNT;
+        const profile = desktop ? undefined : this.profiles.internal(f.account);
         const cwd = found.cwd ?? homedir();
+        if (desktop) {
+          // Claude Desktop держит историю в своей папке: Claude Code возьмёт её только из папки аккаунта —
+          // копируем транскрипт в базовый аккаунт (как при переносе сессии между аккаунтами); оригинал на месте
+          const from = dirname(dirname(dirname(found.file))); // <configDir>/projects/<слаг>/<id>.jsonl
+          const to = profileConfigDir(this.profiles.get(undefined));
+          carryTranscript(from, to, cwd, f.claudeSessionId);
+        }
         const project = this.projects?.list().find((p) => isInside(cwd, p.path));
         const info = this.manager.importSession({
           id: randomUUID(), name: (f.name ?? found.title).slice(0, 120), claudeSessionId: f.claudeSessionId, cwd,
@@ -2038,6 +2046,8 @@ export class WssServer {
     const out = this.profiles.list().map((p) => ({ account: this.profiles.external(p.name) ?? p.name, configDir: profileConfigDir(p) }));
     const base = this.profiles.baseName();
     if (base !== undefined && !out.some((x) => x.account === base)) out.push({ account: base, configDir: this.configDirFor(undefined) });
+    // сессии приложения Claude Desktop (вкладка Code) — отдельная папка, не аккаунт Perimeter
+    out.push(...desktopSessionDirs(homedir(), process.platform).map((configDir) => ({ account: DESKTOP_ACCOUNT, configDir })));
     return out;
   }
 

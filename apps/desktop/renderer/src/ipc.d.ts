@@ -98,6 +98,9 @@ declare global {
       serverFeature?(connId: string, name: 'git' | 'terminal' | 'browser' | 'docker'): Promise<{ ok: boolean; message: string }>;
       /** вернуть прошлую версию supervisor'а на сервере */
       serverRollback?(connId: string): Promise<{ ok: boolean; message: string }>;
+      /** «чистка после себя»: что уйдёт с сервера и сколько весит (только читает) */
+      serverUninstallPlan?(connId: string): Promise<{ ok: boolean; message: string } & Partial<import('./lib/serverInstallModel').UninstallPlan>>;
+      serverUninstall?(connId: string, opts: { projects: boolean; claudeHome: boolean; docker: boolean; dry: boolean }): Promise<{ ok: boolean; message: string }>;
       /** ход установки/отката строками; возвращает отписку */
       onServerLog?(cb: (m: { connId: string; line: string }) => void): () => void;
       /** открыть vscode:// или http(s):// во внешнем приложении ОС */

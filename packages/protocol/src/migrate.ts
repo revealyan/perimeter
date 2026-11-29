@@ -41,6 +41,9 @@ export interface InventoryGit {
   stash: number;
   /** игнорируемые не-тяжёлые (.env и т. п.) — первые 20 */
   ignored: string[];
+  /** git-имя и почта, заданные в самом репозитории (не глобально); null — нет */
+  userName: string | null;
+  userEmail: string | null;
 }
 
 export interface InventoryProject {
