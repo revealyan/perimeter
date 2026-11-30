@@ -19,6 +19,9 @@
   --accent-fg: #0d1020;
   --accent-soft: rgba(124, 140, 255, 0.16);
   --accent-hi: #aab4ff;
+  --accent-hover: #8697ff;   /* залитая кнопка: hover (Figma: accent-hover) */
+  --accent-active: #7281ea;  /* залитая кнопка: нажато */
+  --active: #2c313c;         /* нажато у Secondary/IconButton, выбранная строка */
   /* статусы */
   --ok: #6cc28a;
   --err: #ec7a80;
@@ -56,6 +59,7 @@
   --line: #dcdfe6; --line-strong: #c6cad4;
   --fg: #1b1e25; --fg-2: #4a5060; --dim: #6c7385;
   --accent: #5466e8; --accent-fg: #ffffff; --accent-soft: rgba(84, 102, 232, 0.12); --accent-hi: #3d4fd0;
+  --accent-hover: #5b6efa; --accent-active: #4d5ed5; --active: #d9dde6;
   --ok: #2f8a55; --err: #c8434b; --warn: #a8740f; --info: #2a7fa3;
   --ok-soft: rgba(47, 138, 85, 0.1); --err-soft: rgba(200, 67, 75, 0.09); --warn-soft: rgba(168, 116, 15, 0.1); --info-soft: rgba(42, 127, 163, 0.1);
   --add-soft: rgba(47, 138, 85, 0.1); --del-soft: rgba(200, 67, 75, 0.08);
@@ -1564,10 +1568,14 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 /* ─── кит дизайн-системы (ui-*): только семантические токены — обе темы без своих правил ─── */
 .ui-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); font: 500 12.5px var(--font); cursor: pointer; white-space: nowrap; }
 .ui-btn:hover:not(:disabled) { background: var(--hover); }
+.ui-btn:active:not(:disabled) { background: var(--active); }
 .ui-btn:disabled { opacity: 0.5; cursor: default; }
 .ui-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
-.ui-btn.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
+.ui-btn.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); filter: none; }
+.ui-btn.primary:active:not(:disabled) { background: var(--accent-active); border-color: var(--accent-active); }
 .ui-btn.ghost { border-color: transparent; background: transparent; color: var(--dim); }
+.ui-btn.ghost:hover:not(:disabled) { color: var(--fg); }
+.ui-btn.danger:hover:not(:disabled) { background: var(--err-soft); border-color: var(--err); }
 .ui-btn.danger { color: var(--err); }
 .ui-btn.full { justify-content: center; width: 100%; }
 .ui-btn:focus-visible, .ui-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

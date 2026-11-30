@@ -15,9 +15,11 @@
 
 **Figma:** [Perimeter · редизайн · 4 концепта](https://www.figma.com/design/VRYicHvnK1g2uRxAqEcbnz) — четыре страницы
 (A · Codex, B · Claude, C · Harness, D · Смесь), 16 кадров слоями: текст редактируется, иконки — векторы.
-Там же дизайн-система «Смеси»: страницы «DS · токены» (коллекция переменных с режимами Dark/Light, текстовые стили),
-«DS · компоненты» (Button, Pill, Chip, Meter, Card и наборы с вариантом `provider`: «Context panel», «Run controls»),
-«DS · примеры» (обе темы × Claude/Codex). Как она устроена в коде — [design-system.md](../design-system.md).
+Там же дизайн-система «Смеси», пересобранная 30.11 как настоящий кит: страницы 01 · Токены (коллекции Primitives →
+Perimeter с режимами Dark/Light, Metrics), 02–05 · кит (Button, IconButton, Select, Text field, Checkbox, Switch, Segmented,
+Tab, Tag, Pill, Badge, Meter, Ring, Tooltip, Card, Note, Divider, Empty state — варианты сеткой, свойства, примеры в обеих
+темах), 06 · Сессия (сайдбар, шапка, лента, композер, статус, док — из инстансов), 07 · Экраны (01 Сессия и 04 Контекст и
+задачи, тёмная и светлая, из инстансов). Как пользоваться — [design-system.md § 7](../design-system.md).
 
 **Что уже в приложении** (30.11): вкладка «Контекст» собрана из кита — у Claude разбивка и окно автокомпакта,
 у другого провайдера только заполнение и «сжать»; тема «как в системе».
