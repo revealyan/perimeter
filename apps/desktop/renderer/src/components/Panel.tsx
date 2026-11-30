@@ -303,19 +303,9 @@ export function Panel({ state, setState, session, client, workRef, selectedFile,
             {GROUPS.map((g) => <span key={g} className="ptab">{g === 'tools' ? <Icon name="terminal" /> : tabIcon(g)}<span>{g === 'tools' ? 'Инструменты' : PANEL_META[g].label}</span>{g === 'tools' ? (terms > 0 && <span className="tab-badge">{terms}</span>) : badge(g)}</span>)}
           </div>
           <div className="panel-actions">
-            {floating
-              ? <button className="icon-btn" onClick={() => setState((s) => dockTo(s, s.lastDock))} aria-label="Прикрепить" data-tip={`Прикрепить: ${DOCK_LABEL[state.lastDock].toLowerCase()} (или двойной клик по шапке)`}><Icon name="pin" /></button>
-              : <button className="icon-btn" onClick={() => setDock('floating')} aria-label="Открепить" data-tip="Открепить — плавающее окно (или потяните за шапку)"><Icon name="pinOff" /></button>}
-            <button
-              className={`icon-btn ${full ? 'on' : ''}`}
-              onClick={() => setState((s) => ({ ...s, open: true, fullscreen: !s.fullscreen }))}
-              aria-label={full ? 'Свернуть' : 'На весь экран'}
-              data-tip={full ? 'Свернуть' : 'На весь экран'}
-              data-key={full ? 'Esc' : 'Ctrl Shift F'}
-            ><Icon name={full ? 'minimize' : 'maximize'} /></button>
-            <button className="icon-btn is-disabled" aria-disabled="true" aria-label="Отдельным окном" data-tip="Отдельным окном ОС — следующий шаг"><Icon name="appWindow" /></button>
+            {/* «Смесь»: справа одна кнопка «⋯» — положение, размер, весь экран и закрытие в меню, чтобы четыре вкладки влезали */}
             <div className="picker" ref={setPop.ref}>
-              <button className={`icon-btn ${setPop.open ? 'on' : ''}`} onClick={() => setPop.setOpen(!setPop.open)} aria-label="Настройки панели" data-tip="Настройки панели"><Icon name="settings" /></button>
+              <button className={`icon-btn ${setPop.open ? 'on' : ''}`} onClick={() => setPop.setOpen(!setPop.open)} aria-label="Настройки панели" data-tip="Настройки панели"><Icon name="more" /></button>
               {setPop.open && (
                 <div className="menu panel-settings" role="menu">
                   <div className="menu-title">Положение панели</div>
@@ -328,13 +318,18 @@ export function Panel({ state, setState, session, client, workRef, selectedFile,
                     ))}
                   </div>
                   <button role="menuitem" onClick={() => { setPop.setOpen(false); setState((s) => ({ ...s, width: WIDTH_DEFAULT, height: HEIGHT_DEFAULT, float: clampRect({ ...s.float, w: WIDTH_DEFAULT, h: 600 }, vp) })); }}>
-                    Сбросить размер <span className="menu-hint">{WIDTH_DEFAULT} px</span>
+                    <Icon name="refresh" size={14} />Сбросить размер <span className="menu-hint">{WIDTH_DEFAULT} px</span>
+                  </button>
+                  <button role="menuitem" onClick={() => { setPop.setOpen(false); setState((s) => ({ ...s, open: true, fullscreen: !s.fullscreen })); }}>
+                    <Icon name={full ? 'minimize' : 'maximize'} size={14} />{full ? 'Свернуть' : 'На весь экран'} <span className="menu-hint">{full ? 'Esc' : 'Ctrl Shift F'}</span>
+                  </button>
+                  <button role="menuitem" onClick={() => { setPop.setOpen(false); setState((s) => ({ ...s, open: false, fullscreen: false })); }}>
+                    <Icon name="x" size={14} />Скрыть панель <span className="menu-hint">Ctrl \</span>
                   </button>
                   <div className="menu-note">Плавающую панель тяните за шапку; у края окна появятся зоны прилипания.</div>
                 </div>
               )}
             </div>
-            <button className="icon-btn" onClick={() => setState((s) => ({ ...s, open: false, fullscreen: false }))} aria-label="Закрыть панель" data-tip="Закрыть" data-key="Ctrl \"><Icon name="x" /></button>
           </div>
         </div>
         {TOOLS.includes(state.tab) && (
