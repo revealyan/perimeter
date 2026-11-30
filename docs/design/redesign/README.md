@@ -13,6 +13,9 @@
 **Как смотреть.** Картинки — `img/*.webp` (1440×900). Те же экраны живьём — `codex.html`, `claude.html`,
 `harness.html`, `mix.html` в этой папке: открыть в браузере, шрифты внутри. Пересобрать — `src/` (внизу).
 
+**Figma:** [Perimeter · редизайн · 4 концепта](https://www.figma.com/design/VRYicHvnK1g2uRxAqEcbnz) — четыре страницы
+(A · Codex, B · Claude, C · Harness, D · Смесь), 16 кадров слоями: текст редактируется, иконки — векторы.
+
 Референсы: Codex и Claude — по тому, как выглядят их приложения; DeepSeek Harness — по описаниям в обзорах
 (открытый agent runtime «всё — плагин», Web UI на 3080, десктоп 2.0: рабочая папка над вводом, пресет задачи,
 coding view, файлы рабочей области справа). Скриншотов Harness я не видел — там моя трактовка структуры, не визуала.
@@ -155,3 +158,6 @@ npx tsx docs/design/redesign/src/render.mts      # *.html → img/*.webp
 `src/`: `codex.html`, `claude.html`, `harness.html` — исходники с плейсхолдерами; «Смесь» собирается
 `gen_mix.py` из `mix.css.txt` (токены и стили), `mix_helpers.py` (сайдбар, шапка, композер, строка статуса).
 Шрифты Inter, JetBrains Mono, Source Serif 4 — fontsource, лицензия OFL.
+
+Заново залить в Figma после правок: агентом через Figma MCP `html_to_figma` с селектором `.screen` (каждый
+`.screen` — отдельный кадр; кладёт на текущую страницу, так что страницы концептов заводить заранее).
