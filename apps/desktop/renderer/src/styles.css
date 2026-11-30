@@ -1433,6 +1433,8 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .update-row .field-inline { align-items: center; gap: 10px; }
 /* реплика, отправленная во время хода, — до того как агент её взял */
 .block-meta.queued { color: var(--warn); border: 1px solid var(--warn-soft); border-radius: 4px; padding: 0 6px; }
+.queued-remove { display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 5px; border-radius: 4px; border: 1px solid transparent; background: transparent; color: var(--dim); cursor: pointer; font: 500 var(--fs-xs) var(--font); }
+.queued-remove:hover { color: var(--fg); background: var(--hover); }
 /* компактный список задач: сразу видны текущая и ближайшие, выполненные — числом */
 .task-strip-list { padding-top: 4px; }
 .task-strip-done { opacity: .7; }

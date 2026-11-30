@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { cpus, freemem, homedir, loadavg, tmpdir, totalmem, uptime } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { carryTranscript, readTranscriptItems, retargetTranscript, transcriptPath, writeTranscript } from './transcript.js';
+import { carryTranscript, readTranscriptItems, recentUserMessages, retargetTranscript, transcriptPath, writeTranscript } from './transcript.js';
 import type { ThinkingStore } from './thinkingStore.js';
 import { usageFromRateLimit } from './usage.js';
 import { BASE_PROFILE, KEY_TEMPLATES, ProfileRegistry, accountEnv, explicitConfigDir, gatewayModels, keyVar, profileConfigDir, profileFromTemplate, usesKey, usesSubToken, type CompactSource, type ModelsFrom, type Profile } from './profiles.js';
@@ -229,6 +229,12 @@ export class WssServer {
     this.modelsFetcher = opts.modelsFetcher;
     this.usageFetcher = opts.usageFetcher;
     // лимиты подписки приходят с ответами API в сессиях (rate_limit_event) — копим и рассылаем клиентам
+    // взятие реплик из очереди подтверждаем по транскрипту сессии (папки Claude Code знает wss)
+    this.manager.queueTakenProbe = (sessionId, fromTs) => {
+      const info = this.manager.get(sessionId);
+      if (!info?.claudeSessionId || !info.cwd) return [];
+      return recentUserMessages(transcriptPath(this.configDirFor(info.profile), info.cwd, info.claudeSessionId), fromTs);
+    };
     this.manager.rateLimitSink = (profile, info) => {
       const u = usageFromRateLimit(info);
       if (!u) return;
@@ -1232,11 +1238,19 @@ export class WssServer {
           this.requireSession(f.sessionId ?? '');
           const imgBytes = (f.images ?? []).reduce((n, b64) => n + Math.round(b64.length * 0.75), 0);
           console.log(`[msg] session=${(f.sessionId ?? '').slice(0, 8)} text=${f.text.length} симв images=${f.images?.length ?? 0} (${imgBytes} байт)`);
-          this.manager.send(f.sessionId ?? '', f.text, f.images);
-          this.sendReply(ws, this.ack(f.id));
+          this.manager.send(f.sessionId ?? '', f.text, f.images, { clientTag: f.clientTag });
+          this.sendReply(ws, this.ack(f.id, { ...(this.manager.get(f.sessionId ?? '')?.queue ? { queue: this.manager.get(f.sessionId ?? '')?.queue } : {}) }));
         } catch (err) {
           this.sendReply(ws, this.err(f.id, 'SESSION_NOT_FOUND', String(err)));
         }
+        return;
+      }
+      case 'cmd:session.unqueue': {
+        const sid = f.sessionId ?? '';
+        const r = this.manager.unqueue(sid, f.queueId);
+        if (r === 'sent') this.sendReply(ws, this.err(f.id, 'QUEUE_SENT', 'реплика уже ушла агенту — убрать нельзя'));
+        else if (r === 'not-found') this.sendReply(ws, this.err(f.id, 'QUEUE_NOT_FOUND', 'такой реплики в очереди нет'));
+        else this.sendReply(ws, this.ack(f.id, { queue: this.manager.get(sid)?.queue ?? [] }));
         return;
       }
       case 'cmd:permission.respond': {

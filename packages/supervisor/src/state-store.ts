@@ -3,7 +3,7 @@
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { EffortLevelSchema, type EffortLevel } from '@perimeter/protocol';
+import { EffortLevelSchema, queuedMessageSchema, type EffortLevel, type QueuedMessage } from '@perimeter/protocol';
 
 export interface PersistedSession {
   id: string;
@@ -29,6 +29,8 @@ export interface PersistedSession {
   movedTo?: string;
   /** сессия приехала из другой среды: метка среды-источника */
   movedFrom?: string;
+  /** очередь реплик (ждут агента; после рестарта — ждут запуска процесса) */
+  queue?: QueuedMessage[];
   lastSeq: number;
 }
 
@@ -61,6 +63,11 @@ function normalizeSession(raw: unknown): PersistedSession | null {
   if (r['ultracode'] === true) out.ultracode = true;
   if (typeof r['compactWindow'] === 'number' && Number.isInteger(r['compactWindow']) && r['compactWindow'] >= 20_000) out.compactWindow = r['compactWindow'];
   if (r['provider'] === 'claude' || r['provider'] === 'codex') out.provider = r['provider'];
+  // кривая запись очереди не должна ронять hello: берём только то, что прошло схему
+  if (Array.isArray(r['queue'])) {
+    const queue = r['queue'].map((q) => queuedMessageSchema.safeParse(q)).filter((q) => q.success).map((q) => q.data);
+    if (queue.length > 0) out.queue = queue;
+  }
   return out;
 }
 

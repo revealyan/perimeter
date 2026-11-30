@@ -43,6 +43,23 @@ export type ProviderId = z.infer<typeof providerIdSchema>;
 export const EffortLevelSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
 export type EffortLevel = z.infer<typeof EffortLevelSchema>;
 
+/**
+ * Реплика в очереди сессии — отправлена, пока агент был занят (ход, карточка). Очередь держит supervisor, не окно:
+ * переживает закрытие UI и перезапуск supervisor'а. Агент берёт реплику на следующем шаге хода либо новым ходом —
+ * тогда она уходит из очереди и остаётся в истории (владелец 30.11: «сообщения "в очереди" исчезают после
+ * закрытия UI, как будто очередь должна быть у супервизора»).
+ */
+export const queuedMessageSchema = z.object({
+  /** метка, под которой клиент знает реплику в своей ленте (clientTag команды), иначе id supervisor'а */
+  id: z.string().min(1).max(80),
+  text: z.string().min(1),
+  images: z.array(z.string()).optional(),
+  ts: z.number().int(),
+  /** уже ушло в процесс агента — убрать нельзя; false — процесс умер, реплика ждёт следующего запуска (убрать можно) */
+  sent: z.boolean(),
+});
+export type QueuedMessage = z.infer<typeof queuedMessageSchema>;
+
 const sessionSummary = z.object({
   id: z.string().uuid(),
   name: z.string(),
@@ -74,6 +91,8 @@ const sessionSummary = z.object({
   movedTo: z.string().optional(),
   /** сессия приехала из другой среды (метка среды-источника — плашка в ленте) */
   movedFrom: z.string().optional(),
+  /** реплики, отправленные во время хода и ещё не взятые агентом; нет/пусто — очередь пуста */
+  queue: z.array(queuedMessageSchema).optional(),
 });
 
 /** Модель аккаунта — для выбора в поле ввода. */
@@ -454,6 +473,14 @@ export const cmdMessageSend = cmdBase.extend({
   type: z.literal('cmd:message.send'),
   text: z.string().min(1),
   images: z.array(z.string()).optional(), // base64 без префикса data:
+  /** метка реплики в ленте клиента: под ней реплика попадёт в очередь сессии (и вернётся в event:session.queue) */
+  clientTag: z.string().min(1).max(80).optional(),
+});
+
+/** Убрать реплику из очереди сессии. Можно только ещё не ушедшую агенту (sent=false). ack: { queue } */
+export const cmdSessionUnqueue = cmdBase.extend({
+  type: z.literal('cmd:session.unqueue'),
+  queueId: z.string().min(1).max(80),
 });
 
 export const cmdPermissionRespond = cmdBase.extend({
@@ -735,6 +762,12 @@ export const eventSessionState = eventBase.extend({
   type: z.literal('event:session.state'),
   state: SessionStateSchema,
   needs: z.string().nullable().optional(),
+});
+
+/** Очередь сессии изменилась (реплика встала / агент взял / убрали / процесс умер — ждёт запуска). Полный список. */
+export const eventSessionQueue = eventBase.extend({
+  type: z.literal('event:session.queue'),
+  queue: z.array(queuedMessageSchema),
 });
 
 /**
@@ -1087,7 +1120,7 @@ export const cmdMcpSharedRemove = cmdBase.extend({ type: z.literal('cmd:mcp.shar
 
 export const CmdSchema = z.discriminatedUnion('type', [
   cmdHello, cmdSessionList, cmdSessionNew, cmdSessionOpen,
-  cmdMessageSend, cmdPermissionRespond, cmdInterrupt, cmdSessionFork, cmdTranscriptGet, cmdSessionStop, cmdSessionWake, cmdKeysList, cmdKeysCreate, cmdKeysCheck, cmdMigrateInventory, cmdMigrateExport, cmdMigrateRead, cmdMigrateUpload, cmdMigratePreview, cmdMigrateImport, cmdMigrateDrop, cmdEnvProbe, cmdSessionsSearch, cmdSessionsAdopt,
+  cmdMessageSend, cmdSessionUnqueue, cmdPermissionRespond, cmdInterrupt, cmdSessionFork, cmdTranscriptGet, cmdSessionStop, cmdSessionWake, cmdKeysList, cmdKeysCreate, cmdKeysCheck, cmdMigrateInventory, cmdMigrateExport, cmdMigrateRead, cmdMigrateUpload, cmdMigratePreview, cmdMigrateImport, cmdMigrateDrop, cmdEnvProbe, cmdSessionsSearch, cmdSessionsAdopt,
   cmdSessionSettings, cmdSessionContext, cmdProfileModels, cmdProfileUsage, cmdProfileUpdate,
   cmdProfileAdd, cmdProfileCheck, cmdProfileLoginStart, cmdProfileLoginCode, cmdProfileLoginCancel,
   cmdProfileTokenStart, cmdProfileTokenTake,
@@ -1103,7 +1136,7 @@ export const CmdSchema = z.discriminatedUnion('type', [
 export type Cmd = z.infer<typeof CmdSchema>;
 
 export const EventSchema = z.discriminatedUnion('type', [
-  eventHello, eventSessionState, eventSessionCreated, eventSessionInit, eventMessageAssistant,
+  eventHello, eventSessionState, eventSessionQueue, eventSessionCreated, eventSessionInit, eventMessageAssistant,
   eventStreamDelta, eventMessageUser, eventPermissionRequest, eventPermissionResult,
   eventTurnResult, eventSubagentStart, eventSubagentMessage, eventSubagentStop, eventError,
   eventTermOutput, eventTermExit, eventProfiles, eventApiRetry, eventContextCompact,
@@ -1119,7 +1152,7 @@ export type Frame = z.infer<typeof FrameSchema>;
 
 // Список известных типов — для терпимости к неизвестным (прямая совместимость)
 export const KNOWN_EVENT_TYPES: readonly string[] = [
-  'event:hello', 'event:session.state', 'event:session.created', 'event:session.init', 'event:message.assistant',
+  'event:hello', 'event:session.state', 'event:session.queue', 'event:session.created', 'event:session.init', 'event:message.assistant',
   'event:stream.delta', 'event:message.user', 'event:permission.request', 'event:permission.result',
   'event:turn.result', 'event:subagent.start', 'event:subagent.message', 'event:subagent.stop',
   'event:error',
@@ -1129,7 +1162,7 @@ export const KNOWN_EVENT_TYPES: readonly string[] = [
 
 export const KNOWN_CMD_TYPES: readonly string[] = [
   'cmd:hello', 'cmd:session.list', 'cmd:session.new', 'cmd:session.open',
-  'cmd:message.send', 'cmd:permission.respond', 'cmd:interrupt', 'cmd:session.fork', 'cmd:transcript.get',
+  'cmd:message.send', 'cmd:session.unqueue', 'cmd:permission.respond', 'cmd:interrupt', 'cmd:session.fork', 'cmd:transcript.get',
   'cmd:session.stop', 'cmd:session.wake', 'cmd:keys.list', 'cmd:keys.create', 'cmd:keys.check', 'cmd:migrate.inventory', 'cmd:migrate.export', 'cmd:migrate.read', 'cmd:migrate.upload', 'cmd:migrate.preview', 'cmd:migrate.import', 'cmd:migrate.drop', 'cmd:env.probe', 'cmd:sessions.search', 'cmd:sessions.adopt', 'cmd:session.settings', 'cmd:session.context', 'cmd:profile.models', 'cmd:profile.usage', 'cmd:profile.update',
   'cmd:profile.add', 'cmd:profile.check', 'cmd:profile.login.start', 'cmd:profile.login.code', 'cmd:profile.login.cancel',
   'cmd:profile.token.start', 'cmd:profile.token.take',

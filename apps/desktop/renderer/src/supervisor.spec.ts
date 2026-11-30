@@ -180,6 +180,43 @@ describe('SupervisorClient', () => {
     expect(v.items.at(-1)).toMatchObject({ kind: 'compact', data: { failed: true, error: 'overloaded' } });
   });
 
+  it('очередь реплик ведёт сервер: реплика во время хода идёт с меткой, event:session.queue её держит; взята — пометка снята', () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'working' }]));
+    const v = c.sessions.get(S1)!;
+    c.sendText(S1, 'второе');
+    const tag = ws.last('cmd:message.send')!['clientTag'] as string;
+    expect(v.items.at(-1)).toMatchObject({ id: tag, kind: 'user', data: { text: 'второе', queued: true, queuedSent: true } });
+    const q = { id: tag, text: 'второе', ts: 1, sent: true };
+    ws.recv({ type: 'event:session.queue', sessionId: S1, seq: 1, queue: [q] });
+    expect(v.queue).toEqual([q]);
+    // эвристика (ответ агента после результата инструмента) серверную реплику не трогает
+    ws.recv({ type: 'event:message.user', sessionId: S1, seq: 2, toolUseId: 't', result: 'ok' });
+    ws.recv({ type: 'event:message.assistant', sessionId: S1, seq: 3, block: { type: 'text', text: 'ответ' } });
+    expect(v.items.find((i) => i.id === tag)!.data['queued']).toBe(true);
+    // сервер подтвердил взятие (реплика записана в транскрипт) — пометка снята, реплика в конце ленты
+    vi.advanceTimersByTime(6000);
+    ws.recv({ type: 'event:session.queue', sessionId: S1, seq: 4, queue: [] });
+    const it = v.items.find((i) => i.id === tag)!;
+    expect(it.data['queued']).toBeUndefined();
+    expect(v.items.at(-1)).toBe(it);
+    expect(v.queue).toEqual([]);
+  });
+
+  it('окно закрыли и открыли: hello с очередью возвращает реплику «в очереди» в ленту после загрузки истории; ждущую запуска — можно убрать', async () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'dead', queue: [{ id: 'q-abc', text: 'ждущая', ts: 5, sent: false }] }]));
+    const v = c.sessions.get(S1)!;
+    expect(v.queue).toMatchObject([{ id: 'q-abc', sent: false }]);
+    const get = ws.last('cmd:transcript.get')!;
+    ws.recv(ack(get['id'], { items: [{ kind: 'user', data: { text: 'первое' } }], lastSeq: 0 }));
+    await vi.runAllTimersAsync();
+    expect(v.items.map((i) => i.data['text'])).toEqual(['первое', 'ждущая']);
+    expect(v.items.at(-1)).toMatchObject({ id: 'q-abc', data: { queued: true, queuedSent: false } });
+    c.unqueue(S1, 'q-abc');
+    expect(ws.last('cmd:session.unqueue')).toMatchObject({ sessionId: S1, queueId: 'q-abc' });
+  });
+
   it('чужие сессии «в проект»: пачкой — каждая в проект своей папки, без проекта он создаётся; список чужих обновляется', async () => {
     const { c, ws } = connected();
     ws.recv(hello([]));

@@ -154,7 +154,7 @@ export function Feed({ session, client, onOpenChange, onOpenSession }: {
           {session.retry && <RetryLine retry={session.retry} gateway={client.profiles.find((p) => p.name === session.profile)?.keyEditable === true} />}
           {/* ход идёт (или сжимается контекст) — что именно делается (как «Thinking…» в Claude Code): не кажется, что всё зависло */}
           {(session.state === 'working' || session.compacting !== undefined) && session.permissions.length === 0 && !session.retry && <ActivityLine session={session} />}
-          {queuedItems.map((it) => <UserBlock key={it.id} item={it} />)}
+          {queuedItems.map((it) => <UserBlock key={it.id} item={it} removable={it.data['queuedSent'] === false} onRemove={() => client.unqueue(session.id, it.id)} />)}
           {/* ход упал ошибкой API и не идёт повтор — «повторить» и «сменить модель» */}
           {retryPrompt(session) !== null && session.retry === undefined && session.state !== 'working' && (
             <div className="turn-error-actions" role="group" aria-label="Ход упал">
@@ -195,7 +195,7 @@ function useNow(on: boolean): number {
 
 // ─── блоки ──────────────────────────────────────────────────────────────────
 
-function UserBlock({ item }: { item: FeedItem }) {
+function UserBlock({ item, removable = false, onRemove }: { item: FeedItem; removable?: boolean; onRemove?: () => void }) {
   const imgs = Array.isArray(item.data['images']) ? (item.data['images'] as string[]) : [];
   const text = String(item.data['text'] ?? '').trim();
   return (
@@ -204,7 +204,16 @@ function UserBlock({ item }: { item: FeedItem }) {
         <span className="glyph">›</span>
         <b>ты</b>
         {item.ts && <span className="block-meta mono">{timeOf(item.ts)}</span>}
-        {item.data['queued'] === true && <span className="block-meta queued" data-tip="Отправлено во время хода — агент прочитает на следующем шаге, без отдельного хода">в очереди</span>}
+        {item.data['queued'] === true && (
+          <span className="block-meta queued" data-tip={removable ? 'Процесс сессии умер, пока агент не взял реплику — уйдёт при следующем запуске сессии. Можно убрать' : 'Отправлено во время хода — агент прочитает на следующем шаге, без отдельного хода. Очередь держит сервер: реплика переживает закрытие окна'}>
+            {removable ? 'ждёт запуска сессии' : 'в очереди'}
+          </span>
+        )}
+        {removable && onRemove && (
+          <button type="button" className="queued-remove" aria-label="Убрать из очереди" data-tip="Убрать реплику из очереди" onClick={onRemove}>
+            <Icon name="x" size={12} />
+          </button>
+        )}
       </div>
       {imgs.length > 0 && (
         <div className="msg-imgs">

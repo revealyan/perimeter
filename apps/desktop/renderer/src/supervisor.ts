@@ -12,7 +12,7 @@ import { LOCAL, connections } from './connections';
 import { cacheStore, type CachedMeta } from './cache';
 import { playTurnDone, turnSoundMode } from './lib/sound';
 import { attachOrphanResults, feedFits, feedSignature, mergeCachedFeed, toCachedSession, type CachedSession } from './lib/cacheModel';
-import { clearQueued } from './lib/queued';
+import { applyServerQueue, clearQueued, type QueueItem } from './lib/queued';
 import { hasResult } from './lib/sessionGroups';
 import { nextActivity, type Activity } from './lib/activity';
 import { providerOf, type ProviderId } from './lib/providers';
@@ -99,6 +99,8 @@ export interface SessionView {
   autoCompact?: { source: 'session' | 'model' | 'account' | 'claude'; window?: number; inherited: { source: 'model' | 'account' | 'claude'; window?: number } };
   /** идёт сжатие контекста (/compact, автосжатие): строка активности «сжимаю контекст…»; нет — не идёт */
   compacting?: { at: number };
+  /** очередь реплик по серверу (отправлены во время хода, агент ещё не взял); нет — старый supervisor без очереди */
+  queue?: QueueItem[];
   /** сессия-воркер (сквозной сабагент): id родительской сессии */
   parentSessionId?: string;
   /** чем порождён воркер (имя инструмента делегирования); справочно */
@@ -370,7 +372,7 @@ export interface ProfilePatch {
 }
 
 /** Поля сессии из кадров сервера (hello / session.list / ack настроек) → вид сессии. */
-type SessionFields = { model?: string; permissionMode?: string; profile?: string; projectId?: string; archived?: boolean; effort?: EffortLevel; ultracode?: boolean; compactWindow?: number; provider?: ProviderId; autoCompact?: SessionView['autoCompact']; parentSessionId?: string; agentOf?: string; movedTo?: string; movedFrom?: string };
+type SessionFields = { model?: string; permissionMode?: string; profile?: string; projectId?: string; archived?: boolean; effort?: EffortLevel; ultracode?: boolean; compactWindow?: number; provider?: ProviderId; autoCompact?: SessionView['autoCompact']; queue?: QueueItem[]; parentSessionId?: string; agentOf?: string; movedTo?: string; movedFrom?: string };
 /**
  * Поля сессии из кадра сервера → вид. Отсутствие = сброшено (усилие, окно автокомпакта, провайдер) — но не для
  * локального снимка (snapshot): он мог быть записан версией постарше и чего-то не знать, hello потом скажет точно.
@@ -390,6 +392,8 @@ function applySessionFields(v: SessionView, s: SessionFields, snapshot = false):
   else if (!snapshot) delete v.provider;
   if (s.autoCompact !== undefined) v.autoCompact = s.autoCompact;
   else delete v.autoCompact;
+  // очередь реплик ведёт сервер; старый supervisor поля не шлёт — репликами распоряжается эвристика (clearQueued)
+  if (!snapshot) { if (s.queue !== undefined) v.queue = s.queue; else delete v.queue; }
   // воркер делегирования: отсутствие полей = обычная сессия (не залипает после потери родителя)
   if (s.parentSessionId) v.parentSessionId = s.parentSessionId;
   else delete v.parentSessionId;
@@ -581,6 +585,7 @@ export class SupervisorClient {
       if (feed && v.cachedFeed) {
         v.items = attachOrphanResults(mergeCachedFeed(feed, v.items));
         v.historyLoaded = true;
+        if (v.queue) applyServerQueue(v, v.queue); // реплики «в очереди» — по серверу, не из кэша
         this.feedSigs.set(sid, feedSignature(feed.items, feed.lastSeq));
       } else {
         // в hello ушёл seq кэша, а ленты нет — пришедшего догона мало, нужен полный транскрипт
@@ -1480,14 +1485,24 @@ export class SupervisorClient {
 
   sendText(sid: string, text: string, images?: string[]): void {
     const s = this.sessions.get(sid);
-    this.localId += 1;
-    // во время хода — «в очереди»: Claude Code подмешает реплику на следующем шаге этого же хода (пометка снимется,
-    // когда агент продолжит)
+    // во время хода — «в очереди»: Claude Code подмешает реплику на следующем шаге этого же хода. Очередь держит
+    // supervisor: реплика уходит с меткой (clientTag) и возвращается в event:session.queue — окно закрыли, открыли —
+    // реплика на месте (владелец 30.11)
     const busy = s !== undefined && (s.state === 'working' || s.state === 'waiting_permission' || s.state === 'waiting_input');
-    s?.items.push({ id: `local-${this.localId}`, kind: 'user', data: { text, ...(images?.length ? { images } : {}), ...(busy ? { queued: true } : {}) }, ts: Date.now() });
+    const tag = `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    s?.items.push({ id: tag, kind: 'user', data: { text, ...(images?.length ? { images } : {}), ...(busy ? { queued: true, queuedSent: true } : {}) }, ts: Date.now() });
     if (s) { s.lastActivity = Date.now(); s.sortAt = s.lastActivity; }
-    void this.fire({ type: 'cmd:message.send', sessionId: sid, text: text || ' ', ...(images?.length ? { images } : {}) }, 'Сообщение не отправлено');
+    void this.fire({ type: 'cmd:message.send', sessionId: sid, text: text || ' ', clientTag: tag, ...(images?.length ? { images } : {}) }, 'Сообщение не отправлено').then((r) => {
+      const v = this.sessions.get(sid);
+      const q = (r?.data as { queue?: QueueItem[] } | undefined)?.queue;
+      if (v && Array.isArray(q)) applyServerQueue(v, q);
+    }, () => undefined);
     this.notify();
+  }
+
+  /** Убрать реплику из очереди (только ещё не ушедшую агенту — ждёт запуска после смерти процесса). */
+  unqueue(sid: string, queueId: string): void {
+    void this.fire({ type: 'cmd:session.unqueue', sessionId: sid, queueId }, 'Не удалось убрать реплику из очереди');
   }
 
   interrupt(sid: string): void {
@@ -1808,6 +1823,7 @@ export class SupervisorClient {
       v.needs = s.needs ?? null;
       applySessionFields(v, s);
       v.archived = s.archived === true;
+      if (v.historyLoaded && v.queue) applyServerQueue(v, v.queue);
       // устаревшие карточки (ответили с другого клиента/таймаут во время обрыва) — сервер перешлёт актуальные
       if (s.state !== 'waiting_permission' && s.state !== 'waiting_input') v.permissions = [];
       if (s.state !== 'working') v.printing = null;
@@ -1835,6 +1851,7 @@ export class SupervisorClient {
       v.items = t.items.map((it, i) => ({ id: `t${i}`, kind: it.kind as FeedItem['kind'], data: it.data }));
       v.historyLoaded = true;
       v.printing = null;
+      if (v.queue) applyServerQueue(v, v.queue); // транскрипт ещё не знает не взятых реплик — ставим из очереди
       if (typeof t.lastSeq === 'number') this.lastSeq.set(sid, Math.max(t.lastSeq, this.lastSeq.get(sid) ?? -1));
     }, () => undefined).finally(() => {
       const v = this.sessions.get(sid);
@@ -1882,6 +1899,10 @@ export class SupervisorClient {
         // init шлёт каждый новый процесс — и после пробуждения (resume): строка посреди ленты была бы швом сна;
         // показываем только у новой сессии, пока агент ещё ничего не ответил
         if (!hasResult(s)) s.items.push({ id: `i${e.seq}`, kind: 'state', data: { text: `сессия готова · ${e.model} · инструментов ${e.tools.length}` }, ts: e.ts });
+        break;
+      case 'event:session.queue':
+        // очередь с сервера: реплика встала / агент взял / убрали / процесс умер — ждёт запуска
+        applyServerQueue(s, e.queue);
         break;
       case 'event:message.assistant': {
         s.printing = null; // полный блок пришёл — призрак сбрасываем

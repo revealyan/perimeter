@@ -281,7 +281,7 @@ export async function delegateRun(
   void (async () => {
     const outcome = await waitChildResult(deps.manager, childId, { timeoutMs: DELEGATE_WATCH_MS });
     const text = await workerDoneText(deps, git, wt, args, account, childId, t0, outcome);
-    try { deps.manager.send(callerId, text); } catch { /* родитель ушёл — итог остаётся в ленте воркера */ }
+    try { deps.manager.send(callerId, text, undefined, { internal: true }); } catch { /* родитель ушёл — итог остаётся в ленте воркера */ }
   })().catch(() => undefined);
 
   const who = deps.profiles.external(deps.profiles.internal(account)) ?? account;

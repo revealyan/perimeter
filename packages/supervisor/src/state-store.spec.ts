@@ -25,6 +25,22 @@ describe('StateStore', () => {
     expect(loaded[2]).toMatchObject({ provider: 'codex' });
   });
 
+  it('очередь реплик переживает рестарт; кривые записи очереди отбрасываются по одной, не роняя сессию', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cc-state-')); dirs.push(dir);
+    const f = join(dir, 'state.json');
+    writeFileSync(f, JSON.stringify({ version: 1, savedAt: 1, sessions: [{
+      id: '4265f11d-e860-47ad-9b54-306e22e68390', name: 'с очередью', lastSeq: 3,
+      queue: [
+        { id: 'q-1', text: 'второе', ts: 1700000000000, sent: true },
+        { id: 'q-2', text: '', ts: 1700000000001, sent: false },
+        'мусор',
+      ],
+    }] }));
+    const [s] = new StateStore(f).load();
+    expect(s).toMatchObject({ name: 'с очередью', queue: [{ id: 'q-1', text: 'второе', sent: true }] });
+    expect(s!.queue).toHaveLength(1);
+  });
+
   it('битые записи не валят hello: без uuid/seq — пропуск, без имени — имя по id, поля не той формы — прочь', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cc-state-')); dirs.push(dir);
     const f = join(dir, 'state.json');

@@ -2,7 +2,7 @@
 // Схема записей внутренняя и меняется между версиями CLI (recon §5) — поэтому
 // парсер терпимый: незнакомые строки пропускаем, не падаем.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { cleanCompactSummary, userContentText } from './compactSummary.js';
 
@@ -13,6 +13,45 @@ export function projectSlug(cwd: string): string {
 
 export function transcriptPath(claudeConfigDir: string, cwd: string, sessionId: string): string {
   return join(claudeConfigDir, 'projects', projectSlug(cwd), `${sessionId}.jsonl`);
+}
+
+/**
+ * Реплики пользователя из хвоста транскрипта с момента fromTs — чем агент уже завладел (Claude Code пишет реплику
+ * в jsonl ровно когда берёт её: после результата инструмента — до следующего запроса, после конца хода — перед новым
+ * ходом; эха реплики в потоке SDK нет). Читается только хвост (bytes): файл бывает мегабайты, а сверка идёт часто.
+ */
+export function recentUserMessages(
+  path: string, fromTs: number, bytes = 512 * 1024,
+): Array<{ text: string; images: number; ts: number }> {
+  let fd: number;
+  try { fd = openSync(path, 'r'); } catch { return []; }
+  try {
+    const size = fstatSync(fd).size;
+    const len = Math.min(size, bytes);
+    const buf = Buffer.alloc(len);
+    if (len > 0) readSync(fd, buf, 0, len, size - len);
+    const lines = buf.toString('utf8').split('\n');
+    if (len < size) lines.shift(); // первая строка в хвосте неполная
+    const out: Array<{ text: string; images: number; ts: number }> = [];
+    for (const l of lines) {
+      if (!l) continue;
+      let rec: Record<string, unknown>;
+      try { rec = JSON.parse(l) as Record<string, unknown>; } catch { continue; }
+      if (rec['type'] !== 'user' || rec['isMeta'] === true) continue;
+      const ts = typeof rec['timestamp'] === 'string' ? Date.parse(rec['timestamp']) : Number.NaN;
+      if (!(ts >= fromTs)) continue;
+      const msg = rec['message'] as { content?: unknown } | undefined;
+      const c = msg?.content;
+      if (typeof c === 'string') out.push({ text: c, images: 0, ts });
+      else if (Array.isArray(c)) {
+        const blocks = c.filter((b): b is { type: string; text?: string } => typeof b === 'object' && b !== null);
+        out.push({ text: blocks.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('\n'), images: blocks.filter((b) => b.type === 'image').length, ts });
+      }
+    }
+    return out;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**

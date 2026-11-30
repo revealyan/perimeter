@@ -3,7 +3,7 @@
 
 import { randomUUID } from 'node:crypto';
 import {
-  EventSchema, PROTOCOL_VERSION, type EffortLevel, type Event, type SessionState, type ProviderId,
+  EventSchema, PROTOCOL_VERSION, type EffortLevel, type Event, type SessionState, type ProviderId, type QueuedMessage,
 } from '@perimeter/protocol';
 import { assertTransition, SeqCounter } from './state.js';
 import { SessionEngine, type EngineHooks, type EventDraft } from './engine.js';
@@ -41,6 +41,11 @@ export interface SessionInfo {
   movedTo?: string;
   /** сессия приехала из другой среды (метка среды-источника — плашка в ленте) */
   movedFrom?: string;
+  /**
+   * Реплики «в очереди»: отправлены во время хода, агент ещё не взял. Очередь держит supervisor (не окно): переживает
+   * закрытие UI и рестарт; взятие подтверждается по транскрипту, смерть процесса возвращает реплики в «ждёт запуска».
+   */
+  queue?: QueuedMessage[];
 }
 
 /** Параметры процесса, которые переживают respawn/форк: всё, что нужно, чтобы поднять сессию заново. */
@@ -69,6 +74,8 @@ export interface SavedSession extends SpawnInfo {
   /** перенос между средами: пометки переезда (см. SessionInfo) */
   movedTo?: string;
   movedFrom?: string;
+  /** очередь реплик (см. SessionInfo); после рестарта все ждут запуска */
+  queue?: QueuedMessage[];
   lastSeq: number;
 }
 
@@ -119,6 +126,10 @@ interface Entry {
   evicting: boolean;
   /** неотвеченные карточки разрешений: исходные кадры (с исходным seq) — для досылки свежему клиенту */
   pending: Map<string, Extract<Event, { type: 'event:permission.request' }>>;
+  /** отложенная проверка «агент взял реплики из очереди» (по транскрипту, после шага хода) */
+  queueCheck: ReturnType<typeof setTimeout> | null;
+  /** страховка конца хода: транскрипт так и не подтвердил — реплики считаются взятыми (Claude Code забирает свою очередь концом хода) */
+  queueFinal: ReturnType<typeof setTimeout> | null;
 }
 
 /** Поля процесса из записи сессии (без undefined — exactOptionalPropertyTypes). */
@@ -164,6 +175,11 @@ export class SessionManager {
   thinkingSink: ((signature: string, text: string) => void) | null = null;
   /** Куда отдавать лимиты подписки из сессий (аккаунт сессии + rate_limit_info) — usage у wss. */
   rateLimitSink: ((profile: string | undefined, info: unknown) => void) | null = null;
+  /**
+   * «Агент взял реплики»: хвост транскрипта сессии → реплики пользователя с момента fromTs (текст, число картинок,
+   * время записи). Ставит wss (знает папки Claude Code). Нет — взятие подтверждаем концом хода.
+   */
+  queueTakenProbe: ((sessionId: string, fromTs: number) => Array<{ text: string; images: number; ts: number }>) | null = null;
   private readonly idleTimeoutMs: number;
   private readonly live: Required<LiveLimits>;
 
@@ -240,6 +256,7 @@ export class SessionManager {
       ...(s.info.agentOf !== undefined ? { agentOf: s.info.agentOf } : {}),
       ...(s.info.movedTo !== undefined ? { movedTo: s.info.movedTo } : {}),
       ...(s.info.movedFrom !== undefined ? { movedFrom: s.info.movedFrom } : {}),
+      ...(s.info.queue !== undefined ? { queue: s.info.queue.map((q) => ({ ...q, ...(q.images ? { images: [...q.images] } : {}) })) } : {}),
       lastSeq: s.seq.last,
     }));
   }
@@ -271,6 +288,8 @@ export class SessionManager {
           ...(s.agentOf !== undefined ? { agentOf: s.agentOf } : {}),
           ...(s.movedTo !== undefined ? { movedTo: s.movedTo } : {}),
           ...(s.movedFrom !== undefined ? { movedFrom: s.movedFrom } : {}),
+          // процесс, державший реплики, ушёл вместе с прежним supervisor'ом — все ждут запуска
+          ...(s.queue !== undefined && s.queue.length > 0 ? { queue: s.queue.map((q) => ({ ...q, sent: false })) } : {}),
         },
         seq: new SeqCounter(s.lastSeq + 1),
         engine: new SessionEngine({ factory: () => { throw new Error('движок не запущен'); }, onEvent: () => undefined }),
@@ -285,6 +304,8 @@ export class SessionManager {
         wokeUnused: false,
         evicting: false,
         pending: new Map(),
+        queueCheck: null,
+        queueFinal: null,
       });
     }
   }
@@ -304,6 +325,8 @@ export class SessionManager {
     }
     s.info.archived = true;
     s.info.movedTo = to;
+    // история уезжает пакетом, очередь — нет: ждущие реплики остались бы висеть у архивной записи
+    if (s.info.queue !== undefined) { delete s.info.queue; this.emitQueue(sessionId, s); }
     this.persistHook?.();
     return 'ok';
   }
@@ -504,17 +527,47 @@ export class SessionManager {
   /**
    * Отправка сообщения. Мёртвая — сначала возрождается. В working переводит только из «спокойных»
    * состояний: в ходе/на карточке/после interrupt сообщение встаёт в очередь CLI, а состояние ведёт поток событий.
+   * Реплика, отправленная в занятой сессии, попадает и в нашу очередь (queue): окно закрывается — реплика остаётся
+   * видна и не теряется со смертью процесса. clientTag — метка реплики в ленте клиента (вернётся в очереди);
+   * internal — реплика не от человека (делегирование), в очередь ленты не попадает.
    */
-  send(sessionId: string, text: string, images?: string[]): void {
+  send(sessionId: string, text: string, images?: string[], opts: { clientTag?: string; internal?: boolean } = {}): void {
     const s = this.require(sessionId);
     s.wokeUnused = false;
     s.touchedAt = Date.now();
+    const busy = s.info.state === 'working' || s.info.state === 'waiting_permission' || s.info.state === 'waiting_input';
     if (s.info.state === 'dead' || s.info.state === 'error') {
       this.makeRoom(sessionId); // мягко: не нашлось кого погасить — всё равно будим, сообщение важнее лимита
       this.respawn(sessionId);
+      // ждавшие запуска реплики уходят раньше новой — в том порядке, в котором их поставили
+      this.flushQueue(sessionId, s);
     }
     s.engine.send(text, images);
+    // internal — реплика не от человека (итог воркера делегирования родителю): в очереди ленты ей не место
+    if (busy && !opts.internal) {
+      const tag = opts.clientTag;
+      this.pushQueue(sessionId, s, {
+        id: tag && !s.info.queue?.some((q) => q.id === tag) ? tag : randomUUID(),
+        text, ts: Date.now(), sent: true,
+        ...(images && images.length ? { images: [...images] } : {}),
+      });
+    }
     if (s.info.state === 'idle' || s.info.state === 'initializing') this.setState(sessionId, 'working');
+  }
+
+  /** Убрать реплику из очереди: можно только ещё не ушедшую агенту (процесс умер — реплика ждёт запуска). */
+  unqueue(sessionId: string, queueId: string): 'ok' | 'sent' | 'not-found' {
+    const s = this.sessions.get(sessionId);
+    const q = s?.info.queue;
+    if (!s || !q) return 'not-found';
+    const it = q.find((x) => x.id === queueId);
+    if (!it) return 'not-found';
+    if (it.sent) return 'sent';
+    s.info.queue = q.filter((x) => x !== it);
+    if (s.info.queue.length === 0) delete s.info.queue;
+    this.emitQueue(sessionId, s);
+    this.persistHook?.();
+    return 'ok';
   }
 
   /** Ответ на карточку; состояние выводится из кадра permission.result (с учётом остальных карточек). */
@@ -589,7 +642,10 @@ export class SessionManager {
     const engine = s.engine;
     await engine.stop();
     // за время остановки сессию могли уже возродить новым сообщением — тогда новый движок не трогаем
-    if (s.engine === engine) this.setState(sessionId, 'dead');
+    if (s.engine === engine) {
+      this.revertQueue(sessionId, s);
+      this.setState(sessionId, 'dead');
+    }
   }
 
   // ─── внутреннее ──────────────────────────────────────────────────────────
@@ -599,6 +655,7 @@ export class SessionManager {
     const entry: Entry = {
       info, seq: new SeqCounter(), engine: this.makeEngine(id, factory, opts.permissionTimeoutMs),
       runPromise: Promise.resolve(), opts, idleTimer: null, touchedAt: Date.now(), wokeUnused: false, evicting: false, pending: new Map(),
+      queueCheck: null, queueFinal: null,
     };
     this.sessions.set(id, entry);
     this.createdHook?.({ ...info });
@@ -616,7 +673,10 @@ export class SessionManager {
       // процесс поднялся: «запускается» → «готова» сразу, не дожидаясь system/init (его CLI шлёт только с первым ходом)
       onReady: () => {
         const cur = this.sessions.get(sessionId);
-        if (cur && cur.engine === engine && cur.info.state === 'initializing') this.setState(sessionId, 'idle');
+        if (!cur || cur.engine !== engine) return;
+        if (cur.info.state === 'initializing') this.setState(sessionId, 'idle');
+        // будили без сообщения (открыли сессию), а реплики ждут запуска со смерти прошлого процесса — уходят агенту, ход начинается
+        if (cur.info.state === 'idle' && this.flushQueue(sessionId, cur) > 0) this.setState(sessionId, 'working');
       },
       onEvent: (draft) => {
         const cur = this.sessions.get(sessionId);
@@ -656,6 +716,15 @@ export class SessionManager {
     if (frame.type === 'event:permission.request') entry.pending.set(frame.requestId, frame);
     this.broadcast(frame);
     this.persistHook?.();
+    // шаг хода прошёл (результат инструмента, конец хода, новый ход): агент мог взять реплики из очереди — сверяемся с транскриптом
+    if (draft.type === 'event:message.user' || draft.type === 'event:turn.result' || draft.type === 'event:session.init') this.scheduleQueueCheck(sessionId);
+    if (draft.type === 'event:turn.result') {
+      if (entry.queueFinal) clearTimeout(entry.queueFinal);
+      entry.queueFinal = setTimeout(() => {
+        entry.queueFinal = null;
+        if (this.sessions.get(sessionId) === entry) this.confirmQueue(sessionId, entry, true);
+      }, 2500);
+    }
   }
 
   private deriveState(sessionId: string, draft: EventDraft): void {
@@ -693,7 +762,10 @@ export class SessionManager {
         this.setState(sessionId, 'idle');
         return;
       case 'event:error':
-        if (draft.code === 'ENGINE_EXIT' || draft.code === 'ENGINE_CRASH') this.setState(sessionId, 'dead');
+        if (draft.code === 'ENGINE_EXIT' || draft.code === 'ENGINE_CRASH') {
+          if (s) this.revertQueue(sessionId, s); // процесс ушёл: отданные ему реплики снова ждут запуска
+          this.setState(sessionId, 'dead');
+        }
         return;
       default:
         return;
@@ -744,6 +816,97 @@ export class SessionManager {
 
   private broadcast(e: Event): void {
     for (const fn of this.subscribers) fn(e);
+  }
+
+  // ─── очередь реплик ───────────────────────────────────────────────────────
+
+  private pushQueue(sessionId: string, s: Entry, item: QueuedMessage): void {
+    s.info.queue = [...(s.info.queue ?? []), item];
+    this.emitQueue(sessionId, s);
+    this.persistHook?.();
+  }
+
+  private emitQueue(sessionId: string, s: Entry): void {
+    this.broadcast({
+      v: PROTOCOL_VERSION, ts: Date.now(), sessionId, seq: s.seq.take(),
+      type: 'event:session.queue', queue: s.info.queue ?? [],
+    });
+  }
+
+  /**
+   * Реплики, ждавшие запуска процесса (sent=false — процесс умер, пока агент их не взял), — агенту, в порядке очереди.
+   * Движок принимает их и до initialize (кладёт во вход SDK). Возвращает число ушедших.
+   */
+  private flushQueue(sessionId: string, s: Entry): number {
+    const waiting = (s.info.queue ?? []).filter((q) => !q.sent);
+    if (waiting.length === 0) return 0;
+    for (const q of waiting) {
+      s.engine.send(q.text, q.images);
+      q.sent = true;
+    }
+    this.emitQueue(sessionId, s);
+    this.persistHook?.();
+    return waiting.length;
+  }
+
+  /** Процесс умер: отданные ему, но не взятые реплики снова ждут запуска (убрать — можно). */
+  private revertQueue(sessionId: string, s: Entry): void {
+    if (!s.info.queue?.some((q) => q.sent)) return;
+    for (const q of s.info.queue) q.sent = false;
+    this.emitQueue(sessionId, s);
+    this.persistHook?.();
+  }
+
+  /**
+   * Сверка с транскриптом с задержкой: Claude Code пишет взятую реплику в jsonl сразу, как берёт (после результата
+   * инструмента — до следующего запроса; после конца хода — перед новым ходом), а эха реплики в потоке SDK нет.
+   */
+  private scheduleQueueCheck(sessionId: string, delayMs = 300): void {
+    const s = this.sessions.get(sessionId);
+    if (!s?.info.queue?.length) return;
+    if (s.queueCheck) clearTimeout(s.queueCheck);
+    s.queueCheck = setTimeout(() => {
+      s.queueCheck = null;
+      const cur = this.sessions.get(sessionId);
+      if (cur) this.confirmQueue(sessionId, cur);
+    }, delayMs);
+  }
+
+  private confirmQueue(sessionId: string, s: Entry, atTurnEnd = false): void {
+    const queue = s.info.queue;
+    if (!queue?.length) return;
+    const turnOver = s.info.state === 'idle' || s.info.state === 'interrupted';
+    // без транскрипта (папки не знает / id сессии ещё нет) остаётся конец хода: Claude Code забирает свою очередь,
+    // когда ход кончился — репликами, отданными до результата, новая очередь не владеет
+    if (!this.queueTakenProbe || !s.info.claudeSessionId) {
+      if (turnOver) {
+        delete s.info.queue;
+        this.emitQueue(sessionId, s);
+        this.persistHook?.();
+      }
+      return;
+    }
+    const from = Math.min(...queue.map((q) => q.ts)) - 2000;
+    const taken = this.queueTakenProbe(sessionId, from);
+    if (taken.length === 0 && atTurnEnd && turnOver) {
+      // ход кончился, транскрипт молчит (нет файла, нет прав, другая схема записи): Claude Code к этому моменту
+      // забрал свою очередь — держать реплики «в очереди» дальше значит повторить их после смерти процесса
+      delete s.info.queue;
+      this.emitQueue(sessionId, s);
+      this.persistHook?.();
+      return;
+    }
+    const used = new Set<number>();
+    const rest = queue.filter((q) => {
+      const i = taken.findIndex((t, k) => !used.has(k) && t.ts >= q.ts - 2000 && t.text === q.text && t.images === (q.images?.length ?? 0));
+      if (i < 0) return true;
+      used.add(i);
+      return false;
+    });
+    if (rest.length === queue.length) return; // ничего нового не взято — проверим на следующем шаге
+    if (rest.length > 0) s.info.queue = rest; else delete s.info.queue;
+    this.emitQueue(sessionId, s);
+    this.persistHook?.();
   }
 
   private require(sessionId: string): Entry {
