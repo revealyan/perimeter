@@ -1,0 +1,11 @@
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0}
+body{background:#23262c;color:#e6e9ef;font-family:'Inter','Segoe UI',sans-serif;display:flex;flex-direction:column;align-items:center;gap:36px;padding:28px 0 60px;-webkit-font-smoothing:antialialing}
+.shot{display:flex;flex-direction:column;gap:10px}
+.cap{width:1440px;display:flex;align-items:baseline;gap:12px;padding:0 4px;font-size:14px;color:#c9cfda}
+.cap b{font-weight:600;color:#fff;font-size:15px}
+.cap span{color:#8d95a5}
+.screen{width:1440px;height:900px;position:relative;overflow:hidden;border-radius:10px;box-shadow:0 24px 70px rgba(0,0,0,.5);isolation:isolate}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace}
+svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+svg.i.s{width:14px;height:14px}

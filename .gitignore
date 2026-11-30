@@ -11,3 +11,7 @@ apps/desktop/resources/
 dist-desktop/
 apps/desktop/resources-local/
 apps/dist-npm/
+
+# шрифты мокапов редизайна качаются при сборке (OFL, ~230 КБ)
+docs/design/redesign/src/.fonts/
+docs/design/redesign/src/mix.html

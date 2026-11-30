@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Perimeter × Codex</title>
+<!--FONTS-->
+<!--BASE-->
+<style>
+.screen{--bg:#fff;--side:#f6f6f4;--line:#e7e7e4;--line2:#d6d6d2;--text:#1c1c1a;--dim:#6f6f69;--faint:#a8a8a2;--hover:#ededea;--ok:#1e8a4c;--okbg:#e6f4ec;--blue:#2f6fed;--bluebg:#eaf1fe;--warn:#a5660f;--warnbg:#fbf1dc;--err:#b23b3b;--errbg:#fbeaea;
+ background:var(--bg);color:var(--text);font-size:13px;display:grid;grid-template-columns:268px minmax(0,1fr)}
+.side{background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:12px 10px;gap:8px;min-height:0}
+.ws{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;font-weight:600;font-size:14px}
+.ws .dot{width:8px;height:8px;border-radius:50%;background:var(--ok)}
+.ws .kbd{margin-left:auto}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--faint);flex:none}
+.dot.ok{background:var(--ok)}
+.search{display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;border:1px solid var(--line);border-radius:9px;background:#fff;color:var(--faint)}
+.search .kbd{margin-left:auto}
+.kbd{font:500 11px/1 'JetBrains Mono',monospace;color:var(--faint);border:1px solid var(--line2);border-radius:5px;padding:3px 5px;background:#fff}
+.new{display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:9px;background:var(--text);color:#fff;font-weight:600;font-size:13px}
+.new .kbd{margin-left:auto;color:#ddd;border-color:#444;background:transparent}
+.list{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:1px;margin-top:4px}
+.grp{display:flex;align-items:center;gap:6px;padding:7px 8px 4px;color:var(--dim);font-size:12px;font-weight:600}
+.grp .n{color:var(--faint);font-weight:500}
+.grp .sp{flex:1}
+.row{display:flex;align-items:flex-start;gap:9px;padding:7px 8px;border-radius:8px;cursor:default;color:var(--text)}
+.row:hover{background:var(--hover)}
+.row.on{background:#e9e9e5}
+.row>svg{margin-top:2px;color:var(--faint)}
+.row.on>svg{color:var(--text)}
+.row .t{font-weight:500;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .m{color:var(--dim);font-size:11.5px;margin-top:2px;white-space:nowrap}
+.st{display:inline-flex;align-items:center;gap:5px}
+.st.run i{width:7px;height:7px;border-radius:50%;background:var(--blue);box-shadow:0 0 0 3px var(--bluebg)}
+.st.wait{color:var(--warn)}
+.foot{border-top:1px solid var(--line);padding-top:8px;display:flex;flex-direction:column;gap:1px}
+.link{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:8px;color:var(--blue);font-weight:500}
+.row.dim{color:var(--dim)}
+.row.dim>svg{color:var(--faint)}
+.main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.top{height:52px;flex:none;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid var(--line)}
+.ttl{font-weight:600;font-size:14.5px;margin-right:4px;white-space:nowrap}
+.chip{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border:1px solid var(--line);border-radius:7px;color:var(--dim);font-size:12px;white-space:nowrap}
+.chip.okc{color:var(--ok);background:var(--okbg);border-color:transparent}
+.chip.runc{color:var(--blue);background:var(--bluebg);border-color:transparent}
+.chip.runc i{width:7px;height:7px;border-radius:50%;background:var(--blue)}
+.sp{flex:1}
+.pill{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:#fff;font:inherit;font-weight:500;color:var(--text);white-space:nowrap}
+.pill b{min-width:17px;height:17px;border-radius:5px;background:#1c1c1a;color:#fff;font-size:10.5px;display:inline-grid;place-items:center;padding:0 4px}
+.ib{width:28px;height:28px;display:inline-grid;place-items:center;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--dim)}
+.feed{flex:1;min-height:0;overflow:hidden;padding:22px 0 10px}
+.col{max-width:790px;margin:0 auto;padding:0 28px;display:flex;flex-direction:column;gap:16px}
+.steps{display:inline-flex;align-items:center;gap:8px;font:500 12px/1 'JetBrains Mono',monospace;color:var(--dim);align-self:flex-start;padding:5px 9px;border-radius:7px;border:1px solid var(--line)}
+.steps:hover{background:var(--hover)}
+.steps.live{color:var(--blue);border-color:transparent;background:var(--bluebg)}
+.u{align-self:flex-end;max-width:74%;background:#f1f1ee;border-radius:14px;padding:9px 13px;line-height:1.5;font-size:14px}
+.a{font-size:14.5px;line-height:1.6}
+.a p{margin:0 0 10px}
+.a h2{font-size:15.5px;margin:16px 0 6px}
+.a h2:first-child{margin-top:0}
+.a ul,.a ol{margin:0 0 10px;padding-left:22px}
+.a li{margin:3px 0}
+.a li::marker{color:var(--faint)}
+.a b{font-weight:600}
+.a code{font:500 12.5px 'JetBrains Mono',monospace;background:#f1f1ee;padding:1px 5px;border-radius:4px}
+.call{border:1px solid var(--line);background:var(--side);border-radius:10px;padding:10px 12px;margin:4px 0 12px}
+.call .h{display:flex;align-items:center;gap:7px;font-weight:600;margin-bottom:6px}
+.call .h svg{color:var(--warn)}
+.chk{display:flex;gap:8px;align-items:flex-start;margin:4px 0;color:var(--text)}
+.chk i{width:14px;height:14px;border:1.5px solid var(--line2);border-radius:4px;flex:none;margin-top:3px;background:#fff}
+.chk i.done{background:var(--ok);border-color:var(--ok)}
+table{border-collapse:collapse;width:100%;font-size:13px;margin:2px 0 12px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--dim);font-weight:600;font-size:12px;background:var(--side)}
+.acts{display:flex;gap:6px;color:var(--dim);margin-top:-4px}
+.acts span{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 8px;border-radius:7px;border:1px solid var(--line);font-size:12px}
+.div{height:1px;background:var(--line);margin:2px 0}
+.cw{flex:none;padding:0 28px 16px}
+.composer{max-width:790px;margin:0 auto;border:1px solid var(--line2);border-radius:16px;padding:12px 14px 10px;box-shadow:0 1px 2px rgba(0,0,0,.04);background:#fff}
+.ph{color:var(--faint);font-size:14.5px;height:24px}
+.crow{display:flex;align-items:center;gap:6px;margin-top:6px}
+.sel{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border-radius:8px;color:var(--dim);font-size:12px}
+.sel:hover{background:var(--hover)}
+.sel b{color:var(--text);font-weight:600}
+.send{margin-left:auto;width:30px;height:30px;border-radius:9px;background:var(--text);color:#fff;display:grid;place-items:center}
+.send.stop{background:#fff;color:var(--text);border:1px solid var(--line2)}
+.queue{display:inline-flex;align-self:flex-end;align-items:center;gap:6px;font-size:12px;color:var(--dim);border:1px dashed var(--line2);border-radius:8px;padding:4px 9px}
+.prog{height:2px;background:var(--line);border-radius:2px;overflow:hidden;width:100%}
+.prog i{display:block;width:38%;height:100%;background:var(--blue)}
+/* экран 2: правая панель просмотра изменений */
+.screen.three{grid-template-columns:268px minmax(0,1fr)400px}
+.review{border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0;background:var(--side)}
+.rh{height:52px;flex:none;display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid var(--line);font-weight:600}
+.rh .n{color:var(--dim);font-weight:500}
+.rh .sp{flex:1}
+.files{padding:8px;display:flex;flex-direction:column;gap:2px}
+.file{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:7px;font:500 12px 'JetBrains Mono',monospace}
+.file.on{background:#fff;box-shadow:0 0 0 1px var(--line)}
+.file .sp{flex:1}
+.add{color:var(--ok)}.del{color:var(--err)}
+.diff{flex:1;min-height:0;margin:0 8px 8px;border-radius:8px;background:#fff;border:1px solid var(--line);overflow:hidden;display:flex;flex-direction:column}
+.dh{display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;border-bottom:1px solid var(--line);font:500 11.5px 'JetBrains Mono',monospace;color:var(--dim)}
+.dl{font:400 11.5px/1.75 'JetBrains Mono',monospace;padding:6px 0;white-space:pre;overflow:hidden}
+.dl span{display:block;padding:0 10px 0 0}
+.dl .ln{display:inline-block;width:34px;text-align:right;padding-right:10px;color:var(--faint);user-select:none}
+.dl .plus{background:#e9f6ee}.dl .plus .ln{color:#5a9c78}
+.dl .minus{background:#fbeceb}.dl .minus .ln{color:#c0807e}
+.mini{font-size:12px;color:var(--dim);line-height:1.5;margin:0 14px 10px}
+</style></head><body>
+<!--SPRITE-->
+
+<div class="shot"><div class="cap"><b>A · Codex</b><span>поток «нить → правка»: минимум хрома, светлая, действия в шапке нити</span></div>
+<section class="screen">
+<aside class="side">
+  <div class="ws"><span class="dot ok"></span>velohost<svg class="i s"><use href="#i-chev"/></svg><span class="kbd">⌘K</span></div>
+  <div class="search"><svg class="i s"><use href="#i-search"/></svg>Найти сессию<span class="kbd">Ctrl K</span></div>
+  <div class="new"><svg class="i s"><use href="#i-plus"/></svg>Новая сессия<span class="kbd">Ctrl N</span></div>
+  <div class="list">
+    <div class="grp">perimeter<span class="n">12</span><span class="sp"></span><svg class="i s"><use href="#i-chev"/></svg></div>
+    <div class="row on"><svg class="i s"><use href="#i-chat"/></svg><div><div class="t">Переезд на большой VPS</div><div class="m">готова · glm-5.4 · 3 ч</div></div></div>
+    <div class="row"><svg class="i s"><use href="#i-chat"/></svg><div><div class="t">Редизайн клиента</div><div class="m"><span class="st run"><i></i>работает 0:12</span> · glm-5.4</div></div></div>
+    <div class="row"><svg class="i s"><use href="#i-chat"/></svg><div><div class="t">Figma-доступ</div><div class="m"><span class="st wait">ждёт разрешения</span> · 1 дн</div></div></div>
+    <div class="row"><svg class="i s"><use href="#i-chat"/></svg><div><div class="t">Сон и пробуждение сессий</div><div class="m">готова · вчера</div></div></div>
+    <div class="row"><svg class="i s"><use href="#i-chat"/></svg><div><div class="t">Автокомпакт у моделей</div><div class="m">готова · вчера</div></div></div>
+    <div class="grp">resharing<span class="n">3</span><span class="sp"></span><svg class="i s"><use href="#i-chevr"/></svg></div>
+    <div class="grp">internal-benchmarks<span class="n">4</span><span class="sp"></span><svg class="i s"><use href="#i-chevr"/></svg></div>
+    <div class="grp">Без проекта<span class="n">4</span><span class="sp"></span><svg class="i s"><use href="#i-chevr"/></svg></div>
+    <div class="link"><svg class="i s"><use href="#i-spark"/></svg>Вне Perimeter<span class="sp"></span>2</div>
+  </div>
+  <div class="foot">
+    <div class="row dim"><svg class="i s"><use href="#i-archive"/></svg><div><div class="t">Архив</div></div><span class="sp"></span><span class="m">2</span></div>
+    <div class="row dim"><svg class="i s"><use href="#i-bell"/></svg><div><div class="t">Уведомления</div></div><span class="sp"></span><span class="m">1</span></div>
+    <div class="row dim"><svg class="i s"><use href="#i-gear"/></svg><div><div class="t">Серверы и настройки</div></div></div>
+  </div>
+</aside>
+<div class="main">
+  <header class="top">
+    <div class="ttl">Переезд на большой VPS</div>
+    <span class="chip"><span class="dot ok"></span>velohost</span>
+    <span class="chip">zai-2 · glm-5.4</span>
+    <span class="chip okc"><svg class="i s"><use href="#i-check"/></svg>Готова</span>
+    <span class="sp"></span>
+    <span class="chip">контекст 402K / 1M</span>
+    <button class="pill"><svg class="i s"><use href="#i-diff"/></svg>Изменения<b>2</b></button>
+    <button class="ib"><svg class="i"><use href="#i-term"/></svg></button>
+    <button class="ib"><svg class="i"><use href="#i-more"/></svg></button>
+  </header>
+  <div class="feed"><div class="col">
+    <div class="steps"><svg class="i s"><use href="#i-chevr"/></svg>12 шагов · 3 мин 12 с · Bash ×5 · Edit ×4 · Read ×3</div>
+    <div class="a">
+      <p><b>К переносу данных — да. К выключению Velohost — нет:</b> на нём живёт ещё VPN и сервисы вне Perimeter.</p>
+      <h2>Что едет</h2>
+      <ul>
+        <li>три проекта: <code>perimeter</code> ≈ 20 МБ, <code>resharing</code> — 2 файла, <code>internal-benchmarks</code> пустой;</li>
+        <li>16 сессий с историей (53 МБ), аккаунты, настройки, журнал размышлений;</li>
+        <li>сборки на 1 ГБ не едут — на новом сервере поставятся сами.</li>
+      </ul>
+      <div class="call"><div class="h"><svg class="i s"><use href="#i-alert"/></svg>Нужно от тебя до переезда</div>
+        <div class="chk"><i></i>На xxl: «Возможности сервера» — терминал и docker</div>
+        <div class="chk"><i></i>На xxl: ключ GitHub → «Проверить GitHub»</div>
+      </div>
+      <table><tr><th>Шаг</th><th>Что</th></tr>
+        <tr><td>1</td><td>«Переезд» → «Скачать архив» — запасная копия на компьютере</td></tr>
+        <tr><td>2</td><td>Там же «Перенести» на xxl → превью → «Импортировать»</td></tr>
+        <tr><td>3</td><td>Проверить: сессия разработки отвечает, <code>git push</code> уходит</td></tr>
+      </table>
+      <p>Импорт ничего не ломает на цели: Velohost остаётся целым, пока не нажмёшь «Убрать».</p>
+    </div>
+    <div class="acts"><span><svg class="i s"><use href="#i-sync"/></svg>Повторить</span><span><svg class="i s"><use href="#i-layers"/></svg>Сжать контекст</span><span><svg class="i s"><use href="#i-file"/></svg>Копировать</span></div>
+    <div class="div"></div>
+    <div class="u">Скачай архив и перенеси всё на xxl</div>
+    <div class="steps live"><i class="dot" style="background:var(--blue)"></i>Собираю пакет переезда · git bundle perimeter…<span class="sp"></span>0:12</div>
+    <div class="prog"><i></i></div>
+  </div></div>
+  <div class="cw"><div class="composer">
+    <div class="ph">Напишите сообщение — Enter отправить</div>
+    <div class="crow">
+      <span class="sel"><b>zai-2</b>· glm-5.4<svg class="i s"><use href="#i-chev"/></svg></span>
+      <span class="sel">очень высокое<svg class="i s"><use href="#i-chev"/></svg></span>
+      <span class="sel">авто<svg class="i s"><use href="#i-chev"/></svg></span>
+      <span class="send"><svg class="i"><use href="#i-send"/></svg></span>
+    </div>
+  </div></div>
+</div>
+</section></div>
+
+<div class="shot"><div class="cap"><b>A · Codex</b><span>правка рядом с нитью: файлы и диф, агент работает — кнопка «Стоп» вместо отправки</span></div>
+<section class="screen three">
+<aside class="side">
+  <div class="ws"><span class="dot ok"></span>velohost<svg class="i s"><use href="#i-chev"/></svg><span class="kbd">⌘K</span></div>
+  <div class="search"><svg class="i s"><use href="#i-search"/></svg>Найти сессию<span class="kbd">Ctrl K</span></div>
+  <div class="new"><svg class="i s"><use href="#i-plus"/></svg>Новая сессия<span class="kbd">Ctrl N</span></div>
+  <div class="list">
+    <div class="grp">perimeter<span class="n">12</span><span class="sp"></span><svg class="i s"><use href="#i-chev"/></svg></div>
+    <div class="row"><svg class="i s"><use href="#i-chat"/></svg><div><div class="t">Переезд на большой VPS</div><div class="m">готова · 3 ч</div></div></div>
+    <div class="row on"><svg class="i s"><use href="#i-chat"/></svg><div><div class="t">Редизайн клиента</div><div class="m"><span class="st run"><i></i>работает 0:41</span></div></div></div>
+    <div class="row"><svg class="i s"><use href="#i-chat"/></svg><div><div class="t">Figma-доступ</div><div class="m"><span class="st wait">ждёт разрешения</span></div></div></div>
+    <div class="row"><svg class="i s"><use href="#i-chat"/></svg><div><div class="t">Сон и пробуждение сессий</div><div class="m">готова · вчера</div></div></div>
+    <div class="row"><svg class="i s"><use href="#i-chat"/></svg><div><div class="t">Автокомпакт у моделей</div><div class="m">готова · вчера</div></div></div>
+    <div class="row"><svg class="i s"><use href="#i-chat"/></svg><div><div class="t">Очередь сообщений</div><div class="m">готова · 2 дн</div></div></div>
+    <div class="grp">resharing<span class="n">3</span><span class="sp"></span><svg class="i s"><use href="#i-chevr"/></svg></div>
+    <div class="grp">internal-benchmarks<span class="n">4</span><span class="sp"></span><svg class="i s"><use href="#i-chevr"/></svg></div>
+    <div class="grp">Без проекта<span class="n">4</span><span class="sp"></span><svg class="i s"><use href="#i-chevr"/></svg></div>
+    <div class="link"><svg class="i s"><use href="#i-spark"/></svg>Вне Perimeter<span class="sp"></span>2</div>
+  </div>
+  <div class="foot">
+    <div class="row dim"><svg class="i s"><use href="#i-archive"/></svg><div><div class="t">Архив</div></div><span class="sp"></span><span class="m">2</span></div>
+    <div class="row dim"><svg class="i s"><use href="#i-bell"/></svg><div><div class="t">Уведомления</div></div><span class="sp"></span><span class="m">1</span></div>
+    <div class="row dim"><svg class="i s"><use href="#i-gear"/></svg><div><div class="t">Серверы и настройки</div></div></div>
+  </div>
+</aside>
+<div class="main">
+  <header class="top">
+    <div class="ttl">Редизайн клиента</div>
+    <span class="chip"><span class="dot ok"></span>velohost</span>
+    <span class="chip">zai · glm-5.4</span>
+    <span class="chip runc"><i></i>Работает 0:41</span>
+    <span class="sp"></span>
+    <span class="chip">контекст 61K / 400K</span>
+    <button class="pill"><svg class="i s"><use href="#i-diff"/></svg>Изменения<b>2</b></button>
+    <button class="ib"><svg class="i"><use href="#i-term"/></svg></button>
+    <button class="ib"><svg class="i"><use href="#i-more"/></svg></button>
+  </header>
+  <div class="feed"><div class="col">
+    <div class="u">Сделай строку «Вне Perimeter» заметнее и добавь галки для завода в проект</div>
+    <div class="steps"><svg class="i s"><use href="#i-chev"/></svg>5 шагов · 38 с · Read ×2 · Edit ×2 · Bash ×1</div>
+    <div class="a">
+      <p>Строка уже в сайдбаре, теперь галки: во вкладке «вне Perimeter» отмечаются сессии, снизу появляется «В проект».</p>
+      <p>Правки в двух файлах — справа. Дальше прогоню тесты и соберу стену снимков.</p>
+    </div>
+    <div class="steps live"><i class="dot" style="background:var(--blue)"></i>Bash · npm test — packages/supervisor/src/wss.spec.ts<span class="sp"></span>0:06</div>
+    <div class="queue"><svg class="i s"><use href="#i-clock"/></svg>В очереди: «и не забудь скриншот сайдбара»</div>
+  </div></div>
+  <div class="cw"><div class="composer">
+    <div class="ph">Дописать по ходу — агент прочитает после шага</div>
+    <div class="crow">
+      <span class="sel"><b>zai</b>· glm-5.4<svg class="i s"><use href="#i-chev"/></svg></span>
+      <span class="sel">очень высокое<svg class="i s"><use href="#i-chev"/></svg></span>
+      <span class="sel">авто<svg class="i s"><use href="#i-chev"/></svg></span>
+      <span class="send stop"><svg class="i"><use href="#i-stop"/></svg></span>
+    </div>
+  </div></div>
+</div>
+<aside class="review">
+  <div class="rh"><svg class="i s"><use href="#i-diff"/></svg>Изменения<span class="n">2 файла</span><span class="sp"></span><span class="n"><b class="add">+21</b> <b class="del">−2</b></span></div>
+  <div class="files">
+    <div class="file on"><svg class="i s"><use href="#i-file"/></svg>SessionSearch.tsx<span class="sp"></span><b class="add">+18</b></div>
+    <div class="file"><svg class="i s"><use href="#i-file"/></svg>supervisor.ts<span class="sp"></span><b class="add">+3</b> <b class="del">−2</b></div>
+  </div>
+  <div class="diff">
+    <div class="dh">components/SessionSearch.tsx<span class="sp"></span>@@ -96,6 +96,24 @@</div>
+    <div class="dl"><span><span class="ln">96</span>  const keyOf = (r: Row) =&gt; `${r.env}:${r.claudeSessionId}`;</span>
+<span><span class="ln">97</span>  const chosen = useMemo(() =&gt; (rows ?? []).filter((r) =&gt; picked.has(keyOf(r))), [rows, picked]);</span>
+<span class="plus"><span class="ln">+</span>  const byEnv = (list: Row[]) =&gt; {</span>
+<span class="plus"><span class="ln">+</span>    const m = new Map&lt;EnvId, Row[]&gt;();</span>
+<span class="plus"><span class="ln">+</span>    for (const r of list) m.set(r.env, [...(m.get(r.env) ?? []), r]);</span>
+<span class="plus"><span class="ln">+</span>    return m;</span>
+<span class="plus"><span class="ln">+</span>  };</span>
+<span><span class="ln">98</span>  // куда попадут отмеченные — по средам (проекты у каждой свои)</span>
+<span class="minus"><span class="ln">-</span>  const planText = useMemo(() =&gt; {</span>
+<span class="plus"><span class="ln">+</span>  const planText = useMemo(() =&gt; {</span>
+<span><span class="ln">99</span>    const groups = [...byEnv(chosen)];</span>
+<span><span class="ln">100</span>    return groups.map(([env, list]) =&gt; {</span></div>
+  </div>
+  <p class="mini">Открывается по «Изменения» в шапке нити. Терминал, файлы и браузер — в «⋯», чтобы не спорить с правкой за ширину.</p>
+</aside>
+</section></div>
+</body></html>
