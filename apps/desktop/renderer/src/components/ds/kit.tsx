@@ -36,9 +36,9 @@ export function Meter({ value, tone }: { value: number; tone?: 'ok' | 'warn' }) 
 }
 
 /** Кольцо заполнения (контекст): hot — больше 80%, warm — больше 60%. */
-export function Ring({ pct, children }: { pct: number; children: ReactNode }) {
+export function Ring({ pct, children, tip }: { pct: number; children: ReactNode; tip?: string }) {
   const cls = pct >= 80 ? 'hot' : pct >= 60 ? 'warm' : '';
-  return <span className={`ui-ring ${cls}`} style={{ '--p': Math.max(0, Math.min(100, pct)) } as CSSProperties}><i>{children}</i></span>;
+  return <span className={`ui-ring ${cls}`} data-tip={tip} style={{ '--p': Math.max(0, Math.min(100, pct)) } as CSSProperties}><i>{children}</i></span>;
 }
 
 /** Карточка-секция: заголовок с пометкой справа и тело. */

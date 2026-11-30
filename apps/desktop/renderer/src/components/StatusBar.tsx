@@ -86,7 +86,7 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings }: {
       {session && (
         <>
           <span className="sb-sep">·</span>
-          <button className="sb-item" onClick={() => onTab('context')} data-tip={`${ctx ? `Контекст: ${ctx.used !== undefined ? fmtTokens(ctx.used) : '?'} из ${ctx.max !== undefined ? fmtTokens(ctx.max) : '?'} токенов` : 'Контекст появится, когда процесс сессии запущен'} · автокомпакт: ${effectiveLabel(session.autoCompact)}`}>
+          <button className="sb-item" onClick={() => onTab('context')} data-tip={`${ctx ? `Контекст: ${ctx.used !== undefined ? fmtTokens(ctx.used) : '?'} токенов${ctx.max !== undefined ? ` · автокомпакт на ${fmtTokens(ctx.max)} (${ctx.pct}% до него)` : ''}` : 'Контекст появится, когда процесс сессии запущен'} · автокомпакт: ${effectiveLabel(session.autoCompact)}`}>
             <span className="dim">ctx</span> {ctx ? `${ctx.pct}%` : '—'}
             <span className={`sb-meter ${ctx && ctx.pct >= 80 ? 'hot' : ctx && ctx.pct >= 60 ? 'warm' : ''}`} style={{ '--p': ctx?.pct ?? 0 } as CSSProperties}><span /></span>
             {/* окно автокомпакта, когда его задали (сессия, модель или аккаунт), — вместо абсолютных чисел: строка узкая */}

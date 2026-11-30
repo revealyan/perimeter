@@ -26,12 +26,13 @@ export function ContextUsageGeneric({ session, client, ctx, provider }: ContextU
     <Card title="Контекст" icon="gauge" aside={provider.name}>
       {ctx ? (
         <div className="ui-row">
-          <Ring pct={ctx.pct}>{ctx.pct}%</Ring>
+          {/* percentage у Claude Code — до автокомпакта, а не до края окна модели: maxTokens здесь — окно автокомпакта */}
+          <Ring pct={ctx.pct} tip={`${ctx.pct}% до автокомпакта${ctx.max !== undefined ? ` (окно ${fmtTokens(ctx.max)})` : ''}`}>{ctx.pct}%</Ring>
           <div style={{ minWidth: 0 }}>
             <div>
-              {ctx.used !== undefined && ctx.max !== undefined
-                ? <><b>{fmtTokens(ctx.used)}</b> <span className="dim">из {fmtTokens(ctx.max)} токенов</span></>
-                : <span className="dim">окно контекста</span>}
+              {ctx.used !== undefined
+                ? <><b>{fmtTokens(ctx.used)}</b> <span className="dim">токенов{ctx.max !== undefined && <> · автокомпакт на {fmtTokens(ctx.max)}</>}</span></>
+                : <span className="dim">контекст этой сессии</span>}
             </div>
             {ctx.pct >= 80 && <Note warn>скоро автосжатие</Note>}
           </div>
