@@ -3,7 +3,9 @@ import { Sidebar } from './components/Sidebar';
 import { NewSession } from './components/NewSession';
 import { NewProjectDialog } from './components/NewProjectDialog';
 import { SessionHeader } from './components/SessionHeader';
-import { SettingsPage } from './components/settings/SettingsPage';
+import { SettingsPage, type SettingsTab } from './components/settings/SettingsPage';
+import { NotificationsPage } from './components/NotificationsPage';
+import type { CommandId } from './components/SessionSearch';
 import { SyncDialog } from './components/SyncDialog';
 import { TransferDialog } from './components/TransferDialog';
 import { Feed } from './components/Feed';
@@ -53,7 +55,9 @@ export default function App() {
   /** диалог «Новый проект»: для какой среды и что сделать с созданным (выбрать в черновике) */
   const [newProject, setNewProject] = useState<{ env: EnvId; done?: (projectId: string) => void } | null>(null);
   /** настройки открыты: false — закрыты; true — «Общие»; id подключения или 'add' — сразу на нём */
-  const [showSettings, setShowSettings] = useState<boolean | EnvId | 'add'>(false);
+  const [showSettings, setShowSettings] = useState<boolean | EnvId | 'add' | SettingsTab>(false);
+  /** страница уведомлений в рабочей области (колокольчик в строке статуса) */
+  const [showNotes, setShowNotes] = useState(false);
   /** синк проектов открыт для этой среды */
   const [syncEnv, setSyncEnv] = useState<EnvId | null>(null);
   /** перенос сессии (T-ряд): диалог открыт для этой сессии; done — тост с отменой */
@@ -173,7 +177,7 @@ export default function App() {
     for (const e of enabled) {
       const c = clients.get(e);
       if (!c.lastError) continue;
-      notifications.push({ level: 'err', env: e, title: c.lastError });
+      notifications.push({ level: 'err', kind: 'link', env: e, title: c.lastError });
       c.dismissError();
     }
   }, [errKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -184,18 +188,18 @@ export default function App() {
     for (const e of enabled) {
       const live = clients.get(e).status === 'live';
       const was = wasLive.current.get(e);
-      if (was === true && !live) notifications.push({ level: 'warn', env: e, key: `conn:${e}`, title: 'связь оборвалась — переподключаюсь', text: 'сессии на сервере продолжают работать' });
-      else if (was === false && live && notifications.list.find((n) => n.key === `conn:${e}`)?.level === 'warn') notifications.push({ level: 'ok', env: e, key: `conn:${e}`, title: 'связь восстановилась' });
+      if (was === true && !live) notifications.push({ level: 'warn', kind: 'link', env: e, key: `conn:${e}`, title: 'связь оборвалась — переподключаюсь', text: 'сессии на сервере продолжают работать' });
+      else if (was === false && live && notifications.list.find((n) => n.key === `conn:${e}`)?.level === 'warn') notifications.push({ level: 'ok', kind: 'link', env: e, key: `conn:${e}`, title: 'связь восстановлена' });
       if (live || was !== undefined) wasLive.current.set(e, live);
     }
   }, [connKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // обновление приложения скачано — в журнал с «перезапустить» (кнопка в строке статуса тоже есть)
   const appUpd = useUpdate();
   useEffect(() => {
-    if (appUpd?.state === 'available' && appUpd.npm) notifications.push({ level: 'info', key: 'app-update', title: `есть новая версия ${appUpd.version ?? ''}`, text: 'поставится через npm: приложение закроется и запустится новым', action: { label: 'обновить', run: () => void window.perimeterIPC?.updateInstall?.() } });
-    else if (appUpd?.state === 'available' && appUpd.manual) notifications.push({ level: 'info', key: 'app-update', title: `есть новая версия ${appUpd.version ?? ''}`, text: 'на macOS ставится вручную: скачайте и замените приложение', action: { label: 'скачать', run: () => void window.perimeterIPC?.updateInstall?.() } });
-    else if (appUpd?.state === 'ready') notifications.push({ level: 'ok', key: 'app-update', title: `обновление ${appUpd.version ?? ''} скачано`, text: 'поставится тихо при перезапуске или выходе', action: { label: 'перезапустить', run: () => void window.perimeterIPC?.updateInstall?.() } });
-    else if (appUpd?.state === 'error') notifications.push({ level: 'warn', key: 'app-update', title: 'обновление приложения не проверилось', ...(appUpd.message ? { text: appUpd.message } : {}) });
+    if (appUpd?.state === 'available' && appUpd.npm) notifications.push({ level: 'info', kind: 'update', key: 'app-update', title: `обновление ${appUpd.version ?? ''} готово`, text: 'поставится через npm: приложение закроется и запустится новым', action: { label: 'обновить', run: () => void window.perimeterIPC?.updateInstall?.() } });
+    else if (appUpd?.state === 'available' && appUpd.manual) notifications.push({ level: 'info', kind: 'update', key: 'app-update', title: `обновление ${appUpd.version ?? ''} готово`, text: 'на macOS ставится вручную: скачайте и замените приложение', action: { label: 'скачать', run: () => void window.perimeterIPC?.updateInstall?.() } });
+    else if (appUpd?.state === 'ready') notifications.push({ level: 'ok', kind: 'update', key: 'app-update', title: `обновление ${appUpd.version ?? ''} скачано`, text: 'поставится тихо при перезапуске или выходе', action: { label: 'перезапустить', run: () => void window.perimeterIPC?.updateInstall?.() } });
+    else if (appUpd?.state === 'error') notifications.push({ level: 'warn', kind: 'update', key: 'app-update', title: 'обновление приложения не проверилось', ...(appUpd.message ? { text: appUpd.message } : {}) });
   }, [appUpd?.state, appUpd?.version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // фоновый поиск сессий Claude Code вне Perimeter: при подключении среды и раз в 10 минут; новые — тостом
@@ -212,7 +216,7 @@ export default function App() {
           const { fresh, seen } = newForeign(found, loadSeen(localStorage, env), first);
           saveSeen(localStorage, env, seen);
           if (stop || fresh.length === 0) continue;
-          notifications.push({ level: 'info', env, key: `foreign:${env}`, title: `новых сессий Claude Code вне Perimeter — ${fresh.length}`, text: 'запущены Claude Code напрямую; откроются здесь с историей', action: { label: 'показать', run: () => setSearch({ foreign: true }) } });
+          notifications.push({ level: 'info', kind: 'session', env, key: `foreign:${env}`, title: `сессии вне Perimeter — ${fresh.length}`, text: 'запущены Claude Code напрямую; откроются здесь с историей', action: { label: 'показать', run: () => setSearch({ foreign: true }) } });
           if (typeof document !== 'undefined' && !document.hasFocus()) window.perimeterIPC?.notify('perimeter', `«${envLabel(env)}»: новых сессий Claude Code вне Perimeter — ${fresh.length}`);
         } catch { /* supervisor старой версии без поиска — молча */ }
       }
@@ -331,7 +335,7 @@ export default function App() {
   const [loginFor, setLoginFor] = useState<{ env: EnvId; profile: string } | null>(null);
 
   useEffect(() => window.perimeterIPC?.onServerUpdate?.((e) => {
-    notifications.push({ level: e.state === 'failed' ? 'err' : e.state === 'done' ? 'ok' : 'info', key: `srvupd:${e.connId}`, title: serverUpdateText(e, envLabel(e.connId)) });
+    notifications.push({ level: e.state === 'failed' ? 'err' : e.state === 'done' ? 'ok' : 'info', kind: 'update', key: `srvupd:${e.connId}`, title: serverUpdateText(e, envLabel(e.connId)) });
   }), []);
   // список задач над полем ввода (как в Desktop): план активной сессии
   const activePlan = active ? extractPlan(active.items) : null;
@@ -355,7 +359,25 @@ export default function App() {
   const full = panel.open && panel.fullscreen;
   const projectName = active?.projectId ? client.projects.find((p) => p.id === active.projectId)?.name : undefined;
   const hasChanges = active ? fileChanges(active.items).length > 0 : false;
-  const statusBar = <StatusBar client={client} session={active} tunnel={connections.get(activeEnv)?.status === 'подключён' ? 'up' : connections.get(activeEnv)?.status ?? ''} onTab={openTab} onSettings={() => setShowSettings(activeEnv)} />;
+  /** Команды палитры Ctrl+K («Смесь»): всё, что раньше было разбросано по кнопкам. */
+  const runCommand = (id: CommandId) => {
+    setSearch(false);
+    switch (id) {
+      case 'new-session': openCreate(activeEnv); break;
+      case 'new-project': setNewProject({ env: activeEnv }); break;
+      case 'notifications': setShowNotes(true); break;
+      case 'theme': {
+        const cur = localStorage.getItem('perimeter:theme') === 'light' ? 'dark' : 'light';
+        localStorage.setItem('perimeter:theme', cur);
+        window.dispatchEvent(new Event('perimeter:theme'));
+        break;
+      }
+      case 'compact': if (active) void client.compact(active.id); break;
+      case 'stop': if (active) client.interrupt(active.id); break;
+      default: if (id.startsWith('settings:')) setShowSettings(id === 'settings:new-server' ? 'add' : (id.slice(9) as SettingsTab));
+    }
+  };
+  const statusBar = <StatusBar client={client} session={active} tunnel={connections.get(activeEnv)?.status === 'подключён' ? 'up' : connections.get(activeEnv)?.status ?? ''} onTab={openTab} onSettings={() => setShowSettings(true)} onNotes={() => setShowNotes(true)} />;
 
   return (
     <div className={`app ${full ? 'is-full' : ''}`}>
@@ -386,14 +408,14 @@ export default function App() {
           onDone={(r) => {
             const dst = clients.get(r.dstEnv);
             notifications.push({
-              level: r.untracked > 0 ? 'warn' : 'ok', env: r.srcEnv, key: `transfer:${r.dstSid}`,
+              level: r.untracked > 0 ? 'warn' : 'ok', kind: 'session', env: r.srcEnv, key: `transfer:${r.dstSid}`,
               title: `сессия перенесена → ${envLabel(r.dstEnv)}${dst.sessions.get(r.dstSid) ? ` · «${dst.sessions.get(r.dstSid)!.name}»` : ''}`,
               ...(r.untracked > 0 ? { text: `новых файлов без git: ${r.untracked} — не переехали` } : {}),
               action: { label: 'отменить', run: () => {
                 // отмена честна только пока на цели не начали работать (сессия «остывшая» после импорта)
                 const moved = dst.sessions.get(r.dstSid);
                 if (dst.status === 'live' && moved !== undefined && moved.state === 'dead') undoTransfer(clients.get(r.srcEnv), dst, r.srcSid, r.dstSid);
-                else notifications.push({ level: 'warn', title: 'перенос уже не отменить — на новом месте начали работать' });
+                else notifications.push({ level: 'warn', kind: 'session', title: 'перенос уже не отменить — на новом месте начали работать' });
               } },
             });
           }}
@@ -418,9 +440,24 @@ export default function App() {
         const p = c.profiles.find((x) => x.name === loginFor.profile);
         return p ? <AddAccountDialog client={c} env={loginFor.env} loginProfile={p} onClose={() => setLoginFor(null)} /> : null;
       })()}
-      {search !== false && <SessionSearch clients={clients} envs={enabled} foreignFirst={search.foreign} onOpen={(env, sid) => selectSession(env, sid)} onClose={() => setSearch(false)} />}
+      {search !== false && (
+        <SessionSearch
+          clients={clients}
+          envs={enabled}
+          foreignFirst={search.foreign}
+          hasActive={active !== undefined}
+          onOpen={(env, sid) => selectSession(env, sid)}
+          onCommand={runCommand}
+          onClose={() => setSearch(false)}
+        />
+      )}
       {/* настройки — страницей в рабочей области («Смесь»): сайдбар и строка статуса остаются */}
-      {showSettings !== false ? (
+      {showNotes ? (
+        <div className="work settings">
+          <NotificationsPage onClose={() => setShowNotes(false)} />
+          {statusBar}
+        </div>
+      ) : showSettings !== false ? (
         <div className="work settings">
           <SettingsPage clients={clients} {...(typeof showSettings === 'string' ? { initial: showSettings } : {})} composerStyle={composerStyle} onComposerStyle={setComposerStyle} onClose={() => setShowSettings(false)} />
           {statusBar}

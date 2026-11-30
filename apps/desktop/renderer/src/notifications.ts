@@ -5,6 +5,9 @@
 
 export type NoteLevel = 'info' | 'ok' | 'warn' | 'err';
 
+/** Рубрика страницы уведомлений: обновления (приложение, supervisor), связь (туннель, supervisor), сессии (перенос, чужие, ходы). */
+export type NoteKind = 'update' | 'link' | 'session' | 'other';
+
 export interface Note {
   id: string;
   at: number;
@@ -13,6 +16,7 @@ export interface Note {
   text?: string;
   /** среда (подпись); нет — про приложение целиком */
   env?: string;
+  kind?: NoteKind;
   /** одинаковый ключ — заменяет прежнюю запись (ход одного процесса: обновление сервера, связь) */
   key?: string;
   read: boolean;
@@ -74,6 +78,19 @@ export class NotificationStore {
     try { this.ls?.setItem(NOTES_KEY, JSON.stringify(this.list.map(({ action: _a, ...rest }) => rest))); } catch { /* нет места — живём в памяти */ }
     for (const fn of this.listeners) fn();
   }
+}
+
+/** Рубрика записи; у старых (без kind) — по ключу и заголовку. */
+export function noteKind(n: Pick<Note, 'kind' | 'key' | 'title'>): NoteKind {
+  if (n.kind) return n.kind;
+  const k = n.key ?? '';
+  if (k === 'app-update' || k.startsWith('srvupd')) return 'update';
+  if (k.startsWith('conn:')) return 'link';
+  if (k.startsWith('foreign:') || k.startsWith('transfer:')) return 'session';
+  if (/связ|туннел|ssh|подключ/i.test(n.title)) return 'link';
+  if (/обновлен|верси|supervisor/i.test(n.title)) return 'update';
+  if (/сесси|перенос|\bход/i.test(n.title)) return 'session';
+  return 'other';
 }
 
 export const notifications = new NotificationStore();

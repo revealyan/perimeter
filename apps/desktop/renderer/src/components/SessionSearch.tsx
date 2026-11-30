@@ -1,28 +1,53 @@
-// Поиск сессий (Ctrl+K) — как /resume в Claude Code: все сессии всех сред, включая запущенные Claude Code напрямую
-// (вне Perimeter — из терминала или во вкладке Code приложения Claude Desktop). Слова — в названии, репликах, папке и тексте; ↑↓ Enter — открыть; чужую — завести в Perimeter.
-// Вкладка «вне Perimeter» (владелец 29.11: «объединение их в проект»): галки → «В проект» — пачкой, каждая в проект
-// своей папки, для папок без проекта он создаётся.
+// Палитра Ctrl+K («Смесь», экран 05): одна на всё — сессии всех сред (включая запущенные Claude Code напрямую,
+// вне Perimeter), команды и настройки. Слова — в названии, репликах, папке и тексте; ↑↓ Enter — открыть/выполнить;
+// справа — предпросмотр выбранной сессии; чужие — галками → «В проект» пачкой (владелец 29.11: «объединение их в проект»).
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AdoptResult, ClientSet, EnvId, FoundSession } from '../supervisor';
 import { envLabel } from '../connections';
 import { describePlan, planAdopt } from '../lib/foreignAdopt';
 import { ago } from './labels';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
+import { Button } from './ds/kit';
 
 type Row = FoundSession & { env: EnvId };
+type TabId = 'all' | 'foreign' | 'commands' | 'settings';
+const TABS: Array<{ id: TabId; label: string }> = [{ id: 'all', label: 'Все' }, { id: 'foreign', label: 'вне Perimeter' }, { id: 'commands', label: 'Команды' }, { id: 'settings', label: 'Настройки' }];
+
+export type CommandId = 'new-session' | 'new-project' | 'notifications' | 'theme' | 'compact' | 'stop' | 'settings:general' | 'settings:servers' | 'settings:accounts' | 'settings:env' | 'settings:migrate' | 'settings:new-server';
+interface Cmd { id: CommandId; title: string; key?: string; icon: IconName; group: 'commands' | 'settings'; needActive?: boolean }
+export const COMMANDS: Cmd[] = [
+  { id: 'new-session', title: 'Новая сессия', key: 'Ctrl N', icon: 'plus', group: 'commands' },
+  { id: 'new-project', title: 'Новый проект', icon: 'folderPlus', group: 'commands' },
+  { id: 'notifications', title: 'Уведомления', icon: 'bell', group: 'commands' },
+  { id: 'theme', title: 'Переключить тему', icon: 'eye', group: 'commands' },
+  { id: 'compact', title: 'Сжать контекст текущей сессии', icon: 'minimize', group: 'commands', needActive: true },
+  { id: 'stop', title: 'Остановить ход', key: 'Esc', icon: 'stop', group: 'commands', needActive: true },
+  { id: 'settings:general', title: 'Общие', icon: 'settings', group: 'settings' },
+  { id: 'settings:servers', title: 'Серверы', icon: 'server', group: 'settings' },
+  { id: 'settings:accounts', title: 'Аккаунты и модели', icon: 'bot', group: 'settings' },
+  { id: 'settings:env', title: 'Окружение', icon: 'gauge', group: 'settings' },
+  { id: 'settings:migrate', title: 'Переезд', icon: 'arrowLeftRight', group: 'settings' },
+  { id: 'settings:new-server', title: 'Новый сервер…', icon: 'plus', group: 'settings' },
+];
+
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const home = (p: string | null) => (p ?? '').replace(/^\/home\/[^/]+|^\/root|^[A-Z]:\\Users\\[^\\]+/i, '~');
+const who = (r: Row) => (r.account === 'desktop' ? 'Claude Desktop' : r.account);
 
-export function SessionSearch({ clients, envs, foreignFirst, onOpen, onClose }: {
+export function SessionSearch({ clients, envs, foreignFirst, hasActive, onOpen, onCommand, onClose }: {
   clients: ClientSet;
   envs: EnvId[];
   /** открыть сразу с фильтром «вне Perimeter» (из уведомления фонового поиска) */
   foreignFirst?: boolean;
+  /** есть выбранная сессия — команды «сжать контекст» и «остановить ход» доступны */
+  hasActive: boolean;
   onOpen: (env: EnvId, sid: string) => void;
+  onCommand: (id: CommandId) => void;
   onClose: () => void;
 }) {
   const [q, setQ] = useState('');
-  const [foreign, setForeign] = useState(foreignFirst === true);
+  const [tab, setTab] = useState<TabId>(foreignFirst === true ? 'foreign' : 'all');
+  const foreign = tab === 'foreign';
   const [rows, setRows] = useState<Row[] | null>(null);
   const [errs, setErrs] = useState<string[]>([]);
   const [sel, setSel] = useState(0);
@@ -52,7 +77,11 @@ export function SessionSearch({ clients, envs, foreignFirst, onOpen, onClose }: 
     }, q === '' ? 0 : 250);
     return () => { alive = false; clearTimeout(t); };
   }, [q, foreign, tick]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setPicked(new Set()); setReport(null); }, [q, foreign]);
+  useEffect(() => { setPicked(new Set()); setReport(null); setSel(0); }, [q, tab]);
+
+  const cmds = useMemo(() => COMMANDS.filter((c) => c.group === tab && (!c.needActive || hasActive) && c.title.toLowerCase().includes(q.trim().toLowerCase())), [tab, q, hasActive]); // eslint-disable-line react-hooks/exhaustive-deps
+  const isCmd = tab === 'commands' || tab === 'settings';
+  const total = isCmd ? cmds.length : rows?.length ?? 0;
 
   const many = new Set(rows?.map((r) => r.env)).size > 1 || envs.length > 1;
   const keyOf = (r: Row) => `${r.env}:${r.claudeSessionId}`;
@@ -76,11 +105,13 @@ export function SessionSearch({ clients, envs, foreignFirst, onOpen, onClose }: 
     else n.add(keyOf(r));
     return n;
   });
-  const toProject = async () => {
+  /** Завести в проект отмеченные (или переданный список — из предпросмотра: текущая + отмеченные, без повторов). */
+  const toProject = async (explicit?: Row[]) => {
     setSending(true);
     setReport(null);
     const total: AdoptResult = { adopted: [], created: [], failed: [] };
-    for (const [env, list] of byEnv(chosen)) {
+    const uniq = [...new Map((explicit ?? chosen).map((r) => [keyOf(r), r])).values()];
+    for (const [env, list] of byEnv(uniq)) {
       try {
         const r = await clients.get(env).adoptToProject(list);
         total.adopted.push(...r.adopted);
@@ -97,7 +128,6 @@ export function SessionSearch({ clients, envs, foreignFirst, onOpen, onClose }: 
     if (total.failed.length === 0) onClose();
     else setReport(total);
   };
-  const click = (r: Row) => (foreign ? toggle(r) : open(r));
   const open = (r: Row) => {
     if (r.perimeterId) { onOpen(r.env, r.perimeterId); onClose(); return; }
     setBusy(r.claudeSessionId);
@@ -105,65 +135,115 @@ export function SessionSearch({ clients, envs, foreignFirst, onOpen, onClose }: 
       .then((sid) => { onOpen(r.env, sid); onClose(); }, (e: unknown) => setErrs([errText(e)]))
       .finally(() => setBusy(null));
   };
+  /** клик/Enter по строке: чужая — галка (вкладка «вне Perimeter»), иначе открыть; команда — выполнить */
+  const take = (i: number) => {
+    if (isCmd) { const c = cmds[i]; if (c) { onCommand(c.id); onClose(); } return; }
+    const r = rows?.[i];
+    if (!r) return;
+    if (foreign) toggle(r);
+    else open(r);
+  };
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') { e.preventDefault(); onClose(); return; }
-    if (!rows || rows.length === 0) return;
-    if (e.key === 'ArrowDown') { e.preventDefault(); setSel((i) => Math.min(rows.length - 1, i + 1)); }
+    if (total === 0) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); setSel((i) => Math.min(total - 1, i + 1)); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setSel((i) => Math.max(0, i - 1)); }
     else if (e.key === 'Enter') {
       e.preventDefault();
-      if (foreign && chosen.length > 0 && !sending) { void toProject(); return; }
-      const r = rows[sel];
-      if (r) open(r);
+      if (foreign && chosen.length > 0 && !sending && picked.has(keyOf(rows?.[sel] ?? ({} as Row)))) { void toProject(); return; }
+      take(sel);
     }
   };
   useEffect(() => { list.current?.querySelector('.ss-row.on')?.scrollIntoView({ block: 'nearest' }); }, [sel]);
   const foreignCount = useMemo(() => rows?.filter((r) => !r.perimeterId).length ?? 0, [rows]);
+  const current: Row | undefined = isCmd ? undefined : rows?.[sel];
 
   return (
     <div className="modal-backdrop ss-backdrop" onMouseDown={onClose}>
-      <div className="modal ss" role="dialog" aria-label="Поиск сессий" onKeyDown={onKey} onMouseDown={(e) => e.stopPropagation()}>
+      <div className="modal ss" role="dialog" aria-label="Поиск" onKeyDown={onKey} onMouseDown={(e) => e.stopPropagation()}>
         <div className="ss-top">
           <Icon name="search" />
-          <input ref={input} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Найти сессию: название, реплика, папка, текст…" aria-label="Запрос" />
+          <input ref={input} value={q} onChange={(e) => setQ(e.target.value)} placeholder={isCmd ? 'Команда или настройка…' : 'Сессия, команда…'} aria-label="Запрос" />
           <div className="seg ss-seg" role="tablist">
-            <button type="button" role="tab" aria-selected={!foreign} className={!foreign ? 'on' : ''} onClick={() => setForeign(false)}>все</button>
-            <button type="button" role="tab" aria-selected={foreign} className={foreign ? 'on' : ''} onClick={() => setForeign(true)}>вне Perimeter</button>
+            {TABS.map((t) => (
+              <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} className={tab === t.id ? 'on' : ''} onClick={() => setTab(t.id)}>
+                {t.label}{t.id === 'foreign' && foreignCount > 0 ? ` · ${foreignCount}` : ''}
+              </button>
+            ))}
           </div>
+          <kbd>Esc</kbd>
         </div>
-        {errs.map((e) => <p key={e} className="err-text ss-note">{e}</p>)}
-        {rows === null && <p className="dim ss-note">ищу…</p>}
-        {rows !== null && rows.length === 0 && <p className="dim ss-note">{foreign ? 'Сессий Claude Code вне Perimeter нет' : 'Ничего не нашлось'}</p>}
-        {report && (
-          <p className={report.failed.length > 0 ? 'warn-text ss-report' : 'ok-text ss-report'} role="status">
-            Заведено в проект: {report.adopted.length}{report.created.length > 0 ? ` · новые проекты: ${report.created.join(', ')}` : ''}
-            {report.failed.length > 0 && <> · не вышло: {report.failed.map((f) => `«${f.title}» — ${f.error}`).join('; ')}</>}
-          </p>
+        {isCmd ? (
+          <ul className="ss-list" ref={list}>
+            {cmds.length === 0 && <li className="dim ss-note">Ничего не нашлось</li>}
+            {cmds.map((c, i) => (
+              <li key={c.id} className={`ss-row ss-cmd ${i === sel ? 'on' : ''}`} onMouseEnter={() => setSel(i)} onClick={() => take(i)} role="option" aria-selected={i === sel}>
+                <div className="ss-head">
+                  <Icon name={c.icon} size={14} />
+                  <b className="ss-title">{c.title}</b>
+                  <span className="spacer" />
+                  {c.key && <kbd>{c.key}</kbd>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="ss-grid">
+            <div className="ss-main">
+              {errs.map((e) => <p key={e} className="err-text ss-note">{e}</p>)}
+              {rows === null && <p className="dim ss-note">ищу…</p>}
+              {rows !== null && rows.length === 0 && <p className="dim ss-note">{foreign ? 'Сессий Claude Code вне Perimeter нет' : 'Ничего не нашлось'}</p>}
+              {report && (
+                <p className={report.failed.length > 0 ? 'warn-text ss-report' : 'ok-text ss-report'} role="status">
+                  Заведено в проект: {report.adopted.length}{report.created.length > 0 ? ` · новые проекты: ${report.created.join(', ')}` : ''}
+                  {report.failed.length > 0 && <> · не вышло: {report.failed.map((f) => `«${f.title}» — ${f.error}`).join('; ')}</>}
+                </p>
+              )}
+              <ul className="ss-list" ref={list}>
+                {rows?.map((r, i) => (
+                  <li
+                    key={`${r.env}:${r.claudeSessionId}`}
+                    className={`ss-row ${i === sel ? 'on' : ''} ${foreign ? 'with-pick' : ''} ${foreign && picked.has(keyOf(r)) ? 'picked' : ''}`}
+                    onMouseEnter={() => setSel(i)}
+                    onClick={() => take(i)}
+                    aria-selected={foreign ? picked.has(keyOf(r)) : undefined}
+                  >
+                    {foreign && <span className="ss-pick" aria-hidden />}
+                    <div className="ss-head">
+                      <b className="ss-title">{r.title}</b>
+                      {!r.perimeterId && <span className="ss-badge" data-tip="Запущена Claude Code напрямую — откроется здесь с историей">{busy === r.claudeSessionId ? 'завожу…' : 'вне Perimeter'}</span>}
+                      {r.archived && <span className="ss-badge dim">архив</span>}
+                      <span className="spacer" />
+                      <span className="dim ss-when">{ago(r.updatedAt)}</span>
+                    </div>
+                    <div className="dim ss-meta">
+                      {many && <>{envLabel(r.env)} · </>}{who(r)} · {home(r.cwd) || '—'}{r.gitBranch ? ` · ${r.gitBranch}` : ''} · реплик {r.messages}
+                    </div>
+                    {(r.match ?? r.firstPrompt) && <div className="ss-snippet">{r.match ?? r.firstPrompt}</div>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <aside className="ss-preview" aria-label="Предпросмотр">
+              {current ? (
+                <>
+                  <div className="ss-preview-h dim">ПРЕДПРОСМОТР</div>
+                  <div className="ss-preview-title">{current.title}</div>
+                  <dl className="ss-preview-dl">
+                    <dt>где</dt><dd>{many && <>{envLabel(current.env)} · </>}<span className="mono">{home(current.cwd) || '—'}</span>{current.gitBranch && <span className="dim"> · {current.gitBranch}</span>}</dd>
+                    <dt>запустила</dt><dd>{who(current)}</dd>
+                    <dt>реплик</dt><dd>{current.messages} · {ago(current.updatedAt)}</dd>
+                  </dl>
+                  {(current.match ?? current.firstPrompt) && <div className="ss-preview-q">{current.match ?? current.firstPrompt}</div>}
+                  <div className="ss-preview-actions">
+                    <Button icon="externalLink" onClick={() => (foreign ? toggle(current) : open(current))}>{foreign ? (picked.has(keyOf(current)) ? 'Снять' : 'Отметить') : 'Открыть'}</Button>
+                    {!current.perimeterId && <Button variant="primary" icon="folderPlus" disabled={sending} onClick={() => void toProject([...chosen, current])}>{sending ? 'Завожу…' : 'В проект →'}</Button>}
+                  </div>
+                </>
+              ) : <div className="ss-preview-h dim">ПРЕДПРОСМОТР</div>}
+            </aside>
+          </div>
         )}
-        <ul className="ss-list" ref={list}>
-          {rows?.map((r, i) => (
-            <li
-              key={`${r.env}:${r.claudeSessionId}`}
-              className={`ss-row ${i === sel ? 'on' : ''} ${foreign ? 'with-pick' : ''} ${foreign && picked.has(keyOf(r)) ? 'picked' : ''}`}
-              onMouseEnter={() => setSel(i)}
-              onClick={() => click(r)}
-              aria-selected={foreign ? picked.has(keyOf(r)) : undefined}
-            >
-              {foreign && <span className="ss-pick" aria-hidden />}
-              <div className="ss-head">
-                <b className="ss-title">{r.title}</b>
-                {!r.perimeterId && <span className="ss-badge" data-tip="Запущена Claude Code напрямую — откроется здесь с историей">{busy === r.claudeSessionId ? 'завожу…' : 'вне Perimeter'}</span>}
-                {r.archived && <span className="ss-badge dim">архив</span>}
-                <span className="spacer" />
-                <span className="dim ss-when">{ago(r.updatedAt)}</span>
-              </div>
-              <div className="dim ss-meta">
-                {many && <>{envLabel(r.env)} · </>}{r.account === 'desktop' ? 'Claude Desktop' : r.account} · {home(r.cwd) || '—'}{r.gitBranch ? ` · ${r.gitBranch}` : ''} · реплик {r.messages}
-              </div>
-              {(r.match ?? r.firstPrompt) && <div className="ss-snippet">{r.match ?? r.firstPrompt}</div>}
-            </li>
-          ))}
-        </ul>
         {foreign && chosen.length > 0 && (
           <div className="ss-bar">
             <span>Выбрано <b>{chosen.length}</b>{chosen.length < foreignCount && <> · <button className="btn ghost sm" disabled={sending} onClick={() => setPicked(new Set((rows ?? []).filter((r) => !r.perimeterId).map(keyOf)))}>все {foreignCount}</button></>}</span>
@@ -172,9 +252,9 @@ export function SessionSearch({ clients, envs, foreignFirst, onOpen, onClose }: 
           </div>
         )}
         <div className="ss-foot dim">
-          <span><kbd>↑</kbd><kbd>↓</kbd> выбрать · {foreign && <><span>клик — отметить · </span></>}<kbd>Enter</kbd> {foreign ? 'в проект (или открыть одну)' : 'открыть'} · <kbd>Esc</kbd> закрыть</span>
+          <span><kbd>↑</kbd><kbd>↓</kbd> выбрать · {foreign && <><span>клик — отметить · </span></>}<kbd>Enter</kbd> {isCmd ? 'выполнить' : foreign ? 'в проект (или открыть одну)' : 'открыть'} · <kbd>Esc</kbd> закрыть</span>
           <span className="spacer" />
-          {rows !== null && <span>{rows.length}{foreignCount ? ` · вне Perimeter: ${foreignCount}` : ''}</span>}
+          {!isCmd && rows !== null && <span>{rows.length}{foreignCount ? ` · вне Perimeter: ${foreignCount}` : ''}</span>}
         </div>
       </div>
     </div>

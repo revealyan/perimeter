@@ -15,12 +15,14 @@ import { NotificationBell } from './NotificationBell';
 import type { PanelTab } from '../lib/panelLayout';
 import { Icon } from './Icon';
 
-export function StatusBar({ client, session, tunnel, onTab, onSettings }: {
+export function StatusBar({ client, session, tunnel, onTab, onSettings, onNotes }: {
   client: SupervisorClient;
   session?: SessionView | undefined;
   tunnel: string;
   onTab: (t: PanelTab) => void;
   onSettings: () => void;
+  /** страница уведомлений (колокольчик) */
+  onNotes: () => void;
 }) {
   const live = client.status === 'live';
   const env = client.environment;
@@ -129,7 +131,7 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings }: {
       {upd && (upd.action
         ? <button className="sb-item sb-update" onClick={() => void window.perimeterIPC?.updateInstall?.()} data-tip={upd.tip ?? 'Новая версия скачана — перезапуск поставит её тихо. Сессии на серверах не прервутся'}>{upd.text}</button>
         : <span className="sb-item dim" data-tip="Новая версия качается в фоне">{upd.text}</span>)}
-      <NotificationBell />
+      <NotificationBell onOpen={onNotes} />
       <button className="icon-btn sm" onClick={onSettings} data-tip="Настройки" data-key="Ctrl ," aria-label="Настройки"><Icon name="settings" size={14} /></button>
     </footer>
   );

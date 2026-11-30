@@ -16,7 +16,9 @@ import { ProjectsSettings } from '../ProjectsSettings';
 import { MigrateTab } from '../MigrateTab';
 import type { ComposerStyle } from '../../lib/composerModel';
 
-type Tab = 'servers' | 'accounts' | 'env' | 'migrate' | 'general';
+export type SettingsTab = 'servers' | 'accounts' | 'env' | 'migrate' | 'general';
+type Tab = SettingsTab;
+const isTab = (v: string): v is SettingsTab => TABS.some((t) => t.id === v);
 const TABS: Array<{ id: Tab; label: string; icon: IconName }> = [
   { id: 'servers', label: 'Серверы', icon: 'server' },
   { id: 'accounts', label: 'Аккаунты и модели', icon: 'bot' },
@@ -27,8 +29,8 @@ const TABS: Array<{ id: Tab; label: string; icon: IconName }> = [
 
 export function SettingsPage({ clients, initial, composerStyle, onComposerStyle, onClose }: {
   clients: ClientSet;
-  /** открыть сразу на сервере / «Новый сервер» */
-  initial?: EnvId | 'add';
+  /** открыть сразу: вкладка настроек, сервер или «Новый сервер» */
+  initial?: EnvId | 'add' | SettingsTab;
   composerStyle: ComposerStyle;
   onComposerStyle: (v: ComposerStyle) => void;
   onClose: () => void;
@@ -37,9 +39,9 @@ export function SettingsPage({ clients, initial, composerStyle, onComposerStyle,
   const [, tick] = useState(0);
   useEffect(() => connections.subscribe(() => tick((t) => t + 1)), []);
   const list = [...connections.list.filter((c) => c.kind === 'vps'), ...connections.list.filter((c) => c.kind === 'local')];
-  const [tab, setTab] = useState<Tab>(initial ? 'servers' : 'general');
+  const [tab, setTab] = useState<Tab>(() => (typeof initial === 'string' && isTab(initial) ? initial : initial ? 'servers' : 'general'));
   /** сервер в селекторе шапки; «Серверы» — та же выборка, 'new' — новый сервер */
-  const [env, setEnv] = useState<EnvId | 'new'>(initial === 'add' ? 'new' : initial && list.some((c) => c.id === initial) ? initial : list[0]?.id ?? 'new');
+  const [env, setEnv] = useState<EnvId | 'new'>(initial === 'add' ? 'new' : typeof initial === 'string' && list.some((c) => c.id === initial) ? initial : list[0]?.id ?? 'new');
   const selConn = list.find((c) => c.id === env);
 
   return (
