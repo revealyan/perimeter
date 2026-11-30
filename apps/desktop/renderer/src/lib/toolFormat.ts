@@ -316,11 +316,18 @@ export interface CtxView {
   pct: number;
   used?: number;
   max?: number;
+  /** окно автокомпакта, когда известно окно модели (max) */
+  compactAt?: number;
   parts: Array<{ name: string; tokens: number; kind: string }>;
 }
 
 /** Снимок getContextUsage (SDK: percentage/totalTokens/maxTokens/categories); старые имена — запасной путь. */
-export function ctxView(d: Record<string, unknown> | undefined): CtxView | null {
+/** Окно контекста модели: у модели с флагом [1m] — 1 000 000; иначе неизвестно (percentage/maxTokens у Claude Code — до автокомпакта). */
+export function modelWindow(model: string | undefined): number | undefined {
+  return model && /\[1m\]/i.test(model) ? 1_000_000 : undefined;
+}
+
+export function ctxView(d: Record<string, unknown> | undefined, model?: string): CtxView | null {
   if (!d) return null;
   const used = typeof d['totalTokens'] === 'number' ? d['totalTokens'] : undefined;
   const max = typeof d['maxTokens'] === 'number' ? d['maxTokens'] : undefined;
@@ -336,6 +343,9 @@ export function ctxView(d: Record<string, unknown> | undefined): CtxView | null 
         .filter((c) => typeof c['tokens'] === 'number' && (c['tokens'] as number) > 0)
         .map((c) => ({ name: str(c['name']), tokens: c['tokens'] as number, kind: str(c['kind']) || 'used' }))
     : [];
+  // с окном модели в 1M процент — от окна, а окно автокомпакта (maxTokens) — отдельной цифрой
+  const win = modelWindow(model);
+  if (win && used !== undefined) return { pct: Math.max(0, Math.min(100, Math.round((used / win) * 100))), used, max: win, ...(max !== undefined ? { compactAt: max } : {}), parts };
   return { pct: Math.max(0, Math.min(100, Math.round(pct))), ...(used !== undefined ? { used } : {}), ...(max !== undefined ? { max } : {}), parts };
 }
 

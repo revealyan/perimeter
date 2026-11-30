@@ -152,7 +152,7 @@ export function Panel({ state, setState, session, client, workRef, selectedFile,
   // ─── вкладки ───
   const changes = session ? fileChanges(session.items) : [];
   const plan = session ? extractPlan(session.items) : null;
-  const ctx = session ? ctxView(client.contextBySession.get(session.id)) : null;
+  const ctx = session ? ctxView(client.contextBySession.get(session.id), session.model) : null;
   const terms = session ? termManager(client).count(session.id) : 0;
   const badge = (t: PanelTab): ReactNode => {
     if (t === 'changes' && changes.length > 0) return <span className="tab-badge">{changes.length}</span>;

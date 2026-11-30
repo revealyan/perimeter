@@ -27,14 +27,14 @@ export function ContextUsageGeneric({ session, client, ctx, provider }: ContextU
       {ctx ? (
         <div className="ui-row">
           {/* percentage у Claude Code — до автокомпакта, а не до края окна модели: maxTokens здесь — окно автокомпакта */}
-          <Ring pct={ctx.pct} tip={`${ctx.pct}% до автокомпакта${ctx.max !== undefined ? ` (окно ${fmtTokens(ctx.max)})` : ''}`}>{ctx.pct}%</Ring>
+          <Ring pct={ctx.pct} tip={ctx.compactAt !== undefined ? `${ctx.pct}% окна модели · автокомпакт на ${fmtTokens(ctx.compactAt)}` : `${ctx.pct}% до автокомпакта${ctx.max !== undefined ? ` (окно ${fmtTokens(ctx.max)})` : ''}`}>{ctx.pct}%</Ring>
           <div style={{ minWidth: 0 }}>
             <div>
               {ctx.used !== undefined
-                ? <><b>{fmtTokens(ctx.used)}</b> <span className="dim">токенов{ctx.max !== undefined && <> · автокомпакт на {fmtTokens(ctx.max)}</>}</span></>
+                ? <><b>{fmtTokens(ctx.used)}</b>{ctx.max !== undefined && <> <span className="dim">из {fmtTokens(ctx.max)} токенов</span></>}{ctx.compactAt !== undefined && <span className="dim"> · автокомпакт на {fmtTokens(ctx.compactAt)}</span>}{ctx.max !== undefined && !ctx.compactAt && <span className="dim"> · автокомпакт на {fmtTokens(ctx.max)}</span>}</>
                 : <span className="dim">контекст этой сессии</span>}
             </div>
-            {ctx.pct >= 80 && <Note warn>скоро автосжатие</Note>}
+            {(ctx.compactAt !== undefined && ctx.used !== undefined ? ctx.used / ctx.compactAt : ctx.pct / 100) >= 0.8 && <Note warn>скоро автосжатие</Note>}
           </div>
         </div>
       ) : (

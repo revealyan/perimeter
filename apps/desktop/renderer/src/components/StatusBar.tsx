@@ -38,7 +38,7 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings }: {
   }, [client, client.status]);
   const fwd = ports.of(env).length;
   const upd = updateBadge(useUpdate());
-  const ctx = session ? ctxView(client.contextBySession.get(session.id)) : null;
+  const ctx = session ? ctxView(client.contextBySession.get(session.id), session.model) : null;
   // лимиты аккаунта активной сессии (если у аккаунта включены и известны)
   const prof = session?.profile ? client.profiles.find((p) => p.name === session.profile) : undefined;
   const usageOn = prof !== undefined && prof.usageSource !== undefined && prof.usage !== false;

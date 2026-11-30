@@ -90,6 +90,8 @@ describe('ctxView', () => {
   it('мусор → null', () => {
     expect(ctxView({ foo: 1 })).toBeNull();
     expect(ctxView(undefined)).toBeNull();
+    // окно модели 1M: процент от окна, окно автокомпакта — отдельно
+    expect(ctxView({ percentage: 90, totalTokens: 450_000, maxTokens: 500_000 }, 'glm-5.4[1m]')).toMatchObject({ pct: 45, used: 450_000, max: 1_000_000, compactAt: 500_000 });
   });
 });
 
