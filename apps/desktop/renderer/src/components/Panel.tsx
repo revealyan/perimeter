@@ -177,11 +177,35 @@ export function Panel({ state, setState, session, client, workRef, selectedFile,
     </button>
   );
 
+  // «Смесь»: в шапке четыре вкладки — Изменения · Задачи · Контекст · Инструменты; терминал, файлы, браузер и порты —
+  // подвкладками «Инструментов» (state.tab остаётся одной из семи:-opening через строку статуса и шорткаты работает как раньше)
+  const TOOLS: PanelTab[] = ['terminal', 'files', 'browser', 'ports'];
+  const GROUPS = ['changes', 'tasks', 'context', 'tools'] as const;
+  type Group = (typeof GROUPS)[number];
+  const groupOf = (t: PanelTab): Group => (TOOLS.includes(t) ? 'tools' : (t as Group));
+  const lastTool = useRef<PanelTab>('terminal');
+  if (TOOLS.includes(state.tab)) lastTool.current = state.tab;
+  const openGroup = (g: Group) => setState((s) => ({ ...s, tab: g === 'tools' ? lastTool.current : g }));
+  const groupNode = (g: Group, extra?: { onClick?: () => void; inMenu?: boolean }) => (g !== 'tools'
+    ? tabNode(g, extra)
+    : (
+      <button
+        key="tools"
+        role={extra?.inMenu ? 'menuitem' : 'tab'}
+        aria-selected={extra?.inMenu ? undefined : groupOf(state.tab) === 'tools'}
+        className={`ptab ${groupOf(state.tab) === 'tools' ? 'on' : ''}`}
+        onClick={extra?.onClick ?? (() => openGroup('tools'))}
+        data-tip="Терминал, файлы, браузер и порты"
+      >
+        <Icon name="terminal" /><span>Инструменты</span>{terms > 0 && <span className="tab-badge">{terms}</span>}
+      </button>
+    ));
+
   // не влезающие вкладки — в «⋯»; ширины меряем на скрытой копии ряда
   const tabsRef = useRef<HTMLDivElement | null>(null);
   const measureRef = useRef<HTMLDivElement | null>(null);
-  const [shown, setShown] = useState<number[]>(PANEL_TABS.map((_, i) => i));
-  const activeIdx = PANEL_TABS.indexOf(state.tab);
+  const [shown, setShown] = useState<number[]>(GROUPS.map((_, i) => i));
+  const activeIdx = GROUPS.indexOf(groupOf(state.tab));
   const badgeKey = `${changes.length}|${terms}|${plan?.done}/${plan?.total}|${ctx?.pct}`;
   useLayoutEffect(() => {
     const box = tabsRef.current;
@@ -198,7 +222,7 @@ export function Panel({ state, setState, session, client, workRef, selectedFile,
     ro.observe(box);
     return () => ro.disconnect();
   }, [activeIdx, badgeKey]);
-  const hidden = PANEL_TABS.filter((_, i) => !shown.includes(i));
+  const hidden = GROUPS.filter((_, i) => !shown.includes(i));
   const morePop = usePopover();
   const setPop = usePopover();
 
@@ -263,20 +287,20 @@ export function Panel({ state, setState, session, client, workRef, selectedFile,
           }}
         >
           <div className="ptabs" ref={tabsRef} role="tablist">
-            {PANEL_TABS.map((t, i) => (shown.includes(i) ? tabNode(t) : null))}
+            {GROUPS.map((g, i) => (shown.includes(i) ? groupNode(g) : null))}
             {hidden.length > 0 && (
               <div className="pmore" ref={morePop.ref}>
                 <button className={`icon-btn ${morePop.open ? 'on' : ''}`} onClick={() => morePop.setOpen(!morePop.open)} aria-label="Ещё вкладки" data-tip="Ещё вкладки"><Icon name="more" /></button>
                 {morePop.open && (
                   <div className="menu pmore-menu" role="menu">
-                    {hidden.map((t) => tabNode(t, { inMenu: true, onClick: () => { morePop.setOpen(false); setState((s) => ({ ...s, tab: t })); } }))}
+                    {hidden.map((g) => groupNode(g, { inMenu: true, onClick: () => { morePop.setOpen(false); openGroup(g); } }))}
                   </div>
                 )}
               </div>
             )}
           </div>
           <div className="ptabs-measure" ref={measureRef} aria-hidden>
-            {PANEL_TABS.map((t) => <span key={t} className="ptab">{tabIcon(t)}<span>{PANEL_META[t].label}</span>{badge(t)}</span>)}
+            {GROUPS.map((g) => <span key={g} className="ptab">{g === 'tools' ? <Icon name="terminal" /> : tabIcon(g)}<span>{g === 'tools' ? 'Инструменты' : PANEL_META[g].label}</span>{g === 'tools' ? (terms > 0 && <span className="tab-badge">{terms}</span>) : badge(g)}</span>)}
           </div>
           <div className="panel-actions">
             {floating
@@ -313,6 +337,15 @@ export function Panel({ state, setState, session, client, workRef, selectedFile,
             <button className="icon-btn" onClick={() => setState((s) => ({ ...s, open: false, fullscreen: false }))} aria-label="Закрыть панель" data-tip="Закрыть" data-key="Ctrl \"><Icon name="x" /></button>
           </div>
         </div>
+        {TOOLS.includes(state.tab) && (
+          <div className="panel-sub" role="tablist" aria-label="Инструменты">
+            {TOOLS.map((t) => (
+              <button key={t} role="tab" aria-selected={state.tab === t} className={`psub ${state.tab === t ? 'on' : ''}`} onClick={() => setState((s) => ({ ...s, tab: t }))}>
+                {PANEL_META[t].label}{badge(t)}
+              </button>
+            ))}
+          </div>
+        )}
         <div className={`panel-body tab-${state.tab}`}>
           {session || state.tab === 'context'
             ? body

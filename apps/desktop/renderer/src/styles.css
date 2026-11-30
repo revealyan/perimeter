@@ -736,6 +736,12 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .mini-ring.hot { background: conic-gradient(var(--err) calc(var(--p, 0) * 1%), var(--line-strong) 0); }
 /* измеритель ряда вкладок: контент неразрывный (nowrap), поэтому бокс сам не зжимается по шапке —
    max-width держит бокс, overflow: clip срезает вылезающие дети; на замер offsetWidth это не влияет */
+/* «Смесь»: подвкладки «Инструментов» — Терминал · Файлы · Браузер · Порты */
+.panel-sub { flex: none; display: flex; align-items: center; gap: 2px; padding: 6px 10px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+.psub { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border: none; border-radius: 6px; background: transparent; color: var(--dim); font-size: var(--fs-sm); font-weight: 500; white-space: nowrap; cursor: pointer; }
+.psub:hover { color: var(--fg); }
+.psub.on { background: var(--active); color: var(--fg); }
+.psub .tab-badge { font-size: var(--fs-xs); color: var(--fg-2); background: var(--hover); border-radius: 4px; padding: 0 5px; line-height: 16px; }
 .ptabs-measure { position: absolute; left: 0; top: 0; visibility: hidden; pointer-events: none; display: flex; gap: 2px; white-space: nowrap; max-width: 100%; overflow: clip; }
 .pmore { position: relative; flex: none; }
 .pmore-menu { top: calc(100% + 6px); left: 0; }
