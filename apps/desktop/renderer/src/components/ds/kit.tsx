@@ -60,3 +60,22 @@ export function Card({ title, icon, aside, children }: { title?: ReactNode; icon
 export function Note({ children, warn = false }: { children: ReactNode; warn?: boolean }) {
   return <div className={warn ? 'ui-note warn' : 'ui-note'}>{children}</div>;
 }
+
+export interface SegItem<K extends string> { key: K; label: ReactNode; count?: number; /** на кнопку сегмента (например, зона сброса перетаскивания) */ props?: ButtonHTMLAttributes<HTMLButtonElement> }
+
+/** Один ряд равных сегментов без разделителя (фильтр сред в сайдбаре); выбранный — приподнят. */
+export function Segmented<K extends string>({ items, value, onChange, ariaLabel }: { items: Array<SegItem<K>>; value: K; onChange: (k: K) => void; ariaLabel: string }) {
+  return (
+    <div className="ui-seg" role="tablist" aria-label={ariaLabel}>
+      {items.map((it) => {
+        const on = it.key === value;
+        return (
+          <button key={it.key} type="button" role="tab" aria-selected={on} {...it.props} className={`${on ? 'on' : ''}${it.props?.className ? ` ${it.props.className}` : ''}`} onClick={(e) => { it.props?.onClick?.(e); onChange(it.key); }}>
+            {it.label}
+            {it.count !== undefined && <span className="n">{it.count}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

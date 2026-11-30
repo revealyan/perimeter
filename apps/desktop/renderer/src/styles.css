@@ -202,20 +202,29 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .empty h2 { margin: 0; font-weight: 600; }
 .empty p { margin: 0; }
 
-/* ── сайдбар ─────────────────────────────────────────────── */
+/* ── сайдбар («Смесь»: палитра, действия, фильтр сред, проекты сверху) ────── */
 .sidebar { width: var(--sidebar-w); flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--bg); padding: 16px 12px 8px; gap: 8px; }
-.side-head { display: flex; align-items: center; gap: 8px; }
-.side-title { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
-.side-title-btn { display: inline-flex; align-items: center; gap: 6px; background: none; border: none; padding: 4px; margin-left: -4px; border-radius: var(--radius); cursor: pointer; min-width: 0; font-size: 14px; font-weight: 600; }
-.side-title-btn:hover { background: var(--surface); }
-.side-title-btn .icon { color: var(--dim); }
-.side-title-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.side-count { color: var(--dim); font-size: var(--fs); white-space: nowrap; }
-.side-filter { top: calc(100% + 4px); left: 0; width: 280px; }
-.side-search { width: 100%; background: var(--code); color: var(--fg); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; font: inherit; outline: none; }
-.side-search:focus { border-color: var(--accent); }
+/* палитра поиска (Ctrl K): выглядит как поле, это кнопка */
+.side-palette { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 6px 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--dim); font: inherit; font-size: var(--fs-sm); cursor: pointer; text-align: left; }
+.side-palette:hover { border-color: var(--line-strong); color: var(--fg-2); }
+.side-palette-ph { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-palette kbd { border: 1px solid var(--line); border-radius: 4px; padding: 2px 5px; background: var(--raised); }
+.side-actions { display: flex; gap: 6px; align-items: stretch; }
+.ui-btn.side-new { flex: 1; min-width: 0; justify-content: flex-start; height: 30px; padding: 0 8px 0 10px; }
+.ui-btn .kbd-hint { margin-left: auto; font: 500 var(--fs-xs)/1 var(--mono); color: var(--accent-fg); opacity: 0.8; border: 1px solid color-mix(in srgb, var(--accent-fg) 40%, transparent); border-radius: 4px; padding: 2px 5px; }
+.ui-btn.side-newproj { width: 30px; height: 30px; padding: 0; justify-content: center; flex: none; }
+/* фильтр сред: ряд равных сегментов; сегмент другой среды — зона сброса переноса (T-ряд) */
+.ui-seg { display: flex; width: 100%; gap: 2px; padding: 2px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); }
+.ui-seg button { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 24px; padding: 0 8px; border: none; border-radius: 6px; background: transparent; color: var(--dim); font: 500 var(--fs-sm) var(--font); cursor: pointer; white-space: nowrap; overflow: hidden; }
+.ui-seg button:hover { color: var(--fg); background: var(--hover); }
+.ui-seg button.on { background: var(--raised); color: var(--fg); }
+.ui-seg button .n { color: var(--dim); font-size: var(--fs-xs); }
+.ui-seg button.drop { outline: 2px dashed var(--accent); outline-offset: -2px; background: var(--accent-soft); color: var(--accent-hi); }
+.ui-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .side-scroll { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -12px; padding: 4px 12px 8px; display: flex; flex-direction: column; gap: 8px; }
 .side-empty { font-size: var(--fs-sm); color: var(--dim); padding: 4px; }
+.side-foot { flex: none; margin: 0 -12px; padding: 4px 12px 0; border-top: 1px solid var(--line); }
+.side-foot .archive-toggle { padding: 6px 4px; font-size: var(--fs); }
 
 .env-head {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; padding: 0 8px; flex: none;
@@ -223,17 +232,21 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 }
 .env-head:hover { background: var(--surface); }
 .env-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.env-offline { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 30px; font-size: var(--fs-sm); min-width: 0; }
-.env-offline .link-btn { font-size: var(--fs-sm); white-space: nowrap; flex: none; }
-.env-off { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.env-off.wrap { white-space: normal; overflow-wrap: anywhere; }
-/* S1: секция среды — шапка + строки по статусу без заголовков групп */
-.env-section { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
-.env-rows { display: flex; flex-direction: column; gap: 4px; }
-.env-rows.off { opacity: 0.55; }
-.env-rows .sync-banner { margin-bottom: 4px; }
-/* T-ряд: строку тащат в секцию другой среды — зона сброса (S1) */
-.env-rows.drop { outline: 2px dashed var(--accent); outline-offset: -4px; border-radius: var(--radius); background: var(--accent-soft); }
+.env-offline { display: flex; align-items: baseline; gap: 8px; padding: 2px 4px; font-size: var(--fs-sm); min-width: 0; }
+.env-offline .link-btn { font-size: var(--fs-sm); white-space: nowrap; flex: none; margin-left: auto; }
+.env-offline .link-btn + .link-btn { margin-left: 0; }
+.env-off { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+/* «Смесь»: проекты сверху — группы через все среды; строки отступом под квадрат проекта */
+.pgroups { display: flex; flex-direction: column; gap: 8px; }
+.pgroups .pgroup + .pgroup { margin-top: 0; }
+.pgroup .srow { margin-left: 18px; padding: 5px 6px 5px 8px; }
+.pgroup .srow.sub { margin-left: 36px; }
+.pgroup .srow-sub { padding-left: 16px; }
+.pgroup .srow-progress { margin-left: 16px; }
+/* «Вне Perimeter»: сессии Claude Code напрямую — строка над архивом */
+.foreign-row { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: none; padding: 6px 8px; border-radius: var(--radius); color: var(--fg-2); font: inherit; font-size: var(--fs); cursor: pointer; text-align: left; }
+.foreign-row:hover { background: var(--surface); color: var(--fg); }
+.foreign-row .icon:first-child { color: var(--accent-hi); }
 /* T2: отметка о переезде в начале ленты */
 .feed-moved {
   display: flex; align-items: center; gap: 8px; padding: 8px 12px; margin-bottom: 12px;
@@ -307,11 +320,14 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .srow { display: flex; flex-direction: column; gap: 4px; padding: 8px; border-radius: var(--radius); cursor: pointer; outline-offset: -2px; }
 .srow:hover { background: var(--surface); }
 .srow.active { background: var(--hover); }
-.srow-ico { display: flex; color: var(--dim); }
-.srow.g-working .srow-ico { color: var(--info); }
-.srow.g-ready .srow-ico { color: var(--ok); }
-.srow.g-fresh .srow-ico { color: var(--accent-hi); }
-.srow.st-error .srow-ico { color: var(--err); }
+/* точка состояния строки («Смесь»: состояние — точкой и временем, подпись — в подсказке) */
+.srow-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--dim); }
+.srow.g-working .srow-dot { background: var(--info); }
+.srow.g-ready .srow-dot { background: var(--ok); }
+.srow.g-fresh .srow-dot { background: var(--accent-hi); }
+.srow.g-cold .srow-dot { background: var(--line-strong); }
+.srow.st-error .srow-dot { background: var(--err); }
+.srow.off { opacity: 0.55; }
 .srow-head .ptag { flex: none; max-width: 40%; }
 .srow-action { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; color: var(--fg-2); }
 .srow-progress, .thin-progress { height: 2px; margin: 4px 0 0 24px; border-radius: 2px; background: var(--line); overflow: hidden; position: relative; }
@@ -320,9 +336,6 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .srow.archived .srow-name { color: var(--dim); font-weight: 400; }
 .archive-toggle { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: none; padding: 6px 8px; border-radius: var(--radius); color: var(--fg-2); cursor: pointer; }
 .archive-toggle:hover { background: var(--surface); }
-/* чужие сессии Claude Code (были до Perimeter): строка над архивом */
-.foreign-toggle { color: var(--accent-hi); }
-.foreign-note { padding: 0 8px 4px 30px; font-size: var(--fs-xs); line-height: 1.35; }
 /* поиск: галки и действие «в проект» */
 .ss-row { position: relative; }
 .ss-pick { position: absolute; left: 10px; top: 9px; width: 14px; height: 14px; border: 1.5px solid var(--line-strong); border-radius: 3px; background: var(--surface); flex: none; }
@@ -1107,8 +1120,11 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 /* ── группы проектов внутри среды (как в Claude Code Desktop) ─────── */
 .pgroup { display: flex; flex-direction: column; gap: 2px; }
 .pgroup + .pgroup { margin-top: 6px; }
-.pgroup-head { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px 0 8px; border-radius: var(--radius); font-size: var(--fs-sm); color: var(--fg-2); cursor: pointer; user-select: none; }
-.pgroup-head:hover { background: var(--hover); color: var(--fg); }
+.pgroup-head { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 4px 0 8px; border-radius: var(--radius); font-size: var(--fs); font-weight: 600; color: var(--fg); cursor: pointer; user-select: none; }
+.pgroup-head:hover { background: var(--hover); }
+.pgroup-sq { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.pgroup-sq.none { background: var(--line-strong); }
+.pgroup-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pgroup-head:focus-visible { outline: 1px solid var(--accent); }
 .pgroup-head .spacer { flex: 1; }
 .pgroup-count { font-size: var(--fs-xs); color: var(--dim); }

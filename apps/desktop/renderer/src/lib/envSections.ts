@@ -1,5 +1,6 @@
-// Сайдбар S1 «Среды секциями»: обе среды в одном списке. Сверху общий «Ждут тебя» (с меткой среды),
-// ниже — секция на каждую среду (строки по статусу, без заголовков групп), внизу общий архив.
+// Сайдбар: обе среды в одном списке. Сверху общий «Ждут тебя» (с меткой среды), внизу общий архив.
+// «Смесь» (шаг 4): проекты сверху — группы по имени через все среды (mergedProjectGroups), среда — меткой
+// на строке и фильтром; layoutEnvs собирает строки по средам (ждущие, воркеры под родителем, архив) до группировки.
 // Чистые функции без React.
 import type { EnvId, ProjectInfo } from '../supervisor';
 import { groupOf, orderAt, type GroupId, type SessionLike } from './sessionGroups';
@@ -89,22 +90,25 @@ export function layoutEnvs<T extends SessionLike>(inputs: Array<EnvInput<T>>, fi
 }
 
 /** Проекты обеих сред одним списком по имени (без учёта регистра): где какой есть. */
-export function mergeProjects(lists: Array<{ env: EnvId; projects: ProjectInfo[] }>): Array<{ name: string; envs: EnvId[]; paths: Partial<Record<EnvId, string>> }> {
-  const out = new Map<string, { name: string; envs: EnvId[]; paths: Partial<Record<EnvId, string>> }>();
+export function mergeProjects(lists: Array<{ env: EnvId; projects: ProjectInfo[] }>): MergedProject[] {
+  const out = new Map<string, MergedProject>();
   for (const { env, projects } of lists) {
     for (const p of projects) {
       const k = norm(p.name);
       let e = out.get(k);
       if (!e) {
-        e = { name: p.name.trim(), envs: [], paths: {} };
+        e = { name: p.name.trim(), envs: [], paths: {}, ids: {} };
         out.set(k, e);
       }
       if (!e.envs.includes(env)) e.envs.push(env);
       e.paths[env] ??= p.path;
+      e.ids[env] ??= p.id;
     }
   }
   return [...out.values()];
 }
+
+export interface MergedProject { name: string; envs: EnvId[]; paths: Partial<Record<EnvId, string>>; /** id проекта в каждой среде (для «+»: новая сессия в проекте) */ ids: Partial<Record<EnvId, string>> }
 
 // ─── группы по проектам внутри среды (как в Claude Code Desktop) ─────────────
 
@@ -145,6 +149,56 @@ export function projectGroups<T extends SessionLike & { lastActivity: number }>(
   for (const g of groups.values()) g.rows.sort((a, b) => orderAt(b.s) - orderAt(a.s));
   return [...groups.values()].sort((a, b) => {
     if ((a.projectId === null) !== (b.projectId === null)) return a.projectId === null ? 1 : -1; // «без проекта» — в конце
+    if (b.latest !== a.latest) return b.latest - a.latest;
+    return (a.name ?? '').localeCompare(b.name ?? '', 'ru');
+  });
+}
+
+// ─── «Смесь»: проекты сверху, среда — меткой на строке ──────────────────────
+
+export interface MergedGroup<T> {
+  /** нормализованное имя проекта; '' — без проекта (или проект удалён) */
+  key: string;
+  name: string | null;
+  /** id проекта по средам — для «+» (новая сессия в проекте) */
+  ids: Partial<Record<EnvId, string>>;
+  rows: Array<Tagged<T> & { group: GroupId }>;
+  /** последняя активность в группе (0 — сессий нет) */
+  latest: number;
+}
+
+/**
+ * Строки секций обеих сред — группами по ИМЕНИ проекта (среды связаны по имени): со свежей активностью выше,
+ * внутри — работающие, затем свежие; «без проекта» — последней. includeEmpty — и проекты без сессий (у них «+»).
+ */
+export function mergedProjectGroups<T extends SessionLike>(
+  sections: Array<EnvSection<T>>,
+  projectName: (env: EnvId, s: T) => string | undefined,
+  projects: MergedProject[],
+  opts: { includeEmpty?: boolean } = {},
+): Array<MergedGroup<T>> {
+  const byName = new Map(projects.map((p) => [norm(p.name), p]));
+  const groups = new Map<string, MergedGroup<T>>();
+  for (const sec of sections) {
+    for (const r of sec.rows) {
+      const name = projectName(sec.env, r.s);
+      const k = name === undefined ? '' : norm(name);
+      const p = byName.get(k);
+      let g = groups.get(k);
+      if (!g) {
+        g = { key: k, name: p?.name ?? name?.trim() ?? null, ids: { ...(p?.ids ?? {}) }, rows: [], latest: 0 };
+        groups.set(k, g);
+      }
+      g.rows.push({ env: sec.env, s: r.s, group: r.group });
+      g.latest = Math.max(g.latest, orderAt(r.s));
+    }
+  }
+  if (opts.includeEmpty) {
+    for (const p of projects) if (!groups.has(norm(p.name))) groups.set(norm(p.name), { key: norm(p.name), name: p.name, ids: p.ids, rows: [], latest: 0 });
+  }
+  for (const g of groups.values()) g.rows.sort((a, b) => sectionRank(a.group) - sectionRank(b.group) || orderAt(b.s) - orderAt(a.s));
+  return [...groups.values()].sort((a, b) => {
+    if ((a.key === '') !== (b.key === '')) return a.key === '' ? 1 : -1; // «без проекта» — в конце
     if (b.latest !== a.latest) return b.latest - a.latest;
     return (a.name ?? '').localeCompare(b.name ?? '', 'ru');
   });

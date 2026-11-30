@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { layoutEnvs, mergeProjects, projectGroups } from './envSections';
+import { layoutEnvs, mergeProjects, mergedProjectGroups, projectGroups } from './envSections';
 
 type S = { id: string; name: string; state: string; archived?: boolean; lastActivity: number; sortAt?: number; permissions: never[] | Array<{ requestId: string; toolName: string; input: unknown; at: number }>; items: Array<{ id: string; kind: 'text'; data: Record<string, unknown> }>; projectId?: string; lastResult?: undefined; parentSessionId?: string; waking?: number };
 const mk = (id: string, state: string, t: number, o: Partial<S> = {}): S => ({ id, name: id, state, lastActivity: t, permissions: [], items: [], ...o });
@@ -94,15 +94,42 @@ describe('layoutEnvs — воркеры делегирования', () => {
 });
 
 describe('mergeProjects', () => {
-  it('один проект в двух средах — одна запись с путями обеих', () => {
+  it('один проект в двух средах — одна запись с путями и id обеих', () => {
     const m = mergeProjects([
       { env: 'vps', projects: [{ id: '1', name: 'perimeter', path: '/opt/perimeter' }, { id: '2', name: 'конвейер', path: '/opt/pipeline' }] },
       { env: 'local', projects: [{ id: '3', name: 'Perimeter ', path: 'C:\\devs\\perimeter' }] },
     ]);
     expect(m).toEqual([
-      { name: 'perimeter', envs: ['vps', 'local'], paths: { vps: '/opt/perimeter', local: 'C:\\devs\\perimeter' } },
-      { name: 'конвейер', envs: ['vps'], paths: { vps: '/opt/pipeline' } },
+      { name: 'perimeter', envs: ['vps', 'local'], paths: { vps: '/opt/perimeter', local: 'C:\\devs\\perimeter' }, ids: { vps: '1', local: '3' } },
+      { name: 'конвейер', envs: ['vps'], paths: { vps: '/opt/pipeline' }, ids: { vps: '2' } },
     ]);
+  });
+});
+
+describe('mergedProjectGroups — «Смесь»: проекты сверху, среды вместе', () => {
+  const nameOf = (env: string, s: S) => (s.projectId ? names[s.projectId] : undefined);
+  const projects = mergeProjects([
+    { env: 'vps', projects: [{ id: 'p1', name: 'perimeter', path: '/a' }, { id: 'p2', name: 'конвейер', path: '/b' }] },
+    { env: 'local', projects: [{ id: 'L1', name: 'Perimeter', path: 'C:\\a' }, { id: 'L2', name: 'лендинг', path: 'C:\\c' }] },
+  ]);
+  it('проект двух сред — одна группа (id по средам); внутри работающие, затем по давности', () => {
+    const g = mergedProjectGroups(layoutEnvs(inputs).sections, nameOf, projects);
+    expect(g.map((x) => x.name)).toEqual(['perimeter', 'конвейер']);
+    expect(g[0]!.rows.map((r) => [r.env, r.s.id])).toEqual([['vps', 'деплой'], ['local', 'readme']]);
+    expect(g[0]!.ids).toEqual({ vps: 'p1', local: 'L1' });
+    expect(g[1]!.rows.map((r) => r.s.id)).toEqual(['метрики', 'ролики']);
+  });
+  it('includeEmpty — проект без сессий тоже (для «+»), после активных', () => {
+    const g = mergedProjectGroups(layoutEnvs(inputs).sections, nameOf, projects, { includeEmpty: true });
+    expect(g.map((x) => x.name)).toEqual(['perimeter', 'конвейер', 'лендинг']);
+    expect(g[2]!.rows).toHaveLength(0);
+  });
+  it('без проекта и удалённый проект — последняя группа (key ""), свежие сверху', () => {
+    const l = layoutEnvs([{ env: 'vps', sessions: [mk('x', 'idle', 5, { items: done }), mk('y', 'idle', 7, { projectId: 'нет-такого', items: done }), mk('z', 'idle', 3, { projectId: 'p1' })], projectName: (s) => (s.projectId === 'p1' ? 'perimeter' : undefined) }]);
+    const g = mergedProjectGroups(l.sections, (env, s) => (s.projectId === 'p1' ? 'perimeter' : undefined), projects);
+    expect(g.map((x) => x.key)).toEqual(['perimeter', '']);
+    expect(g[1]!.name).toBeNull();
+    expect(g[1]!.rows.map((r) => r.s.id)).toEqual(['y', 'x']);
   });
 });
 
