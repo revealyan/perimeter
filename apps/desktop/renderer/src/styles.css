@@ -1042,7 +1042,6 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 ::-webkit-scrollbar-track { background: transparent; }
 
 /* ── настройки: аккаунты (модели, усилие, ultracode) ───────── */
-.modal.settings { width: 640px; max-height: 88vh; overflow-y: auto; }
 .accounts > .seg { align-self: flex-start; margin-bottom: 4px; }
 .acct { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); padding: 12px; margin-top: 8px; }
 .acct-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -1182,24 +1181,9 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .ps-missing .ps-row, .ps-orphans .ps-actions { padding-left: 0; padding-right: 0; }
 
 /* ─── настройки: две панели — слева «Общие» и подключения, справа страница ─── */
-.modal.settings.two-pane { width: 880px; max-width: 94vw; height: 80vh; max-height: 88vh; padding: 0; display: flex; overflow: hidden; }
-.st-nav { width: 224px; flex: none; display: flex; flex-direction: column; gap: 4px; padding: 20px 12px; background: var(--bg); overflow-y: auto; }
-.st-nav .modal-title { padding: 0 8px; margin-bottom: 12px; }
-.st-nav-title { font-size: var(--fs-xs); color: var(--dim); text-transform: uppercase; letter-spacing: 0.04em; padding: 16px 8px 4px; }
-.st-nav-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 8px; background: none; border: none; border-radius: var(--radius); color: var(--fg-2); cursor: pointer; font: inherit; text-align: left; }
-.st-nav-item:hover { background: var(--surface); color: var(--fg); }
-.st-nav-item.on { background: var(--surface); color: var(--fg); }
-.st-nav-item.add { color: var(--accent-hi); margin-top: 4px; }
-.st-nav-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot-off { background: var(--line-strong); }
-.st-body { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 20px 24px; overflow-y: auto; }
 .st-h { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; margin: 0 0 12px; min-height: 28px; }
-.st-status { font-size: var(--fs-sm); font-weight: 400; }
-.st-toggle { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm); font-weight: 400; color: var(--fg-2); cursor: pointer; }
-.st-toggle input { accent-color: var(--accent); margin: 0; }
 .st-sub { font-size: var(--fs-sm); margin: -4px 0 16px; }
-.st-tabs { align-self: flex-start; margin-bottom: 16px; }
-.st-actions { margin-top: auto; padding-top: 16px; }
 .conn-form { display: flex; flex-direction: column; }
 .conn-form .field-row .field.grow2 { flex: 2; }
 .conn-form-actions { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
@@ -1207,13 +1191,8 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .link-btn.danger { color: var(--err); }
 
 /* ─── «Supervisor на сервере» в настройках подключения (установщик, АДР 004) ─── */
-.srv-box { display: flex; flex-direction: column; gap: 6px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
-.srv-head { display: flex; align-items: center; gap: 8px; }
-.srv-head .spacer { flex: 1; }
-.srv-title { font-weight: 600; }
 .srv-line { font-size: var(--fs-sm); }
 .srv-user { margin: 6px 0 0; max-width: 360px; }
-.srv-box .conn-form-actions { margin-top: 6px; }
 .srv-log { margin: 6px 0 0; max-height: 180px; overflow: auto; padding: 8px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); font-size: var(--fs-xs); line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
 
 /* ─── сайдбар: кнопки «+ сессия / + проект» в шапке подключения — по наведению ─── */
@@ -1450,12 +1429,6 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .usage-mini .tone-warn .mono { color: var(--warn); }
 .usage-mini .tone-err .mono { color: var(--err); }
 /* возможности сервера (группы): git · терминал · браузер · docker */
-.srv-features { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
-.srv-feat-title { font-weight: 600; margin-bottom: 2px; }
-.srv-feat { display: grid; grid-template-columns: 18px 1fr auto; gap: 8px; align-items: start; font-size: var(--fs-sm); line-height: 1.45; }
-.srv-feat > input, .srv-feat > .dot { margin-top: 4px; justify-self: center; }
-.srv-feat-why { display: block; }
-.srv-feat-state { white-space: nowrap; }
 /* обновление приложения */
 .sb-update { color: var(--accent-fg); background: var(--accent); border-radius: 4px; padding: 0 8px; font-weight: 600; }
 .update-row .field-inline { align-items: center; gap: 10px; }
@@ -1639,3 +1612,64 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 /* интерфейс упал: граница ошибки у корня (components/ErrorBoundary.tsx) */
 .fatal { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 40px; text-align: center; }
 .fatal pre { margin: 0; max-width: 640px; white-space: pre-wrap; color: var(--dim); font-size: var(--fs-sm); }
+
+/* ── настройки страницей («Смесь», экраны 07–10) ──────────────────────────── */
+.work.settings { flex-direction: column; }
+.spage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.spage-head { display: flex; align-items: center; gap: 12px; height: 50px; padding: 0 20px; border-bottom: 1px solid var(--line); flex: none; }
+.spage-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.spage-env { min-width: 140px; }
+.spage-tabs { display: flex; gap: 4px; padding: 0 20px; border-bottom: 1px solid var(--line); flex: none; overflow-x: auto; }
+.spage-tab { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 10px; border: none; background: none; color: var(--fg-2); font: inherit; font-size: var(--fs); border-bottom: 2px solid transparent; cursor: pointer; white-space: nowrap; }
+.spage-tab:hover { color: var(--fg); }
+.spage-tab.on { color: var(--fg); border-bottom-color: var(--accent); }
+.spage-tab:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.spage-body { flex: 1; min-height: 0; overflow: auto; padding: 20px 24px 28px; }
+.spage-body > * { max-width: 880px; margin: 0 auto; }
+.spage-lead h3 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
+.spage-lead p { margin: 0 0 16px; }
+.spage-form { display: flex; flex-direction: column; gap: 14px; }
+.spage-form > .seg { max-width: 420px; }
+.spage-foot { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+.ui-btn.icon-only { width: 28px; padding: 0; justify-content: center; }
+/* Серверы: список карточек + карточка выбранного */
+.sv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+.sv-list { display: flex; flex-direction: column; gap: 8px; }
+.sv-card { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); font: inherit; cursor: pointer; }
+.sv-card:hover { background: var(--hover); }
+.sv-card.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.sv-card.off { opacity: 0.7; }
+.sv-card-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.sv-card-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sv-card-sub { font-size: var(--fs-sm); padding-left: 26px; }
+.sv-card-add { flex-direction: row; align-items: center; justify-content: center; color: var(--fg-2); }
+.sv-detail { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); min-width: 0; }
+.sv-detail-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.sv-detail-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.sv-addr { font-size: var(--fs-sm); }
+.sv-row { display: flex; align-items: center; gap: 10px; min-height: 28px; flex-wrap: wrap; }
+.sv-row-label { color: var(--fg-2); min-width: 80px; }
+.sv-row-body { flex: 1; min-width: 0; }
+.sv-caps { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.sv-cap { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.sv-cap > .icon { color: var(--fg-2); flex: none; }
+.sv-cap-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.sv-cap-body b { font-weight: 600; }
+.sv-cap-body .dim { font-size: var(--fs-sm); }
+.sv-cap-why { flex-basis: 100%; font-size: var(--fs-sm); padding-left: 26px; }
+.sv-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.sv-edit { border-top: 1px solid var(--line); padding-top: 10px; }
+/* Новый сервер: форма + план из шести шагов */
+.sv-new-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+.sv-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.sv-step { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.sv-step:last-child { border-bottom: none; }
+.sv-step-n { width: 22px; height: 22px; border-radius: 50%; flex: none; display: grid; place-items: center; font-size: var(--fs-sm); font-weight: 600; border: 1px solid var(--line-strong); color: var(--dim); }
+.sv-step.is-run .sv-step-n { border-color: var(--accent); color: var(--accent-hi); }
+.sv-step.is-done .sv-step-n { background: var(--ok); border-color: var(--ok); color: #fff; }
+.sv-step-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.sv-step-body b { font-weight: 600; }
+.sv-step-body .dim { font-size: var(--fs-sm); }
+.sv-step.is-wait .sv-step-body b { color: var(--fg-2); }
+.sv-new-side { display: flex; flex-direction: column; gap: 10px; }
+.sv-new-actions { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); }

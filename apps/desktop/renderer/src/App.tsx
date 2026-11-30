@@ -3,7 +3,7 @@ import { Sidebar } from './components/Sidebar';
 import { NewSession } from './components/NewSession';
 import { NewProjectDialog } from './components/NewProjectDialog';
 import { SessionHeader } from './components/SessionHeader';
-import { SettingsDialog } from './components/SettingsDialog';
+import { SettingsPage } from './components/settings/SettingsPage';
 import { SyncDialog } from './components/SyncDialog';
 import { TransferDialog } from './components/TransferDialog';
 import { Feed } from './components/Feed';
@@ -419,7 +419,13 @@ export default function App() {
         return p ? <AddAccountDialog client={c} env={loginFor.env} loginProfile={p} onClose={() => setLoginFor(null)} /> : null;
       })()}
       {search !== false && <SessionSearch clients={clients} envs={enabled} foreignFirst={search.foreign} onOpen={(env, sid) => selectSession(env, sid)} onClose={() => setSearch(false)} />}
-      {showSettings !== false && <SettingsDialog clients={clients} {...(typeof showSettings === 'string' ? { initial: showSettings } : {})} composerStyle={composerStyle} onComposerStyle={setComposerStyle} onClose={() => setShowSettings(false)} />}
+      {/* настройки — страницей в рабочей области («Смесь»): сайдбар и строка статуса остаются */}
+      {showSettings !== false ? (
+        <div className="work settings">
+          <SettingsPage clients={clients} {...(typeof showSettings === 'string' ? { initial: showSettings } : {})} composerStyle={composerStyle} onComposerStyle={setComposerStyle} onClose={() => setShowSettings(false)} />
+          {statusBar}
+        </div>
+      ) : (
       <div className={`work ${panel.open && !full && panel.dock !== 'floating' ? `with-${panel.dock}` : ''}`} ref={workRef}>
         <main className="center" hidden={full}>
           {draft
@@ -501,6 +507,7 @@ export default function App() {
           />
         )}
       </div>
+      )}
       {full && (
         <div className="full-foot">
           {active && <PendingBar session={active} client={client} onOpenFeed={() => setPanel((s) => ({ ...s, fullscreen: false }))} />}

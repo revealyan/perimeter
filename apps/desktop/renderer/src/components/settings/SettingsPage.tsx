@@ -1,0 +1,94 @@
+// Настройки страницей в рабочей области («Смесь», экраны 07–10): шапка «Настройки» + селектор сервера, вкладки
+// Серверы · Аккаунты и модели · Окружение · Переезд · Общие. Сервер во вкладке — выбранный в селекторе
+// (и карточка в «Серверах» — тот же). Esc закрывает. Раньше было модальным окном с навигацией слева.
+import { useEffect, useState } from 'react';
+import type { ClientSet, EnvId } from '../../supervisor';
+import { envLabel } from '../../supervisor';
+import { connections } from '../../connections';
+import { useEscape } from '../ui';
+import { Icon, type IconName } from '../Icon';
+import { ServersSettings } from './ServersSettings';
+import { GeneralSettings } from './GeneralSettings';
+import { AccountsSettings } from '../AccountsSettings';
+import { EnvPage } from '../EnvPage';
+import { McpSettings } from '../McpSettings';
+import { ProjectsSettings } from '../ProjectsSettings';
+import { MigrateTab } from '../MigrateTab';
+import type { ComposerStyle } from '../../lib/composerModel';
+
+type Tab = 'servers' | 'accounts' | 'env' | 'migrate' | 'general';
+const TABS: Array<{ id: Tab; label: string; icon: IconName }> = [
+  { id: 'servers', label: 'Серверы', icon: 'server' },
+  { id: 'accounts', label: 'Аккаунты и модели', icon: 'bot' },
+  { id: 'env', label: 'Окружение', icon: 'gauge' },
+  { id: 'migrate', label: 'Переезд', icon: 'arrowLeftRight' },
+  { id: 'general', label: 'Общие', icon: 'settings' },
+];
+
+export function SettingsPage({ clients, initial, composerStyle, onComposerStyle, onClose }: {
+  clients: ClientSet;
+  /** открыть сразу на сервере / «Новый сервер» */
+  initial?: EnvId | 'add';
+  composerStyle: ComposerStyle;
+  onComposerStyle: (v: ComposerStyle) => void;
+  onClose: () => void;
+}) {
+  useEscape(onClose);
+  const [, tick] = useState(0);
+  useEffect(() => connections.subscribe(() => tick((t) => t + 1)), []);
+  const list = [...connections.list.filter((c) => c.kind === 'vps'), ...connections.list.filter((c) => c.kind === 'local')];
+  const [tab, setTab] = useState<Tab>(initial ? 'servers' : 'general');
+  /** сервер в селекторе шапки; «Серверы» — та же выборка, 'new' — новый сервер */
+  const [env, setEnv] = useState<EnvId | 'new'>(initial === 'add' ? 'new' : initial && list.some((c) => c.id === initial) ? initial : list[0]?.id ?? 'new');
+  const selConn = list.find((c) => c.id === env);
+
+  return (
+    <section className="spage" aria-label="Настройки">
+      <header className="spage-head">
+        <h2>Настройки</h2>
+        {list.length > 0 && (
+          <select className="ui-select spage-env" value={env} aria-label="Сервер" onChange={(e) => setEnv(e.target.value as EnvId | 'new')}>
+            {list.map((c) => <option key={c.id} value={c.id}>{envLabel(c.id)}</option>)}
+            {tab === 'servers' && <option value="new">Новый сервер…</option>}
+          </select>
+        )}
+        <span className="spacer" />
+        <button type="button" className="ui-btn ghost" onClick={onClose} aria-label="Закрыть настройки" data-tip="Закрыть (Esc)"><Icon name="x" size={14} /></button>
+      </header>
+      <nav className="spage-tabs" role="tablist">
+        {TABS.map((t) => (
+          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} className={`spage-tab ${tab === t.id ? 'on' : ''}`} onClick={() => setTab(t.id)}>
+            <Icon name={t.icon} size={14} /> {t.label}
+          </button>
+        ))}
+      </nav>
+      <div className="spage-body">
+        {tab === 'servers' && (
+          <ServersSettings
+            clients={clients}
+            conns={list}
+            selected={env}
+            onSelect={setEnv}
+            onMigrate={(e) => { setEnv(e); setTab('migrate'); }}
+            onAccounts={(e) => { setEnv(e); setTab('accounts'); }}
+          />
+        )}
+        {tab === 'accounts' && selConn && <AccountsSettings clients={clients} envs={[selConn.id]} initialEnv={selConn.id} />}
+        {tab === 'env' && selConn && (
+          <div className="spage-form">
+            <EnvPage clients={clients} conns={[selConn]} />
+            {clients.get(selConn.id).status === 'live' && (
+              <>
+                <div className="ui-card"><div className="ui-h"><span>MCP</span></div><McpSettings client={clients.get(selConn.id)} /></div>
+                <div className="ui-card"><div className="ui-h"><span>Проекты</span></div><ProjectsSettings clients={clients} envs={[selConn.id]} initialEnv={selConn.id} /></div>
+              </>
+            )}
+          </div>
+        )}
+        {tab === 'migrate' && selConn && <MigrateTab clients={clients} conns={list} here={selConn.id} />}
+        {tab === 'general' && <GeneralSettings composerStyle={composerStyle} onComposerStyle={onComposerStyle} />}
+      </div>
+    </section>
+  );
+}
+
