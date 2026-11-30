@@ -58,6 +58,10 @@ export default function App() {
   const [showSettings, setShowSettings] = useState<boolean | EnvId | 'add' | SettingsTab>(false);
   /** страница уведомлений в рабочей области (колокольчик в строке статуса) */
   const [showNotes, setShowNotes] = useState(false);
+  // поиск сессий (Ctrl+K); foreign — открыть сразу «вне Perimeter» (из уведомления фонового поиска)
+  const [search, setSearch] = useState<false | { foreign: boolean }>(false);
+  /** страницы поверх рабочей области (настройки, уведомления) закрыть: Esc или уход куда-то — сессия, новая сессия */
+  const closePages = () => { setShowSettings(false); setShowNotes(false); };
   /** синк проектов открыт для этой среды */
   const [syncEnv, setSyncEnv] = useState<EnvId | null>(null);
   /** перенос сессии (T-ряд): диалог открыт для этой сессии; done — тост с отменой */
@@ -117,6 +121,7 @@ export default function App() {
   const recentRef = useRef<Array<{ env: EnvId; sid: string }>>([]);
   const selectSession = (env: EnvId, id: string) => {
     setDraft(null); // открыли сессию — черновик новой закрывается
+    closePages(); // и страницы настроек/уведомлений — ушли смотреть сессию
     recentRef.current = [{ env, sid: id }, ...recentRef.current.filter((x) => !(x.env === env && x.sid === id))].slice(0, 12);
     clients.get(env).select(id);
     setActiveEnv(env);
@@ -137,6 +142,7 @@ export default function App() {
     return true;
   };
   const openCreate = (env?: EnvId, projectId?: string | null) => {
+    closePages(); // форма новой сессии живёт в рабочей области — под страницей настроек её не видно
     setDraft({ env: env ?? activeEnv, ...(projectId !== undefined ? { projectId } : {}) });
   };
   const activeEnvRef = useRef(activeEnv);
@@ -263,18 +269,24 @@ export default function App() {
   const active = client.activeId ? client.sessions.get(client.activeId) : undefined;
   const modal = showSettings !== false || syncEnv !== null || newProject !== null;
   useEffect(() => { setSelectedFile(null); }, [active?.id]);
+  // страницы поверх рабочей области (настройки, уведомления): Esc закрывает (окно слушает после document и React —
+  // диалог поверх страницы распоряжается Esc сам); уход куда-то (сессия в сайдбаре, Ctrl+N) закрывает selectSession/openCreate
+  const pages = showSettings !== false || showNotes;
+  const pageBlocked = syncEnv !== null || newProject !== null || search !== false;
+  const toggleSettings = () => { setShowNotes(false); setShowSettings((v) => (v === false ? true : false)); };
+  const toggleNotes = () => { setShowSettings(false); setShowNotes((v) => !v); };
 
   // горячие клавиши: свежие значения — через ref, слушатель один
-  const latest = useRef({ active, modal, panel, envs: enabled, clients });
-  latest.current = { active, modal, panel, envs: enabled, clients };
+  const latest = useRef({ active, modal, panel, envs: enabled, clients, pages, pageBlocked, toggleSettings });
+  latest.current = { active, modal, panel, envs: enabled, clients, pages, pageBlocked, toggleSettings };
   const jumpToWaitingRef = useRef(jumpToWaiting);
   jumpToWaitingRef.current = jumpToWaiting;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const { active: a, modal: m, panel: p } = latest.current;
+      const { active: a, modal: m, panel: p, pages: pg, pageBlocked } = latest.current;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
         if (e.code === 'KeyN') { e.preventDefault(); setDraft((d) => d ?? { env: activeEnvRef.current }); return; }
-        if (e.code === 'Comma' || e.key === ',') { e.preventDefault(); setShowSettings(true); return; }
+        if (e.code === 'Comma' || e.key === ',') { e.preventDefault(); latest.current.toggleSettings(); return; }
         // Ctrl+Tab — прыжок на предыдущую сессию (стек последних; повтор возвращает обратно)
         if (e.key === 'Tab') {
           e.preventDefault();
@@ -287,6 +299,13 @@ export default function App() {
         if (e.code === 'KeyK') { e.preventDefault(); setSearch({ foreign: false }); return; }
         // Ctrl+J — к следующей ждущей («Ждут тебя» по всем средам)
         if (e.code === 'KeyJ') { e.preventDefault(); jumpToWaitingRef.current(); return; }
+      }
+      // Esc закрывает страницу поверх рабочей области. Слушатель окна идёт после document и React: диалог,
+      // который слушает раньше, либо поставил defaultPrevented, либо ещё открыт (pageBlocked) — не мешаем
+      if (e.key === 'Escape' && pg && !pageBlocked && !e.defaultPrevented && !document.querySelector('.modal')) {
+        e.preventDefault();
+        closePages();
+        return;
       }
       if (m) return;
       const hk = panelHotkey(e);
@@ -329,8 +348,6 @@ export default function App() {
   const openChange = (path: string) => { setSelectedFile(path); openTab('changes'); };
   /** Прокрутить ленту к элементу (из панели); на весь экран — сначала свернуть. */
   // автообновление supervisor'а на серверах (main): ход — тостом; готово/не вышло — само скрывается через 12 с
-  // поиск сессий (Ctrl+K); foreign — открыть сразу «вне Perimeter» (из уведомления фонового поиска)
-  const [search, setSearch] = useState<false | { foreign: boolean }>(false);
   // вход в аккаунт прямо из сайдбара (свой компьютер без рабочего аккаунта)
   const [loginFor, setLoginFor] = useState<{ env: EnvId; profile: string } | null>(null);
 
@@ -377,7 +394,7 @@ export default function App() {
       default: if (id.startsWith('settings:')) setShowSettings(id === 'settings:new-server' ? 'add' : (id.slice(9) as SettingsTab));
     }
   };
-  const statusBar = <StatusBar client={client} session={active} tunnel={connections.get(activeEnv)?.status === 'подключён' ? 'up' : connections.get(activeEnv)?.status ?? ''} onTab={openTab} onSettings={() => setShowSettings(true)} onNotes={() => setShowNotes(true)} />;
+  const statusBar = <StatusBar client={client} session={active} tunnel={connections.get(activeEnv)?.status === 'подключён' ? 'up' : connections.get(activeEnv)?.status ?? ''} onTab={openTab} onSettings={toggleSettings} onNotes={toggleNotes} />;
 
   return (
     <div className={`app ${full ? 'is-full' : ''}`}>

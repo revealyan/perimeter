@@ -442,6 +442,7 @@ export function retryPrompt(s: { items: FeedItem[] }): string | null {
   for (let i = s.items.length - 1; i >= 0; i--) {
     const it = s.items[i]!;
     if (isQueued(it)) continue; // ещё ждёт своей очереди — повторять нечего
+    if (it.kind === 'user' && it.data['taken'] === true) continue; // реплика из очереди, которую агент уже прочитал — повторять нечего
     if (it.kind === 'turn') {
       if (!turnFailed(it)) return null;
       continue;

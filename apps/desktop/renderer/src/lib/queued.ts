@@ -8,15 +8,29 @@ type Item = { id: string; kind: string; data: Record<string, unknown>; ts?: numb
 /** Реплика ещё ждёт, пока агент её возьмёт (лента держит такие внизу, под строкой активности). */
 export const isQueued = (it: Item): boolean => it.kind === 'user' && it.data['queued'] === true;
 
-/** Снять пометку «в очереди» и перевезти реплики в конец ленты — туда, где агент их прочитал. */
+/**
+ * Снять пометку «в очереди» и перевезти реплики туда, где агент их прочитал. Пока ждали, агент успел написать
+ * что-то по старому запросу — реплика должна стоять под этим ответом, а не над ним (владелец 26.11): во время хода
+ * это конец ленты. Если же после реплики ход уже закончился и пошли следующие (клиент узнал о взятии поздно —
+ * рестарт supervisor'а, обрыв), она встаёт в конец того хода: за итогом, перед следующим. Иначе реплика
+ * оказывалась внизу под чужими ответами и выглядела ожидающей (30.11: «в очереди всё ещё висит»).
+ */
 function take(s: { items: Item[] }, taken: Item[]): void {
   for (const it of taken) {
     delete it.data['queued'];
     delete it.data['queuedArmed'];
+    it.data['taken'] = true; // агент прочитал — не «реплика, на которую ход упал»
   }
   const rest = s.items.filter((it) => !taken.includes(it));
+  for (const it of [...taken].sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0))) {
+    const ts = it.ts ?? 0;
+    // граница следующего хода: итог хода (встаёт ЗА ним), реплика человека или строка сжатия (перед ними)
+    const i = rest.findIndex((x) => (x.ts ?? 0) > ts && (x.kind === 'turn' || x.kind === 'compact' || (x.kind === 'user' && !isQueued(x))));
+    if (i < 0) rest.push(it);
+    else rest.splice(rest[i]!.kind === 'turn' ? i + 1 : i, 0, it);
+  }
   s.items.length = 0;
-  s.items.push(...rest, ...taken);
+  s.items.push(...rest);
 }
 
 /**

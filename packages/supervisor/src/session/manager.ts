@@ -870,6 +870,21 @@ export class SessionManager {
     return candidates.filter((q) => !gone.has(q));
   }
 
+  /**
+   * После restore: реплики, ждавшие запуска в прошлой жизни supervisor'а, агент мог взять до смерти процесса.
+   * Полная сверка с транскриптом убирает взятые сразу при старте — лента не показывает их «ждущими» (hello уходит
+   * уже с чистой очередью) и они не повторяются при первом сообщении. Возвращает число убранных.
+   */
+  pruneTakenQueues(): number {
+    let dropped = 0;
+    for (const [id, s] of this.sessions) {
+      const waiting = (s.info.queue ?? []).filter((q) => !q.sent);
+      if (waiting.length === 0) continue;
+      dropped += waiting.length - this.dropTaken(id, s, waiting).length;
+    }
+    return dropped;
+  }
+
   /** Процесс умер: отданные ему, но не взятые реплики снова ждут запуска (убрать — можно). */
   private revertQueue(sessionId: string, s: Entry): void {
     if (!s.info.queue?.some((q) => q.sent)) return;

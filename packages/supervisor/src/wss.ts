@@ -243,6 +243,9 @@ export class WssServer {
       queueScanned.set(path, r.offset);
       return r.items;
     };
+    // очереди восстановленных сессий: взятые агентом до рестарта реплики — убрать сразу, не дожидаясь сообщения
+    const pruned = this.manager.pruneTakenQueues();
+    if (pruned > 0) console.log(`[queue] взятые до рестарта реплики убраны из очередей: ${pruned}`);
     this.manager.rateLimitSink = (profile, info) => {
       const u = usageFromRateLimit(info);
       if (!u) return;

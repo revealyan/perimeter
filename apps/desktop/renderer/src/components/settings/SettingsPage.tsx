@@ -1,11 +1,10 @@
 // Настройки страницей в рабочей области («Смесь», экраны 07–10): шапка «Настройки» + селектор сервера, вкладки
 // Серверы · Аккаунты и модели · Окружение · Переезд · Общие. Сервер во вкладке — выбранный в селекторе
-// (и карточка в «Серверах» — тот же). Esc закрывает. Раньше было модальным окном с навигацией слева.
+// (и карточка в «Серверах» — тот же). Esc закрывает (слушает App, как и для других страниц). Раньше было модальным окном.
 import { useEffect, useState } from 'react';
 import type { ClientSet, EnvId } from '../../supervisor';
 import { envLabel } from '../../supervisor';
 import { connections } from '../../connections';
-import { useEscape } from '../ui';
 import { Icon, type IconName } from '../Icon';
 import { ServersSettings } from './ServersSettings';
 import { GeneralSettings } from './GeneralSettings';
@@ -35,7 +34,7 @@ export function SettingsPage({ clients, initial, composerStyle, onComposerStyle,
   onComposerStyle: (v: ComposerStyle) => void;
   onClose: () => void;
 }) {
-  useEscape(onClose);
+  // Esc страницы слушает App (окно): одна логика на все страницы поверх рабочей области, с учётом диалогов поверх
   const [, tick] = useState(0);
   useEffect(() => connections.subscribe(() => tick((t) => t + 1)), []);
   const list = [...connections.list.filter((c) => c.kind === 'vps'), ...connections.list.filter((c) => c.kind === 'local')];
@@ -43,6 +42,21 @@ export function SettingsPage({ clients, initial, composerStyle, onComposerStyle,
   /** сервер в селекторе шапки; «Серверы» — та же выборка, 'new' — новый сервер */
   const [env, setEnv] = useState<EnvId | 'new'>(initial === 'add' ? 'new' : typeof initial === 'string' && list.some((c) => c.id === initial) ? initial : list[0]?.id ?? 'new');
   const selConn = list.find((c) => c.id === env);
+  // Esc в мастере «Новый сервер» — назад к списку серверов, а не из настроек целиком. Слушаем document: App слушает
+  // окно (позже) и по preventDefault видит, что Esc уже разобран
+  const firstEnv = list[0]?.id;
+  const wizard = tab === 'servers' && env === 'new' && firstEnv !== undefined;
+  useEffect(() => {
+    if (!wizard) return;
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.querySelector('.modal')) return; // диалог поверх — его Esc
+      e.preventDefault();
+      e.stopPropagation();
+      setEnv(firstEnv!);
+    };
+    document.addEventListener('keydown', h);
+    return () => document.removeEventListener('keydown', h);
+  }, [wizard, firstEnv]);
 
   return (
     <section className="spage" aria-label="Настройки">
@@ -55,6 +69,7 @@ export function SettingsPage({ clients, initial, composerStyle, onComposerStyle,
           </select>
         )}
         <span className="spacer" />
+        <kbd className="kbd-hint">Esc</kbd>
         <button type="button" className="ui-btn ghost" onClick={onClose} aria-label="Закрыть настройки" data-tip="Закрыть (Esc)"><Icon name="x" size={14} /></button>
       </header>
       <nav className="spage-tabs" role="tablist">

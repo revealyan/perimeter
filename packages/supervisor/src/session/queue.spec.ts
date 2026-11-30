@@ -292,6 +292,9 @@ describe('взятие реплики из очереди: операция оч
     const m2 = new SessionManager();
     m2.queueTakenProbe = probe(tr.file);
     m2.restore(m.snapshot(), () => p2.factory);
+    // старт supervisor: взятые до рестарта убираются из очередей сразу (hello уходит с чистой очередью)
+    expect(m2.pruneTakenQueues()).toBe(1);
+    expect(m2.get(id)?.queue).toEqual([expect.objectContaining({ text: 'не взята', sent: false })]);
     m2.wake(id);
     await sleep(40);
     expect(p2.inputs).toEqual(['не взята']);

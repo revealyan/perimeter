@@ -4,7 +4,6 @@
 import { useEffect, useState } from 'react';
 import { notifications, noteKind, type Note, type NoteKind } from '../notifications';
 import { envLabel } from '../connections';
-import { useEscape } from './ui';
 import { Icon, type IconName } from './Icon';
 import { Button } from './ds/kit';
 import { ago } from './labels';
@@ -19,7 +18,6 @@ const FILTERS: Array<{ id: Filter; label: string }> = [
 const KIND_ICON: Record<NoteKind, IconName> = { update: 'refresh', link: 'plug', session: 'sparkles', other: 'bell' };
 
 export function NotificationsPage({ onClose }: { onClose: () => void }) {
-  useEscape(onClose);
   const [, tick] = useState(0);
   const [filter, setFilter] = useState<Filter>('all');
   useEffect(() => notifications.subscribe(() => tick((t) => t + 1)), []);
@@ -34,6 +32,8 @@ export function NotificationsPage({ onClose }: { onClose: () => void }) {
         <span className="spacer" />
         {notifications.list.length > 0 && <Button variant="ghost" onClick={() => notifications.clear()}>Очистить</Button>}
         <Button variant="secondary" disabled={unread === 0} onClick={() => notifications.markAllRead()}>Прочитать все</Button>
+        <kbd className="kbd-hint">Esc</kbd>
+        <Button variant="ghost" onClick={onClose} aria-label="Закрыть уведомления" data-tip="Закрыть (Esc)"><Icon name="x" size={14} /></Button>
       </header>
       <nav className="spage-tabs" role="tablist">
         {FILTERS.map((f) => (

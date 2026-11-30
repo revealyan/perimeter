@@ -270,6 +270,26 @@ export function readTranscriptItems(
           ...(dur !== undefined ? { durationMs: dur } : {}),
         },
       });
+    } else if (type === 'attachment' && obj['attachment'] && typeof obj['attachment'] === 'object') {
+      // реплика, отправленная во время хода: CLI приклеивает её к результату инструмента и записывает ТОЛЬКО вложением
+      // (user-строки нет — только queue-operation). Без этой ветки после ресинка ленты реплика пропадает (30.11).
+      // Уведомления задач (commandMode task-notification) — служебные, в ленту не идут
+      const a = obj['attachment'] as { type?: unknown; commandMode?: unknown; prompt?: unknown };
+      if (a.type !== 'queued_command' || a.commandMode === 'task-notification') continue;
+      const blocks = typeof a.prompt === 'string' ? [{ type: 'text', text: a.prompt }] : Array.isArray(a.prompt) ? (a.prompt as Array<Record<string, unknown>>) : [];
+      const text: string[] = [];
+      const images: string[] = [];
+      for (const b of blocks) {
+        if (b['type'] === 'text' && typeof b['text'] === 'string') {
+          const shown = userText(b['text']);
+          if (shown !== null && shown.trim() !== '') text.push(shown);
+        }
+        const src = (b as { source?: { type?: string; media_type?: string; data?: unknown } }).source;
+        if (b['type'] === 'image' && src && src['type'] === 'base64' && typeof src['data'] === 'string') {
+          images.push(`data:${src['media_type'] ?? 'image/png'};base64,${src['data']}`);
+        }
+      }
+      if (text.length > 0 || images.length > 0) items.push({ kind: 'user', data: { text: text.join('\n'), ...(images.length > 0 ? { images } : {}) } });
     } else if (type === 'user' && obj['message'] && typeof obj['message'] === 'object') {
       const msg = obj['message'] as { content?: unknown };
       // изложение сжатия — под строкой «Контекст сжат» (что агент помнит дальше), не репликой

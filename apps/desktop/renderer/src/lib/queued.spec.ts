@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { FeedItem } from '../supervisor';
+import { retryPrompt } from './feedModel';
 import { applyServerQueue, clearQueued } from './queued';
 
 const item = (kind: string, data: Record<string, unknown>) => ({ id: Math.random().toString(), kind, data, ts: 1 }) as never;
@@ -45,6 +47,31 @@ describe('реплика «в очереди» во время хода', () => 
     expect(s.items.map((i) => i.data['text'])).toEqual(['раз', 'свежая локальная', 'взята', 'после открытия окна']);
     expect(s.items.at(-1)).toMatchObject({ id: 'q-new', kind: 'user', data: { queued: true, queuedSent: false } });
     expect((s as { queue?: unknown[] }).queue).toHaveLength(2);
+    vi.useRealTimers();
+  });
+
+  it('о взятии узнали поздно (рестарт supervisor): после реплики ход закончился и пошли следующие — она встаёт в конец того хода, за итогом, а не под чужими ответами; «Повторить» её не предлагает', () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const at = (kind: FeedItem['kind'], data: Record<string, unknown>, ts: number): FeedItem => ({ id: Math.random().toString(), kind, data, ts });
+    const label = (i: FeedItem) => (i.kind === 'user' || i.kind === 'text' ? String(i.data['text']) : i.kind);
+    const q = at('user', { text: 'два', queued: true }, now - 50_000);
+    const s = { items: [
+      at('user', { text: 'раз' }, now - 60_000), q,
+      at('text', { text: 'ответ на «раз»' }, now - 40_000),
+      at('turn', { subtype: 'success' }, now - 30_000),
+      at('user', { text: 'три' }, now - 20_000),
+      at('text', { text: 'ответ на «три»' }, now - 10_000),
+    ] };
+    applyServerQueue(s, []); // hello после рестарта: очередь сервера пуста — реплика давно взята
+    expect(s.items.map(label)).toEqual(['раз', 'ответ на «раз»', 'turn', 'два', 'три', 'ответ на «три»']);
+    expect(q.data['taken']).toBe(true);
+    expect(retryPrompt({ items: s.items })).toBeNull();
+    // лента после ресинка без итогов ходов: граница — следующая реплика человека
+    const q2 = at('user', { text: 'два', queued: true }, now - 50_000);
+    const s2 = { items: [at('user', { text: 'раз' }, now - 60_000), q2, at('text', { text: 'ответ на «раз»' }, now - 40_000), at('user', { text: 'три' }, now - 20_000)] };
+    applyServerQueue(s2, []);
+    expect(s2.items.map(label)).toEqual(['раз', 'ответ на «раз»', 'два', 'три']);
     vi.useRealTimers();
   });
 });

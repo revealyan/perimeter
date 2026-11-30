@@ -89,6 +89,26 @@ describe('транскрипт', () => {
     expect(r.items.map((i) => i.kind)).toEqual(['user', 'text', 'user', 'user', 'user', 'user']);
   });
 
+  it('реплика, отправленная во время хода (attachment queued_command, user-строки нет), — в ленте репликой на месте отправки; уведомление задачи — нет', () => {
+    // 30.11: CLI приклеивает такую реплику к результату инструмента и пишет только вложение — после ресинка она пропадала
+    const dir = mkdtempSync(join(tmpdir(), 'cc-tr-')); dirs.push(dir);
+    const f = join(dir, 's.jsonl');
+    const att = (a: Record<string, unknown>) => JSON.stringify({ type: 'attachment', attachment: a });
+    writeFileSync(f, [
+      JSON.stringify({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'работаю' }] } }),
+      att({ type: 'queued_command', commandMode: 'prompt', prompt: 'тут какашка' }),
+      JSON.stringify({ type: 'queue-operation', operation: 'remove', content: 'тут какашка' }),
+      att({ type: 'queued_command', commandMode: 'prompt', prompt: [{ type: 'text', text: 'скрин' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }] }),
+      att({ type: 'queued_command', commandMode: 'task-notification', prompt: '<task-notification>\n<task-id>x</task-id>' }),
+      att({ type: 'deferred_tools_record', tools: [] }),
+      JSON.stringify({ type: 'assistant', message: { id: 'm2', content: [{ type: 'text', text: 'увидел' }] } }),
+    ].join('\n'), 'utf8');
+    const r = readTranscriptItems(f)!;
+    expect(r.items.map((i) => i.kind)).toEqual(['text', 'user', 'user', 'text']);
+    expect(r.items[1]!.data).toEqual({ text: 'тут какашка' });
+    expect(r.items[2]!.data).toEqual({ text: 'скрин', images: ['data:image/png;base64,AAAA'] });
+  });
+
   it('carryTranscript: транскрипт переезжает в каталог другого профиля (resume под новым аккаунтом)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cc-tr-')); dirs.push(dir);
     const a = join(dir, 'a'); const b = join(dir, 'b');
