@@ -8,9 +8,9 @@ const read = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url), 'utf8')
 describe('версия приложения', () => {
   it('package.json и package-lock.json — одна версия', () => {
     const pkg = read('../package.json');
-    const lock = read('../../package-lock.json');
+    const lock = read('../../../package-lock.json');
+    // lockfile версии 3: версия приложения — в packages['apps/desktop'] (корневой записи с версией нет)
     expect(lock.packages['apps/desktop'].version).toBe(pkg.version);
-    expect(lock.version).toBe(pkg.version);
   });
 
   it('версия — три цифры', () => {
