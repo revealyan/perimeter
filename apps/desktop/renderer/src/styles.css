@@ -446,7 +446,9 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 @keyframes skeletonPulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 0.85; } }
 
 /* блок с полосой-гуттером статуса слева */
-.block { display: flex; flex-direction: column; gap: 10px; padding: 2px 0 2px 14px; border-left: 2px solid var(--line-strong); min-width: 0; }
+/* «Смесь»: без мёртвой колонки слева — реплика агента на фоне, реплика пользователя карточкой */
+.block { display: flex; flex-direction: column; gap: 10px; padding: 2px 0; min-width: 0; }
+.block.user { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
 .block.agent.tone-ok { border-left-color: color-mix(in srgb, var(--ok) 70%, transparent); }
 .block.agent.tone-run { border-left-color: var(--info); }
 .block.agent.tone-bad { border-left-color: var(--err); }
@@ -583,7 +585,7 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .diff-line.del .diff-sign { color: var(--del); }
 
 /* запрос разрешения и вопросы — промпт D */
-.block.prompt { background: var(--surface); border-left-color: var(--warn); border-radius: 0 var(--radius) var(--radius) 0; padding: 14px 16px 14px 16px; gap: 10px; }
+.block.prompt { background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 10px; padding: 12px 14px; gap: 10px; }
 .prompt-head { display: flex; align-items: center; gap: 8px; font-size: var(--fs); }
 .prompt-head .mono { font-size: var(--fs-sm); }
 .prompt-head .warn-text { font-size: var(--fs-sm); }

@@ -13,7 +13,6 @@ import { updateBadge } from '../lib/updateModel';
 import { useUpdate } from '../lib/useUpdate';
 import { NotificationBell } from './NotificationBell';
 import type { PanelTab } from '../lib/panelLayout';
-import { modeLabel } from './SessionHeader';
 import { Icon } from './Icon';
 
 export function StatusBar({ client, session, tunnel, onTab, onSettings }: {
@@ -94,9 +93,6 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings }: {
               ? <span className={session.autoCompact.source === 'session' ? 'sb-own' : ''}>авто {tokensLabel(session.autoCompact.window)}</span>
               : ctx?.used !== undefined && ctx.max !== undefined && <span className="dim">{fmtTokens(ctx.used)}/{fmtTokens(ctx.max)}</span>}
           </button>
-          <button className="sb-item" disabled={!live || session.state === 'creating'} data-tip={`/compact — агент сожмёт историю в выжимку и освободит контекст (идёт обычным ходом). Сам сожмёт, когда контекст подойдёт к окну автокомпакта: ${effectiveLabel(session.autoCompact)}`} onClick={() => client.compact(session.id)}>
-            <Icon name="minimize" size={12} /> <span className="dim">сжать</span>
-          </button>
           {usageWins.length > 0 && (
             <span className="sb-item sb-usage" data-tip={usageTip}>
               {usageWins.map((w) => (
@@ -117,8 +113,6 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings }: {
             </>
           )}
           {cost !== undefined && <><span className="sb-sep">·</span><span data-tip="Стоимость сессии">{fmtCost(cost)}</span></>}
-          {session.model && <><span className="sb-sep">·</span><span>{session.model}</span></>}
-          {session.permissionMode && <><span className="sb-sep">·</span><span>{modeLabel(session.permissionMode).toLowerCase()}</span></>}
         </>
       )}
       <span className="spacer" />
