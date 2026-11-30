@@ -42,6 +42,7 @@ export function Composer({ variant, draftKey, tools, disabled, busy, hint, hold,
   onSend: (text: string, images?: string[]) => void | boolean | Promise<boolean>;
   onStop: () => void;
 }) {
+  const [focused, setFocused] = useState(false);
   const [text, setText] = useState(() => loadDraft(localStorage, draftKey));
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [images, setImages] = useState<PendingImage[]>([]);
@@ -247,7 +248,10 @@ export function Composer({ variant, draftKey, tools, disabled, busy, hint, hold,
     <textarea
       ref={areaRef}
       value={text}
-      placeholder={placeholder}
+      // «Смесь»: короткая подсказка всегда, подсказка про Enter — только пока поле в фокусе
+      placeholder={focused && !disabled && !busy ? 'Напишите сообщение — Enter отправить, Shift+Enter с новой строки' : placeholder}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
       onChange={(e) => { setText(e.target.value); onInput?.(); }}
       onKeyDown={onKey}
       onSelect={(e) => { caretRef.current = e.currentTarget.selectionStart; }}
