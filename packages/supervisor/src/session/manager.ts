@@ -898,7 +898,9 @@ export class SessionManager {
     }
     const used = new Set<number>();
     const rest = queue.filter((q) => {
-      const i = taken.findIndex((t, k) => !used.has(k) && t.ts >= q.ts - 2000 && t.text === q.text && t.images === (q.images?.length ?? 0));
+      // Claude Code приклеивает реплику из очереди к следующему инструментальному сообщению и пишет её в транскрипт
+      // позже самой отправки: точное совпадение — или реплика внутри более длинной записи; окно — 10 минут
+      const i = taken.findIndex((t, k) => !used.has(k) && t.ts >= q.ts - 600_000 && (t.text === q.text || (t.text.length > q.text.length && t.text.includes(q.text))) && t.images === (q.images?.length ?? 0));
       if (i < 0) return true;
       used.add(i);
       return false;
