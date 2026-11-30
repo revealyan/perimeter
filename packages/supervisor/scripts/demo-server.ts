@@ -506,7 +506,7 @@ const actualPort = await server.start();
 void server.refreshStaleModels();
 if (!demoLoggedOut) void server.refreshAuth();
 
-const mk = (name: string, opts: { cwd: string; profile?: string; projectId?: string; model?: string; permissionMode?: string }) => {
+const mk = (name: string, opts: { cwd: string; profile?: string; projectId?: string; model?: string; permissionMode?: string; provider?: 'claude' | 'codex' }) => {
   const id = randomUUID();
   return manager.create({ id, name, ...opts, factory: scriptedFactory(opts, id) });
 };
@@ -532,6 +532,8 @@ if (flavor === 'local') {
   manager.send(s2, 'Пересобери клиент — нужно разрешение на удаление dist');
   // уснувшая сессия с историей: ход прошёл, процесс погашен — при выборе окно будит её заранее («просыпается…»)
   const s5 = mk('ночной рефакторинг', { cwd: DEMO_ROOT, profile: 'yan', projectId: pCode.id, model: 'sonnet' });
+  // сессия под другим провайдером (Codex через app-server): у него нет детализации контекста — вкладка «Контекст» показывает только общее
+  mk('codex: чистка ленты', { cwd: DEMO_ROOT, profile: 'zai', projectId: pCode.id, model: 'glm-5.3[1m]', provider: 'codex' });
   manager.send(s5, 'Проверь типы — там ошибка');
   setTimeout(() => { void manager.stop(s5); }, 6000);
 }

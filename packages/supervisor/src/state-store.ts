@@ -20,6 +20,8 @@ export interface PersistedSession {
   ultracode?: boolean;
   /** окно автокомпакта сессии */
   compactWindow?: number;
+  /** провайдер агента (claude | codex); нет — claude */
+  provider?: 'claude' | 'codex';
   /** воркер делегирования: родитель и инструмент */
   parentSessionId?: string;
   agentOf?: string;
@@ -58,6 +60,7 @@ function normalizeSession(raw: unknown): PersistedSession | null {
   if (effort.success) out.effort = effort.data;
   if (r['ultracode'] === true) out.ultracode = true;
   if (typeof r['compactWindow'] === 'number' && Number.isInteger(r['compactWindow']) && r['compactWindow'] >= 20_000) out.compactWindow = r['compactWindow'];
+  if (r['provider'] === 'claude' || r['provider'] === 'codex') out.provider = r['provider'];
   return out;
 }
 

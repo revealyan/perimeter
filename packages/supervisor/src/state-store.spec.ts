@@ -15,10 +15,14 @@ describe('StateStore', () => {
     store.save([
       { id: '4265f11d-e860-47ad-9b54-306e22e68390', name: 'прогон', cwd: '/opt/x', lastSeq: 41 },
       { id: '716a6187-e2e9-46b0-a2bf-8c584856423b', name: 'вторая', model: 'glm-5.3[1m]', lastSeq: 0 },
+      { id: '826b7298-f3fa-47c1-b2ac-9d6945673441', name: 'codex', provider: 'codex', lastSeq: 0 },
     ]);
     const loaded = store.load();
-    expect(loaded).toHaveLength(2);
+    expect(loaded).toHaveLength(3);
     expect(loaded[0]).toMatchObject({ name: 'прогон', lastSeq: 41 });
+    // провайдер агента переживает рестарт; записи без него — Claude Code, незнакомый — отбрасывается
+    expect(loaded[1]).not.toHaveProperty('provider');
+    expect(loaded[2]).toMatchObject({ provider: 'codex' });
   });
 
   it('битые записи не валят hello: без uuid/seq — пропуск, без имени — имя по id, поля не той формы — прочь', () => {

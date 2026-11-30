@@ -35,6 +35,10 @@ export const SessionStateSchema = z.enum([
 ]);
 export type SessionState = z.infer<typeof SessionStateSchema>;
 
+/** Провайдер агента: Claude Code (SDK) или Codex (app-server). Возможности — у клиента (lib/providers.ts). */
+export const providerIdSchema = z.enum(['claude', 'codex']);
+export type ProviderId = z.infer<typeof providerIdSchema>;
+
 /** Глубина усилия модели (SDK EffortLevel): чем выше, тем дольше думает и дороже ход. */
 export const EffortLevelSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
 export type EffortLevel = z.infer<typeof EffortLevelSchema>;
@@ -53,6 +57,8 @@ const sessionSummary = z.object({
   ultracode: z.boolean().optional(), // ultracode включён для сессии
   /** окно автокомпакта сессии (autoCompactWindow, токены); нет — модели/аккаунта */
   compactWindow: z.number().int().optional(),
+  /** кто крутит сессию: claude (Claude Code через SDK) или codex (Codex app-server); нет — claude (старый supervisor) */
+  provider: providerIdSchema.optional(),
   /** каким окном автокомпакта сессия запустится следующим процессом и чьё оно: сессия → модель → аккаунт → сам Claude Code */
   autoCompact: z.object({
     source: z.enum(['session', 'model', 'account', 'claude']),

@@ -45,6 +45,10 @@
   --radius-lg: 10px;
   --sidebar-w: 320px;
   --feed-w: 1080px;
+  /* дизайн-система: приподнятая поверхность (чипы, шкалы), малый радиус */
+  --raised: #21262f;
+  --radius-sm: 6px;
+  color-scheme: dark;
 }
 
 .theme-light {
@@ -56,6 +60,8 @@
   --ok-soft: rgba(47, 138, 85, 0.1); --err-soft: rgba(200, 67, 75, 0.09); --warn-soft: rgba(168, 116, 15, 0.1); --info-soft: rgba(42, 127, 163, 0.1);
   --add-soft: rgba(47, 138, 85, 0.1); --del-soft: rgba(200, 67, 75, 0.08);
   --shadow: 0 16px 40px rgba(20, 24, 40, 0.18);
+  --raised: #eef0f5;
+  color-scheme: light;
 }
 
 * { box-sizing: border-box; }
@@ -1552,3 +1558,46 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 /* «Этот компьютер» без рабочего аккаунта — войти одной кнопкой */
 .login-card { margin: 6px 10px 8px; padding: 10px 12px; border-radius: 8px; background: var(--accent-soft); display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-sm); }
 .login-card .btn { align-self: flex-start; }
+
+/* ─── кит дизайн-системы (ui-*): только семантические токены — обе темы без своих правил ─── */
+.ui-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); font: 500 12.5px var(--font); cursor: pointer; white-space: nowrap; }
+.ui-btn:hover:not(:disabled) { background: var(--hover); }
+.ui-btn:disabled { opacity: 0.5; cursor: default; }
+.ui-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
+.ui-btn.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
+.ui-btn.ghost { border-color: transparent; background: transparent; color: var(--dim); }
+.ui-btn.danger { color: var(--err); }
+.ui-btn.full { justify-content: center; width: 100%; }
+.ui-btn:focus-visible, .ui-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ui-select { height: 28px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); font: 500 12px var(--font); max-width: 100%; }
+.ui-select:disabled { opacity: 0.5; }
+.ui-pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--raised); color: var(--dim); }
+.ui-pill.ok { background: var(--ok-soft); color: var(--ok); }
+.ui-pill.run { background: var(--accent-soft); color: var(--accent-hi); }
+.ui-pill.wait { background: var(--warn-soft); color: var(--warn); }
+.ui-pill.err { background: var(--err-soft); color: var(--err); }
+.ui-meter { display: inline-block; width: 50px; height: 4px; border-radius: 3px; background: var(--raised); overflow: hidden; flex: none; }
+.ui-meter i { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+.ui-meter.ok i { background: var(--ok); }
+.ui-meter.warn i { background: var(--warn); }
+.ui-ring { --p: 0; --ring: var(--accent); width: 74px; height: 74px; border-radius: 50%; background: conic-gradient(var(--ring) calc(var(--p) * 1%), var(--raised) 0); display: grid; place-items: center; flex: none; }
+.ui-ring.warm { --ring: var(--warn); }
+.ui-ring.hot { --ring: var(--err); }
+.ui-ring i { width: 58px; height: 58px; border-radius: 50%; background: var(--panel); display: grid; place-items: center; font-style: normal; font-weight: 600; font-size: 14px; }
+.ui-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.ui-card + .ui-card { margin-top: 8px; }
+.ui-h { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.ui-h .n { margin-left: auto; color: var(--dim); font-weight: 500; font-size: 12px; white-space: nowrap; }
+.ui-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ui-row .sp { flex: 1; }
+.ui-note { color: var(--dim); font-size: 12px; line-height: 1.45; }
+.ui-note.warn { color: var(--warn); }
+.ui-parts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ui-parts li { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+.ui-parts .n { width: 118px; color: var(--dim); flex: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ui-parts .b { flex: 1; height: 6px; border-radius: 4px; background: var(--raised); overflow: hidden; }
+.ui-parts .b i { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.ui-parts .v { width: 56px; text-align: right; color: var(--dim); font-family: var(--mono); font-size: 11px; }
+/* интерфейс упал: граница ошибки у корня (components/ErrorBoundary.tsx) */
+.fatal { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 40px; text-align: center; }
+.fatal pre { margin: 0; max-width: 640px; white-space: pre-wrap; color: var(--dim); font-size: var(--fs-sm); }

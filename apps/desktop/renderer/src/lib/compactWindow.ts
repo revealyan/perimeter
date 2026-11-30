@@ -54,3 +54,10 @@ export function withModelWindow(map: Record<string, number> | undefined, id: str
   else out[id] = window;
   return out;
 }
+
+/** Подпись «без своего окна» для сессии: чьё достанется — считает supervisor; старый без autoCompact — по аккаунту. */
+export function inheritedCompactLabel(session: { autoCompact?: { inherited: CompactEffective } }, profile: { compactWindow?: number } | undefined): string {
+  const inh = session.autoCompact?.inherited;
+  if (inh) return inheritedLabel(inh);
+  return inheritedLabel(profile?.compactWindow !== undefined ? { source: 'account', window: profile.compactWindow } : { source: 'claude' });
+}

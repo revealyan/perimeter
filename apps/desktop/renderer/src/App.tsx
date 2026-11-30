@@ -26,6 +26,7 @@ import { COMPOSER_STYLE_KEY, draftKey, parseComposerStyle, type ComposerStyle } 
 import { localSupBusy } from './lib/localSup';
 import { serverUpdateText } from './lib/updateModel';
 import { isCold, sendHold } from './lib/wake';
+import { applyTheme, loadTheme } from './lib/theme';
 import { FOREIGN_SCAN_MS, loadSeen, newForeign, saveSeen } from './lib/foreignScan';
 import { notifications } from './notifications';
 import { useUpdate } from './lib/useUpdate';
@@ -154,7 +155,16 @@ export default function App() {
 
   // тема из настроек
   useEffect(() => {
-    document.documentElement.classList.toggle('theme-light', localStorage.getItem('perimeter:theme') === 'light');
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    const apply = () => applyTheme(loadTheme(localStorage), document.documentElement, mq.matches);
+    apply();
+    // «как в системе»: смена системной темы меняет окно сразу
+    mq.addEventListener('change', apply);
+    window.addEventListener('perimeter:theme', apply);
+    return () => {
+      mq.removeEventListener('change', apply);
+      window.removeEventListener('perimeter:theme', apply);
+    };
   }, []);
 
   // ошибки команд (раньше — тосты поверх чата) → журнал уведомлений

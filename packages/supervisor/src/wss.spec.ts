@@ -321,6 +321,28 @@ describe('WSS-сервер', () => {
     }
   });
 
+  it('провайдер сессии уходит клиенту: заданный — как есть, у остальных поля нет (значит Claude Code)', async () => {
+    const manager = new SessionManager();
+    const server = new WssServer(manager, { port: 0, sessionFactory: () => queryLike(async function* () { await sleep(800); }) });
+    const port = await server.start();
+    running.push(() => server.stop());
+    const c = await connect(port);
+    type Ack = { ok?: boolean; data?: { sessionId?: string; sessions?: Array<{ name: string; provider?: string }> } };
+    const reply = async (id: string): Promise<Ack> => {
+      for (let i = 0; i < 200 && !c.ackOf(id); i++) await sleep(25);
+      return c.ackOf(id) as Ack;
+    };
+    // провайдера задаёт движок при создании (Codex-движок — codex); сессии без поля — записанные раньше
+    manager.create({ name: 'codex', provider: 'codex', factory: queryLike(async function* () { await sleep(800); }) });
+    manager.create({ name: 'старая', factory: queryLike(async function* () { await sleep(800); }) });
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'h1', type: 'cmd:hello', lastSeq: {} });
+    await reply('h1');
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'l1', type: 'cmd:session.list' });
+    const list = (await reply('l1')).data?.sessions ?? [];
+    expect(list.map((x) => [x.name, x.provider])).toEqual([['codex', 'codex'], ['старая', undefined]]);
+    c.close();
+  });
+
   it('инвариант 4: карточка разрешения и ответ уходят через сокет; pending ждёт реконнекта', async () => {
     const manager = new SessionManager();
     const server = new WssServer(manager, { port: 0, sessionFactory: () => queryLike(async function* (hooks) {

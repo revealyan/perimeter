@@ -15,6 +15,14 @@
 
 **Figma:** [Perimeter · редизайн · 4 концепта](https://www.figma.com/design/VRYicHvnK1g2uRxAqEcbnz) — четыре страницы
 (A · Codex, B · Claude, C · Harness, D · Смесь), 16 кадров слоями: текст редактируется, иконки — векторы.
+Там же дизайн-система «Смеси»: страницы «DS · токены» (коллекция переменных с режимами Dark/Light, текстовые стили),
+«DS · компоненты» (Button, Pill, Chip, Meter, Card и наборы с вариантом `provider`: «Context panel», «Run controls»),
+«DS · примеры» (обе темы × Claude/Codex). Как она устроена в коде — [design-system.md](../design-system.md).
+
+**Что уже в приложении** (30.11): вкладка «Контекст» собрана из кита — у Claude разбивка и окно автокомпакта,
+у другого провайдера только заполнение и «сжать»; тема «как в системе».
+![Контекст, светлая, Claude](img/real/context-claude-light.png)
+![Контекст, тёмная, Codex](img/real/context-codex-dark.png)
 
 Референсы: Codex и Claude — по тому, как выглядят их приложения; DeepSeek Harness — по описаниям в обзорах
 (открытый agent runtime «всё — плагин», Web UI на 3080, десктоп 2.0: рабочая папка над вводом, пресет задачи,

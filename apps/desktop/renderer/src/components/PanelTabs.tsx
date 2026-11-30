@@ -11,8 +11,10 @@ import { DiffView } from './DiffView';
 import { Icon, type IconName } from './Icon';
 import { MultiLine } from './ui';
 import { modeLabel } from './SessionHeader';
-import { compactOptions, inheritedLabel, sourceLabel, type CompactEffective } from '../lib/compactWindow';
 import { tokensLabel } from '../lib/outputLimit';
+import { has, providerOf } from '../lib/providers';
+import { ProviderSlot } from '../lib/providerSlot';
+import { CONTEXT_USAGE } from './context/ContextUsage';
 
 function splitDir(p: string): { dir: string; base: string } {
   const parts = p.split(/[\\/]/).filter(Boolean);
@@ -164,68 +166,20 @@ export function TasksTab({ session, client, plan, onReveal }: { session: Session
 
 // ─── Контекст ───────────────────────────────────────────────────────────────
 
-/** Подпись «без своего окна»: чьё достанется сессии — считает supervisor (старый — как раньше, по аккаунту). */
-function inheritedCompactLabel(session: SessionView, profile: ProfileInfo | undefined): string {
-  const inh = session.autoCompact?.inherited;
-  if (inh) return inheritedLabel(inh);
-  return inheritedLabel(profile?.compactWindow !== undefined ? { source: 'account', window: profile.compactWindow } : { source: 'claude' });
-}
-
 export function ContextTab({ session, client, ctx }: { session?: SessionView | undefined; client: SupervisorClient; ctx: CtxView | null }) {
   const profile = session?.profile ? client.profiles.find((p) => p.name === session.profile) : undefined;
   const cost = session ? sessionCost(session) : undefined;
   const project = session?.projectId ? client.projects.find((p) => p.id === session.projectId) : undefined;
+  const provider = providerOf(session?.provider);
   return (
     <div className="context-tab">
-      <section className="psec">
-        <div className="psec-title"><Icon name="gauge" size={14} /><span>Окно контекста</span></div>
-        {ctx ? (
-          <>
-            <div className="ctx-row">
-              <div className={`ctx-ring ${ctx.pct >= 80 ? 'hot' : ctx.pct >= 60 ? 'warm' : ''}`} style={{ '--p': ctx.pct } as CSSProperties}>
-                <span>{ctx.pct}%</span>
-              </div>
-              <div className="ctx-labels">
-                {ctx.used !== undefined && ctx.max !== undefined
-                  ? <div><b>{fmtTokens(ctx.used)}</b> <span className="dim">из {fmtTokens(ctx.max)} токенов</span></div>
-                  : <div className="dim">окно контекста</div>}
-                {ctx.pct >= 80 && <div className="warn-text">скоро автосжатие</div>}
-              </div>
-            </div>
-            {ctx.parts.length > 0 && (
-              <ul className="ctx-parts">
-                {ctx.parts.filter((p) => p.kind === 'used').map((p) => (
-                  <li key={p.name}>
-                    <span>{p.name}</span>
-                    <span className="ctx-part-bar" aria-hidden><span style={{ width: `${ctx.used ? Math.max(2, (p.tokens / ctx.used) * 100) : 0}%` }} /></span>
-                    <span className="dim mono">{fmtTokens(p.tokens)}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
-        ) : <div className="panel-note">{session ? 'Появится, когда процесс сессии запущен.' : 'Сессия не выбрана.'}</div>}
-        {session && (
-          <div className="ctx-compact">
-            <label>
-              <span>Автокомпакт сессии</span>
-              <select
-                aria-label="Окно автокомпакта сессии"
-                value={session.compactWindow ?? ''}
-                disabled={client.status !== 'live' || session.state === 'working' || session.state === 'waiting_permission' || session.state === 'waiting_input'}
-                onChange={(e) => void client.setSessionSettings(session.id, { compactWindow: e.target.value === '' ? null : Number(e.target.value) })}
-              >
-                {compactOptions(session.compactWindow, inheritedCompactLabel(session, profile)).map((o) => <option key={o.label} value={o.value ?? ''}>{o.label}</option>)}
-              </select>
-            </label>
-            <div className="panel-note">
-              Сейчас: <b>{session.autoCompact?.window !== undefined ? tokensLabel(session.autoCompact.window) : 'решает Claude Code'}</b>
-              {session.autoCompact?.window !== undefined && <span className="dim"> — {sourceLabel(session.autoCompact)}.</span>}
-            </div>
-            <div className="dim panel-note">Когда контекст подходит к окну, Claude Code сжимает историю в выжимку. Здесь — только этой сессии; своим окном можно наделить саму модель (Настройки → Аккаунты, кнопка «авто» в строке модели). Меняется между ходами — процесс перезапустится с той же историей.</div>
-          </div>
-        )}
-      </section>
+      {session ? (
+        has(provider, 'contextUsage') && (
+          <ProviderSlot variants={CONTEXT_USAGE} provider={provider} session={session} client={client} ctx={ctx} />
+        )
+      ) : (
+        <section className="psec"><div className="panel-note">Сессия не выбрана.</div></section>
+      )}
       {session && (
         <section className="psec">
           <div className="psec-title"><span>Сессия</span></div>

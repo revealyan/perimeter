@@ -15,6 +15,7 @@ import { attachOrphanResults, feedFits, feedSignature, mergeCachedFeed, toCached
 import { clearQueued } from './lib/queued';
 import { hasResult } from './lib/sessionGroups';
 import { nextActivity, type Activity } from './lib/activity';
+import { providerOf, type ProviderId } from './lib/providers';
 import { planAdopt } from './lib/foreignAdopt';
 import { pathBase } from './lib/paths';
 import { isCold, isQuietState, WAKE_COLD_THROTTLE_MS, WAKE_HOLD_MAX_MS, WAKE_SELECT_DELAY_MS, WAKE_TOUCH_THROTTLE_MS } from './lib/wake';
@@ -92,6 +93,8 @@ export interface SessionView {
   ultracode?: boolean;
   /** окно автокомпакта сессии (токены); нет — модели/аккаунта */
   compactWindow?: number;
+  /** кто крутит сессию (claude | codex); нет — Claude Code */
+  provider?: ProviderId;
   /** каким окном автокомпакта сессия запустится следующим процессом и чьё оно (считает supervisor); нет — старый supervisor */
   autoCompact?: { source: 'session' | 'model' | 'account' | 'claude'; window?: number; inherited: { source: 'model' | 'account' | 'claude'; window?: number } };
   /** идёт сжатие контекста (/compact, автосжатие): строка активности «сжимаю контекст…»; нет — не идёт */
@@ -367,8 +370,12 @@ export interface ProfilePatch {
 }
 
 /** Поля сессии из кадров сервера (hello / session.list / ack настроек) → вид сессии. */
-type SessionFields = { model?: string; permissionMode?: string; profile?: string; projectId?: string; archived?: boolean; effort?: EffortLevel; ultracode?: boolean; compactWindow?: number; autoCompact?: SessionView['autoCompact']; parentSessionId?: string; agentOf?: string; movedTo?: string; movedFrom?: string };
-function applySessionFields(v: SessionView, s: SessionFields): void {
+type SessionFields = { model?: string; permissionMode?: string; profile?: string; projectId?: string; archived?: boolean; effort?: EffortLevel; ultracode?: boolean; compactWindow?: number; provider?: ProviderId; autoCompact?: SessionView['autoCompact']; parentSessionId?: string; agentOf?: string; movedTo?: string; movedFrom?: string };
+/**
+ * Поля сессии из кадра сервера → вид. Отсутствие = сброшено (усилие, окно автокомпакта, провайдер) — но не для
+ * локального снимка (snapshot): он мог быть записан версией постарше и чего-то не знать, hello потом скажет точно.
+ */
+function applySessionFields(v: SessionView, s: SessionFields, snapshot = false): void {
   if (s.model) v.model = s.model;
   if (s.permissionMode) v.permissionMode = s.permissionMode;
   if (s.profile) v.profile = s.profile;
@@ -379,6 +386,8 @@ function applySessionFields(v: SessionView, s: SessionFields): void {
   v.ultracode = s.ultracode === true;
   if (s.compactWindow !== undefined) v.compactWindow = s.compactWindow;
   else delete v.compactWindow;
+  if (s.provider !== undefined) v.provider = s.provider;
+  else if (!snapshot) delete v.provider;
   if (s.autoCompact !== undefined) v.autoCompact = s.autoCompact;
   else delete v.autoCompact;
   // воркер делегирования: отсутствие полей = обычная сессия (не залипает после потери родителя)
@@ -545,7 +554,7 @@ export class SupervisorClient {
       v.state = c.state;
       v.needs = c.needs;
       v.lastActivity = c.lastActivity;
-      applySessionFields(v, c as SessionFields);
+      applySessionFields(v, c as SessionFields, true);
       v.archived = c.archived === true;
       const seq = heads.get(c.id);
       if (seq !== undefined) {
@@ -1456,6 +1465,17 @@ export class SupervisorClient {
         this.notify();
       }
     }, () => undefined);
+  }
+
+  /**
+   * Сжать историю сессии сейчас — так, как умеет её провайдер: Claude Code — командой /compact (идёт ходом),
+   * Codex — запросом app-server (когда он подключён к supervisor). Кнопка показывается только провайдерам,
+   * у которых есть возможность compactNow (lib/providers.ts).
+   */
+  compact(sid: string): void {
+    const s = this.sessions.get(sid);
+    if (providerOf(s?.provider).id === 'codex') throw new CmdError('UNSUPPORTED', 'Codex ещё не подключён к supervisor');
+    this.sendText(sid, '/compact');
   }
 
   sendText(sid: string, text: string, images?: string[]): void {

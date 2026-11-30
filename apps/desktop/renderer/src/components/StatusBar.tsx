@@ -94,7 +94,7 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings }: {
               ? <span className={session.autoCompact.source === 'session' ? 'sb-own' : ''}>авто {tokensLabel(session.autoCompact.window)}</span>
               : ctx?.used !== undefined && ctx.max !== undefined && <span className="dim">{fmtTokens(ctx.used)}/{fmtTokens(ctx.max)}</span>}
           </button>
-          <button className="sb-item" disabled={!live || session.state === 'creating'} data-tip={`/compact — агент сожмёт историю в выжимку и освободит контекст (идёт обычным ходом). Сам сожмёт, когда контекст подойдёт к окну автокомпакта: ${effectiveLabel(session.autoCompact)}`} onClick={() => client.sendText(session.id, '/compact')}>
+          <button className="sb-item" disabled={!live || session.state === 'creating'} data-tip={`/compact — агент сожмёт историю в выжимку и освободит контекст (идёт обычным ходом). Сам сожмёт, когда контекст подойдёт к окну автокомпакта: ${effectiveLabel(session.autoCompact)}`} onClick={() => client.compact(session.id)}>
             <Icon name="minimize" size={12} /> <span className="dim">сжать</span>
           </button>
           {usageWins.length > 0 && (

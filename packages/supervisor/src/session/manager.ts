@@ -3,7 +3,7 @@
 
 import { randomUUID } from 'node:crypto';
 import {
-  EventSchema, PROTOCOL_VERSION, type EffortLevel, type Event, type SessionState,
+  EventSchema, PROTOCOL_VERSION, type EffortLevel, type Event, type SessionState, type ProviderId,
 } from '@perimeter/protocol';
 import { assertTransition, SeqCounter } from './state.js';
 import { SessionEngine, type EngineHooks, type EventDraft } from './engine.js';
@@ -31,6 +31,8 @@ export interface SessionInfo {
   ultracode?: boolean;
   /** окно автокомпакта сессии; нет — модели/аккаунта */
   compactWindow?: number;
+  /** провайдер агента; нет — claude (сессии, записанные до появления поля) */
+  provider?: ProviderId;
   /** сессия-воркер (сквозной сабагент): id родительской сессии; нет — обычная сессия */
   parentSessionId?: string;
   /** чем порождена воркер (имя инструмента делегирования); справочно */
@@ -50,6 +52,8 @@ export interface SpawnInfo {
   effort?: EffortLevel;
   ultracode?: boolean;
   compactWindow?: number;
+  /** провайдер агента (claude | codex); нет — claude */
+  provider?: ProviderId;
 }
 
 /** Запись реестра для персистентности (state-store). */
@@ -85,6 +89,10 @@ export interface SessionCreateOptions {
   parentSessionId?: string;
   /** чем порождён воркер (имя инструмента делегирования) */
   agentOf?: string;
+  /** окно автокомпакта сессии */
+  compactWindow?: number;
+  /** провайдер агента (claude | codex); нет — claude */
+  provider?: ProviderId;
   /** фабрика процесса: как engine запускает claude (SDK-адаптер или мок) */
   factory: EngineFactory;
   /** фабрика возрождения после смерти процесса: SDK с resume=<claudeSessionId>; получает сохранённые параметры сессии */
@@ -123,6 +131,7 @@ function spawnInfo(i: SpawnInfo): SpawnInfo {
     ...(i.effort !== undefined ? { effort: i.effort } : {}),
     ...(i.ultracode === true ? { ultracode: true } : {}),
     ...(i.compactWindow !== undefined ? { compactWindow: i.compactWindow } : {}),
+    ...(i.provider !== undefined ? { provider: i.provider } : {}),
   };
 }
 

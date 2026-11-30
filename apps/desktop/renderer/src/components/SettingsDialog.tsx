@@ -1,6 +1,7 @@
 // Настройки: слева «Общие» и подключения (как в Happy — «Этот компьютер» есть всегда, VPS добавляются),
 // справа страница выбранного: связь, аккаунты и модели, проекты — у каждого подключения своё.
 import { useEffect, useState } from 'react';
+import { THEME_KEY, loadTheme, type ThemeMode } from '../lib/theme';
 import type { ClientSet, EnvId } from '../supervisor';
 import { envLabel } from '../supervisor';
 import { LOCAL, connections, ipc, type Conn, type ConnInput } from '../connections';
@@ -60,7 +61,7 @@ function UpdateRow() {
 }
 
 function General({ composerStyle, onComposerStyle }: { composerStyle: ComposerStyle; onComposerStyle: (v: ComposerStyle) => void }) {
-  const [theme, setTheme] = useState(localStorage.getItem('perimeter:theme') ?? 'dark');
+  const [theme, setTheme] = useState<ThemeMode>(loadTheme(localStorage));
   const [notifyOn, setNotifyOn] = useState(localStorage.getItem('perimeter:notify') !== 'off');
   const [turnSound, setTurnSound] = useState(localStorage.getItem('perimeter:turn-sound') ?? 'bg');
   const [keepAwake, setKeepAwake] = useState(localStorage.getItem('perimeter:keep-awake') === 'on');
@@ -68,10 +69,11 @@ function General({ composerStyle, onComposerStyle }: { composerStyle: ComposerSt
   useEffect(() => {
     void window.perimeterIPC?.autoLaunch?.().then(setAutoLaunch).catch(() => setAutoLaunch(null));
   }, []);
-  const applyTheme = (t: string) => {
+  const applyMode = (t: ThemeMode) => {
     setTheme(t);
-    localStorage.setItem('perimeter:theme', t);
-    document.documentElement.classList.toggle('theme-light', t === 'light');
+    localStorage.setItem(THEME_KEY, t);
+    // сам класс на <html> ставит App (слушает и системную тему для «auto») — здесь только сигнал
+    window.dispatchEvent(new Event('perimeter:theme'));
   };
   return (
     <>
@@ -91,9 +93,10 @@ function General({ composerStyle, onComposerStyle }: { composerStyle: ComposerSt
       <div className="field-row">
         <label className="field">
           <span>Тема</span>
-          <select value={theme} onChange={(e) => applyTheme(e.target.value)}>
+          <select value={theme} onChange={(e) => applyMode(e.target.value as ThemeMode)}>
             <option value="dark">тёмная</option>
             <option value="light">светлая</option>
+            <option value="auto">как в системе</option>
           </select>
         </label>
         <label className="field">
