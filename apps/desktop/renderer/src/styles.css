@@ -1586,6 +1586,10 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .ui-btn.danger:hover:not(:disabled) { background: var(--err-soft); border-color: var(--err); }
 .ui-btn.danger { color: var(--err); }
 .ui-btn.full { justify-content: center; width: 100%; }
+.ui-btn.hdr-btn { position: relative; background: transparent; border-color: transparent; color: var(--fg-2); }
+.ui-btn.hdr-btn:hover:not(:disabled) { color: var(--fg); }
+.ui-btn.hdr-btn.is-on { background: var(--active); border-color: var(--line-strong); color: var(--fg); }
+.ui-btn.hdr-btn .icon-dot { top: 4px; right: 4px; box-shadow: 0 0 0 2px var(--panel); }
 .ui-btn:focus-visible, .ui-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ui-select { height: 28px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); font: 500 12px var(--font); max-width: 100%; }
 .ui-select:disabled { opacity: 0.5; }
