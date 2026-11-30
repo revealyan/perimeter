@@ -8,6 +8,7 @@ import {
 import { assertTransition, SeqCounter } from './state.js';
 import { SessionEngine, type EngineHooks, type EventDraft } from './engine.js';
 import type { QueryLike, SdkUserInput } from './types.js';
+import type { TakenMessage } from '../transcript.js';
 
 export interface SessionInfo {
   id: string;
@@ -176,10 +177,11 @@ export class SessionManager {
   /** Куда отдавать лимиты подписки из сессий (аккаунт сессии + rate_limit_info) — usage у wss. */
   rateLimitSink: ((profile: string | undefined, info: unknown) => void) | null = null;
   /**
-   * «Агент взял реплики»: хвост транскрипта сессии → реплики пользователя с момента fromTs (текст, число картинок,
-   * время записи). Ставит wss (знает папки Claude Code). Нет — взятие подтверждаем концом хода.
+   * «Агент взял реплики»: транскрипт сессии → реплики с момента fromTs (текст, число картинок или null, время записи).
+   * Ставит wss (знает папки Claude Code). full — прочитать всё, а не только новое с прошлого прохода. Нет — взятие
+   * подтверждаем концом хода.
    */
-  queueTakenProbe: ((sessionId: string, fromTs: number) => Array<{ text: string; images: number; ts: number }>) | null = null;
+  queueTakenProbe: ((sessionId: string, fromTs: number, full?: boolean) => TakenMessage[]) | null = null;
   private readonly idleTimeoutMs: number;
   private readonly live: Required<LiveLimits>;
 
@@ -716,8 +718,9 @@ export class SessionManager {
     if (frame.type === 'event:permission.request') entry.pending.set(frame.requestId, frame);
     this.broadcast(frame);
     this.persistHook?.();
-    // шаг хода прошёл (результат инструмента, конец хода, новый ход): агент мог взять реплики из очереди — сверяемся с транскриптом
-    if (draft.type === 'event:message.user' || draft.type === 'event:turn.result' || draft.type === 'event:session.init') this.scheduleQueueCheck(sessionId);
+    // шаг хода прошёл (сообщение агента, результат инструмента, конец хода, новый ход): агент мог взять реплики из
+    // очереди — сверяемся с транскриптом (читается только новое с прошлого прохода); потоки дельт/терминала/браузера — мимо
+    if (draft.type !== 'event:stream.delta' && draft.type !== 'event:term.output' && draft.type !== 'event:rb.frame') this.scheduleQueueCheck(sessionId);
     if (draft.type === 'event:turn.result') {
       if (entry.queueFinal) clearTimeout(entry.queueFinal);
       entry.queueFinal = setTimeout(() => {
@@ -840,13 +843,31 @@ export class SessionManager {
   private flushQueue(sessionId: string, s: Entry): number {
     const waiting = (s.info.queue ?? []).filter((q) => !q.sent);
     if (waiting.length === 0) return 0;
-    for (const q of waiting) {
+    // процесс умер, но агент мог успеть взять реплику (транскрипт знает) — повторять её не нужно
+    const rest = this.dropTaken(sessionId, s, waiting);
+    if (rest.length === 0) return 0;
+    for (const q of rest) {
       s.engine.send(q.text, q.images);
       q.sent = true;
     }
     this.emitQueue(sessionId, s);
     this.persistHook?.();
-    return waiting.length;
+    return rest.length;
+  }
+
+  /** Убирает из очереди те из candidates, что агент уже взял (сверка с транскриптом); возвращает оставшиеся. */
+  private dropTaken(sessionId: string, s: Entry, candidates: QueuedMessage[]): QueuedMessage[] {
+    if (!this.queueTakenProbe || !s.info.claudeSessionId || !s.info.queue) return candidates;
+    // полный проход: реплика могла быть взята час назад, задолго до конца файла (обычная сверка читает только новое)
+    const taken = this.queueTakenProbe(sessionId, Math.min(...candidates.map((q) => q.ts)) - 2000, true);
+    const used = new Set<number>();
+    const gone = new Set(candidates.filter((q) => takenHas(q, taken, used)));
+    if (gone.size === 0) return candidates;
+    s.info.queue = s.info.queue.filter((q) => !gone.has(q));
+    if (s.info.queue.length === 0) delete s.info.queue;
+    this.emitQueue(sessionId, s);
+    this.persistHook?.();
+    return candidates.filter((q) => !gone.has(q));
   }
 
   /** Процесс умер: отданные ему, но не взятые реплики снова ждут запуска (убрать — можно). */
@@ -897,14 +918,7 @@ export class SessionManager {
       return;
     }
     const used = new Set<number>();
-    const rest = queue.filter((q) => {
-      // Claude Code приклеивает реплику из очереди к следующему инструментальному сообщению и пишет её в транскрипт
-      // позже самой отправки: точное совпадение — или реплика внутри более длинной записи; окно — 10 минут
-      const i = taken.findIndex((t, k) => !used.has(k) && t.ts >= q.ts - 600_000 && (t.text === q.text || (t.text.length > q.text.length && t.text.includes(q.text))) && t.images === (q.images?.length ?? 0));
-      if (i < 0) return true;
-      used.add(i);
-      return false;
-    });
+    const rest = queue.filter((q) => !takenHas(q, taken, used));
     if (rest.length === queue.length) return; // ничего нового не взято — проверим на следующем шаге
     if (rest.length > 0) s.info.queue = rest; else delete s.info.queue;
     this.emitQueue(sessionId, s);
@@ -916,4 +930,18 @@ export class SessionManager {
     if (!s) throw new Error(`SESSION_NOT_FOUND: ${sessionId}`);
     return s;
   }
+}
+
+/**
+ * Реплика q — среди взятых агентом (taken). Claude Code приклеивает реплику из очереди к следующему инструментальному
+ * сообщению и пишет её в транскрипт позже самой отправки: точное совпадение — или реплика внутри более длинной записи;
+ * окно — 10 минут. Картинки сверяем, только когда запись их знает (user); операция очереди знает лишь текст.
+ */
+function takenHas(q: QueuedMessage, taken: TakenMessage[], used: Set<number>): boolean {
+  const i = taken.findIndex((t, k) => !used.has(k) && t.ts >= q.ts - 600_000
+    && (t.images === null || t.images === (q.images?.length ?? 0))
+    && (t.text === q.text || (t.text.length > q.text.length && t.text.includes(q.text))));
+  if (i < 0) return false;
+  used.add(i);
+  return true;
 }

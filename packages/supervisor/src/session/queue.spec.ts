@@ -1,7 +1,7 @@
 // Очередь реплик — собственность supervisor: отправленное во время хода видно в очереди сессии (и после закрытия
 // окна — очередь едет в hello), взятие подтверждается транскриптом, смерть процесса возвращает реплики в «ждёт
 // запуска», они уходят агенту раньше нового сообщения, неушедшую можно убрать (владелец 30.11).
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -9,7 +9,7 @@ import type { Event } from '@perimeter/protocol';
 import { SessionManager } from './manager.js';
 import type { EngineHooks } from './engine.js';
 import type { QueryLike, SdkMsg, SdkUserInput } from './types.js';
-import { recentUserMessages } from '../transcript.js';
+import { recentUserMessages, scanTakenMessages } from '../transcript.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const textOf = (u: SdkUserInput): string => {
@@ -234,5 +234,92 @@ describe('recentUserMessages — реплики пользователя из х
     expect(recentUserMessages(join(dir, 'нет.jsonl'), 0)).toEqual([]);
     // хвост короче файла: первая (обрезанная) строка отбрасывается целиком — «второе» и «с картинкой» остаются
     expect(recentUserMessages(file, 0, 400).map((r) => r.text)).toEqual(['второе', 'с картинкой']);
+  });
+});
+
+// 30.11: реплика, отправленная во время хода, висела в ленте «queued · 33 мин», хотя агент её давно взял: Claude Code
+// приклеивает её к результату инструмента и пишет в транскрипт ТОЛЬКО операцию своей очереди (записи user нет), а сверка
+// искала user — да ещё в хвосте 512 КБ файла, который за ход вырос до 105 МБ.
+describe('взятие реплики из очереди: операция очереди Claude Code и дозагрузка транскрипта', () => {
+  /** Проба как в wss: файл читается с места прошлого прохода; full — весь файл (перед повтором ждущих реплик). */
+  function probe(file: string) {
+    let offset = 0;
+    return (_sid: string, from: number, full = false) => {
+      if (full) return scanTakenMessages(file, from, 0, 1024 * 1024 * 1024).items;
+      const r = scanTakenMessages(file, from, offset);
+      offset = r.offset;
+      return r.items;
+    };
+  }
+  const op = (operation: string, content: string) => `${JSON.stringify({ type: 'queue-operation', operation, timestamp: new Date().toISOString(), sessionId: 'claude-1', content, reason: 'absorbed_mid_turn' })}\n`;
+
+  it('реплика с картинкой приклеена к ходу (только queue-operation remove): следующее сообщение агента снимает её с очереди', async () => {
+    const p = proc();
+    const tr = transcript();
+    const m = new SessionManager();
+    m.queueTakenProbe = probe(tr.file);
+    const id = m.create({ name: 'q', factory: p.factory });
+    await sleep(20);
+    p.emit(init('claude-1'));
+    m.send(id, 'первое');
+    m.send(id, 'тут какашка', ['/tmp/shot.png'], { clientTag: 'q-1' });
+    expect(m.get(id)?.queue).toEqual([expect.objectContaining({ text: 'тут какашка', images: ['/tmp/shot.png'], sent: true })]);
+    // enqueue — ещё стоит в очереди CLI; шаг хода прошёл — висит
+    appendFileSync(tr.file, op('enqueue', 'тут какашка'));
+    p.emit(text('работаю'));
+    await sleep(450);
+    expect(m.get(id)?.queue).toHaveLength(1);
+    // Claude Code взял реплику — в транскрипте появилась только эта строка; следующее сообщение агента — сверка снимает
+    appendFileSync(tr.file, op('remove', 'тут какашка'));
+    p.emit(text('увидел'));
+    await sleep(450);
+    expect(m.get(id)?.queue).toBeUndefined();
+  });
+
+  it('процесс умер, но агент успел взять реплику (dequeue в транскрипте): после рестарта она не повторяется', async () => {
+    const p = proc();
+    const tr = transcript();
+    const m = new SessionManager();
+    const id = m.create({ name: 'q', factory: p.factory });
+    await sleep(20);
+    p.emit(init('claude-1'));
+    m.send(id, 'первое');
+    m.send(id, 'взята');
+    m.send(id, 'не взята');
+    await m.stop(id); // умер раньше сверки — обе «ждут запуска»
+    appendFileSync(tr.file, op('dequeue', 'взята'));
+    const p2 = proc({ ready: true });
+    const m2 = new SessionManager();
+    m2.queueTakenProbe = probe(tr.file);
+    m2.restore(m.snapshot(), () => p2.factory);
+    m2.wake(id);
+    await sleep(40);
+    expect(p2.inputs).toEqual(['не взята']);
+    expect(m2.get(id)).toMatchObject({ queue: [{ text: 'не взята', sent: true }] });
+  });
+
+  it('scanTakenMessages: читает новое с прошлого прохода, недописанная строка ждёт перевода; файл стал короче — с начала; за проход не больше max', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'queue-scan-'));
+    const file = join(dir, 's.jsonl');
+    writeFileSync(file, op('remove', 'а') + op('enqueue', 'б') + `${JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: 'в' } })}\n`);
+    const first = scanTakenMessages(file, 0);
+    expect(first.items.map((i) => [i.text, i.images])).toEqual([['а', null], ['в', 0]]);
+    expect(first.offset).toBe(statSync(file).size);
+    appendFileSync(file, op('dequeue', 'г').trimEnd()); // строка пока без перевода — не целая
+    expect(scanTakenMessages(file, 0, first.offset)).toEqual({ items: [], offset: first.offset });
+    appendFileSync(file, '\n');
+    const second = scanTakenMessages(file, 0, first.offset);
+    expect(second.items.map((i) => i.text)).toEqual(['г']);
+    expect(second.offset).toBe(statSync(file).size);
+    expect(scanTakenMessages(file, 0, second.offset)).toEqual({ items: [], offset: second.offset });
+    writeFileSync(file, op('remove', 'новая')); // перенос профиля: файл переписан и стал короче
+    expect(scanTakenMessages(file, 0, second.offset).items.map((i) => i.text)).toEqual(['новая']);
+    writeFileSync(file, `${op('remove', 'ранняя')}${'x'.repeat(5000)}\n${op('remove', 'поздняя')}`);
+    expect(scanTakenMessages(file, 0, 0, 300).items.map((i) => i.text)).toEqual(['поздняя']);
+    // запись за пределами окна обычного прохода — полный находит (поток порциями, большой файл не в памяти целиком)
+    writeFileSync(file, `${op('remove', 'давняя')}${'x'.repeat(1_500_000)}\n${op('remove', 'свежая')}`);
+    expect(scanTakenMessages(file, 0, 0, 1024 * 1024).items.map((i) => i.text)).toEqual(['свежая']);
+    expect(scanTakenMessages(file, 0, 0, 4 * 1024 * 1024).items.map((i) => i.text)).toEqual(['давняя', 'свежая']);
+    expect(scanTakenMessages(join(dir, 'нет.jsonl'), 0, 5)).toEqual({ items: [], offset: 0 });
   });
 });

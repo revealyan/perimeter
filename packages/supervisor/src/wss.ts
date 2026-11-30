@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { cpus, freemem, homedir, loadavg, tmpdir, totalmem, uptime } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { carryTranscript, readTranscriptItems, recentUserMessages, retargetTranscript, transcriptPath, writeTranscript } from './transcript.js';
+import { carryTranscript, readTranscriptItems, retargetTranscript, scanTakenMessages, transcriptPath, writeTranscript } from './transcript.js';
 import type { ThinkingStore } from './thinkingStore.js';
 import { usageFromRateLimit } from './usage.js';
 import { BASE_PROFILE, KEY_TEMPLATES, ProfileRegistry, accountEnv, explicitConfigDir, gatewayModels, keyVar, profileConfigDir, profileFromTemplate, usesKey, usesSubToken, type CompactSource, type ModelsFrom, type Profile } from './profiles.js';
@@ -229,11 +229,19 @@ export class WssServer {
     this.modelsFetcher = opts.modelsFetcher;
     this.usageFetcher = opts.usageFetcher;
     // лимиты подписки приходят с ответами API в сессиях (rate_limit_event) — копим и рассылаем клиентам
-    // взятие реплик из очереди подтверждаем по транскрипту сессии (папки Claude Code знает wss)
-    this.manager.queueTakenProbe = (sessionId, fromTs) => {
+    // взятие реплик из очереди подтверждаем по транскрипту сессии (папки Claude Code знает wss); файл с каждым шагом хода
+    // растёт, читаем с места прошлого прохода (по пути файла) — иначе запись о реплике, взятой в начале длинного хода,
+    // к концу хода уже за хвостом (30.11: «queued · 33 мин» не снималось)
+    const queueScanned = new Map<string, number>();
+    this.manager.queueTakenProbe = (sessionId, fromTs, full = false) => {
       const info = this.manager.get(sessionId);
       if (!info?.claudeSessionId || !info.cwd) return [];
-      return recentUserMessages(transcriptPath(this.configDirFor(info.profile), info.cwd, info.claudeSessionId), fromTs);
+      const path = transcriptPath(this.configDirFor(info.profile), info.cwd, info.claudeSessionId);
+      // перед повтором ждущих реплик (рестарт) — весь файл: взята могла быть час назад, за пределами хвоста
+      if (full) return scanTakenMessages(path, fromTs, 0, 1024 * 1024 * 1024).items;
+      const r = scanTakenMessages(path, fromTs, queueScanned.get(path) ?? 0);
+      queueScanned.set(path, r.offset);
+      return r.items;
     };
     this.manager.rateLimitSink = (profile, info) => {
       const u = usageFromRateLimit(info);
