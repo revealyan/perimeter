@@ -70,8 +70,8 @@ export function Segmented<K extends string>({ items, value, onChange, ariaLabel 
       {items.map((it) => {
         const on = it.key === value;
         return (
-          <button key={it.key} type="button" role="tab" aria-selected={on} {...it.props} className={`${on ? 'on' : ''}${it.props?.className ? ` ${it.props.className}` : ''}`} onClick={(e) => { it.props?.onClick?.(e); onChange(it.key); }}>
-            {it.label}
+          <button key={it.key} type="button" role="tab" aria-selected={on} title={typeof it.label === 'string' ? it.label : undefined} {...it.props} className={`${on ? 'on' : ''}${it.props?.className ? ` ${it.props.className}` : ''}`} onClick={(e) => { it.props?.onClick?.(e); onChange(it.key); }}>
+            <span className="l">{it.label}</span>
             {it.count !== undefined && <span className="n">{it.count}</span>}
           </button>
         );

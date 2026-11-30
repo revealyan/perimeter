@@ -1,13 +1,14 @@
 // Удалённый браузер (ретрансляция): фейковый CDP (WebSocket-сервер) — вкладка, кадры и ack, ввод, навигация,
 // лимит, простой, падение браузера; адрес и поиск браузера; плюс живой Chromium/Edge, если он есть на машине.
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PanelError } from './errors.js';
 import { fakeCdp } from './fake-cdp.js';
-import { RemoteBrowserManager, chromiumArgs, displayMode, explainLaunchError, findChromium, findInPath, isSnapChromium, normalizeUrl, pickDisplay, snapScope, type RbSubscriber } from './rbrowser.js';
+import { RemoteBrowserManager, chromiumArgs, displayMode, explainLaunchError, findChromium, findInPath, isSnapChromium, liveTmpProfiles, normalizeUrl, pickDisplay, snapScope, sweepTmpProfiles, type RbSubscriber } from './rbrowser.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(pred: () => boolean, ms = 5000, what = 'условие'): Promise<void> {
@@ -276,4 +277,44 @@ describe.skipIf(!realUsable || process.env['PERIMETER_SKIP_REAL_BROWSER'] === '1
     await m.close(r.rbId);
     expect(m.list()).toHaveLength(0);
   }, 45_000);
+});
+
+describe('временные профили браузера прошлых запусков', () => {
+  // корень без префикса cc-rb-: настоящий sweep() (tmpdir() по умолчанию) не должен видеть каталоги теста
+  let root: string;
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'rb-sweep-spec-')); });
+  afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+
+  it('сметаются cc-rb-* без живого браузера; живой профиль, чужой каталог и файл с тем же префиксом — целы', () => {
+    mkdirSync(join(root, 'cc-rb-a'));
+    writeFileSync(join(root, 'cc-rb-a', 'Local State'), '{}');
+    mkdirSync(join(root, 'cc-rb-b'));
+    mkdirSync(join(root, 'other-1'));
+    writeFileSync(join(root, 'cc-rb-file'), 'x');
+    expect(sweepTmpProfiles(root, new Set([join(root, 'cc-rb-b')]))).toBe(1);
+    expect(existsSync(join(root, 'cc-rb-a'))).toBe(false);
+    expect(existsSync(join(root, 'cc-rb-b'))).toBe(true);
+    expect(existsSync(join(root, 'other-1'))).toBe(true);
+    expect(existsSync(join(root, 'cc-rb-file'))).toBe(true);
+    expect(sweepTmpProfiles(root, new Set())).toBe(1);
+    expect(existsSync(join(root, 'cc-rb-b'))).toBe(false);
+  });
+
+  it('нет каталога — 0', () => {
+    expect(sweepTmpProfiles(join(root, 'nope'), new Set())).toBe(0);
+  });
+
+  it.runIf(process.platform === 'linux')('живой профиль узнаётся по --user-data-dir в командной строке процесса', async () => {
+    const dir = join(root, 'cc-rb-live');
+    mkdirSync(dir);
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10_000)', '--', `--user-data-dir=${dir}`], { stdio: 'ignore' });
+    try {
+      await until(() => liveTmpProfiles(root).has(dir), 3000, 'процесс с --user-data-dir виден');
+      expect(sweepTmpProfiles(root)).toBe(0);
+      expect(existsSync(dir)).toBe(true);
+      expect(sweepTmpProfiles(root, new Set())).toBe(1);
+    } finally {
+      child.kill();
+    }
+  });
 });

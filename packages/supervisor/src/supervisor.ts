@@ -13,7 +13,7 @@ import { ensureDockerHost } from './dockerEnv.js';
 import { createDelegateServerConfig, DELEGATE_SERVER, type DelegateDeps } from './delegate.js';
 import { TASK_TOOLS } from './session/tasks.js';
 import { WssServer } from './wss.js';
-import { RemoteBrowserManager, chromiumLauncher, findChromium } from './panels/rbrowser.js';
+import { RemoteBrowserManager, chromiumLauncher, findChromium, sweepTmpProfiles } from './panels/rbrowser.js';
 import { accountEnv, applyProfile, ProfileRegistry } from './profiles.js';
 import { fetchProviderModels, providerAccess } from './providerModels.js';
 import { accountsRoot } from './accounts.js';
@@ -56,6 +56,10 @@ export interface SupervisorOptions {
 }
 
 export async function startSupervisor(opts: SupervisorOptions): Promise<{ manager: SessionManager; server: WssServer; port: number; stop: () => Promise<void>; pool: ProfilePools | null }> {
+  // временные профили браузеров прошлых запусков: хромиум умирает вместе со службой раньше своего cleanup()
+  // (30.11: 219 каталогов, 1.9 ГБ — tmpfs /tmp на сервере переполнился); живые браузеры не трогаем
+  const swept = sweepTmpProfiles();
+  if (swept > 0) console.log(`[rb] убрано временных профилей браузера прошлых запусков: ${swept}`);
   const manager = new SessionManager(opts.idleTimeoutMs ?? 0, opts.liveLimits ?? defaultLiveLimits(totalmem(), process.env, freemem));
   const stateFile = opts.stateFile ?? join(homedir(), '.perimeter', 'state.json');
   const store = new StateStore(stateFile);

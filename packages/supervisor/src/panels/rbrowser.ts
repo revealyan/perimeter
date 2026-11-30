@@ -9,9 +9,9 @@
 // (вход в Claude, Фигма) не принимают безоконный Chromium за человека; без Xvfb и на Windows/mac — headless.
 // PERIMETER_CHROMIUM_DISPLAY = auto (по умолчанию) | xvfb | headless.
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import WebSocket from 'ws';
@@ -268,6 +268,68 @@ export function chromiumLauncher(path?: string | null, opts: { profileDir?: stri
   };
 }
 
+/** Префикс временного профиля браузера во временном каталоге (tmpdir()/cc-rb-XXXXXX). */
+const TMP_PROFILE_PREFIX = 'cc-rb-';
+
+/** Временный профиль: без постоянного profileDir куки и кэш живут до выхода браузера, не дольше. */
+function newTmpProfile(): string {
+  return mkdtempSync(join(tmpdir(), TMP_PROFILE_PREFIX));
+}
+
+/**
+ * Профили из dir, с которыми сейчас работает живой браузер: в командной строке процесса есть --user-data-dir=<путь>.
+ * Linux — по /proc, macOS — по ps; где ни того, ни другого нет (Windows) — пусто.
+ */
+export function liveTmpProfiles(dir: string = tmpdir()): Set<string> {
+  const out = new Set<string>();
+  const take = (cmdline: string): void => {
+    const prefix = `--user-data-dir=${join(dir, TMP_PROFILE_PREFIX)}`;
+    for (const arg of cmdline.split('\0')) if (arg.startsWith(prefix)) out.add(arg.slice('--user-data-dir='.length));
+  };
+  let scanned = false;
+  try {
+    for (const pid of readdirSync('/proc')) {
+      if (!/^\d+$/.test(pid)) continue;
+      try {
+        take(readFileSync(`/proc/${pid}/cmdline`, 'utf8'));
+      } catch { /* процесс уже ушёл или чужой — не наш клиент */ }
+    }
+    scanned = true;
+  } catch { /* нет /proc — не Linux */ }
+  if (scanned) return out;
+  try {
+    for (const line of execFileSync('ps', ['-axww', '-o', 'command='], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).split('\n')) take(line.replace(/ /g, '\0'));
+  } catch { /* нет ps — живых не знаем */ }
+  return out;
+}
+
+/**
+ * Убирает временные профили браузеров прошлых запусков supervisor'а. При остановке службы (systemd, перезапуск
+ * из приложения) хромиум умирает вместе с supervisor'ом раньше, чем придёт его «exit» и сработает cleanup() —
+ * 30.11 на velohost в /tmp скопилось 219 каталогов (1.9 ГБ) и tmpfs 2 ГБ переполнился. Вызывается при старте
+ * supervisor'а; профили живых браузеров не трогает (на машине может быть второй supervisor). Возвращает число убранных.
+ */
+export function sweepTmpProfiles(dir: string = tmpdir(), live: Set<string> = liveTmpProfiles(dir)): number {
+  let removed = 0;
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  for (const name of names) {
+    if (!name.startsWith(TMP_PROFILE_PREFIX)) continue;
+    const p = join(dir, name);
+    if (live.has(p)) continue;
+    try {
+      if (!statSync(p).isDirectory()) continue; // файл с таким именем не наш
+      rmSync(p, { recursive: true, force: true });
+      removed++;
+    } catch { /* занят живым браузером или чужой — оставили */ }
+  }
+  return removed;
+}
+
 function launchChromium(path: string | null, profileDir: string | undefined, display: string | undefined): Promise<LaunchedBrowser> {
   const opts = { profileDir };
   return new Promise<LaunchedBrowser>((resolve, reject) => {
@@ -278,7 +340,7 @@ function launchChromium(path: string | null, profileDir: string | undefined, dis
     const persistent = opts.profileDir !== undefined;
     let dataDir: string;
     try {
-      dataDir = persistent ? (mkdirSync(opts.profileDir!, { recursive: true, mode: 0o700 }), opts.profileDir!) : mkdtempSync(join(tmpdir(), 'cc-rb-'));
+      dataDir = persistent ? (mkdirSync(opts.profileDir!, { recursive: true, mode: 0o700 }), opts.profileDir!) : newTmpProfile();
     } catch (err) {
       reject(new PanelError('RB_UNAVAILABLE', `папка профиля браузера недоступна: ${String((err as Error).message)}`));
       return;

@@ -1,6 +1,7 @@
 // Подключения (как в Happy): «Этот компьютер» есть всегда, VPS — подключаемые, их может быть несколько.
 // В приложении список держит Electron (~/.perimeter-client/connections.json, ssh-туннель на каждое подключение);
 // в браузерном стенде без Electron — localStorage (perimeter:dev-connections), чтобы проверять несколько VPS.
+import { shortNames } from './lib/envNames';
 
 export const LOCAL = 'local';
 
@@ -215,11 +216,13 @@ export function envLabel(id: string): string {
   return connections.get(id)?.name ?? (id === LOCAL ? 'Этот компьютер' : id === 'vps' ? 'VPS' : id);
 }
 
-/** Короткая метка для строк и карточек: «ПК» или имя VPS (обрезанное). */
+/** Короткая метка для строк, карточек и фильтра сред: «ПК» или имя VPS без общего префикса с другими
+ * подключениями (velohost / velohost-xxl → velohost / xxl), длиннее 12 — с многоточием. Полное имя — в подсказке. */
 export function envShort(id: string): string {
   if (id === LOCAL) return 'ПК';
-  const n = envLabel(id);
-  return n.length > 10 ? `${n.slice(0, 9)}…` : n;
+  // префикс считаем только среди VPS: «Этот компьютер» рядом с ними ничего не разделяет
+  const ids = connections.list.filter((c) => c.enabled && c.id !== LOCAL).map((c) => c.id);
+  return shortNames(Object.fromEntries((ids.length > 1 ? ids : [id]).map((e) => [e, envLabel(e)])))[id] ?? envLabel(id);
 }
 
 export function isRemote(id: string): boolean {

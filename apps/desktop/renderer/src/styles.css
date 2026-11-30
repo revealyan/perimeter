@@ -215,7 +215,8 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .ui-btn.side-newproj { width: 30px; height: 30px; padding: 0; justify-content: center; flex: none; }
 /* фильтр сред: ряд равных сегментов; сегмент другой среды — зона сброса переноса (T-ряд) */
 .ui-seg { display: flex; width: 100%; gap: 2px; padding: 2px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); }
-.ui-seg button { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 24px; padding: 0 8px; border: none; border-radius: 6px; background: transparent; color: var(--dim); font: 500 var(--fs-sm) var(--font); cursor: pointer; white-space: nowrap; overflow: hidden; }
+.ui-seg button { flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 24px; padding: 0 8px; border: none; border-radius: 6px; background: transparent; color: var(--dim); font: 500 var(--fs-sm) var(--font); cursor: pointer; white-space: nowrap; overflow: hidden; }
+.ui-seg button .l { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ui-seg button:hover { color: var(--fg); background: var(--hover); }
 .ui-seg button.on { background: var(--raised); color: var(--fg); }
 .ui-seg button .n { color: var(--dim); font-size: var(--fs-xs); }
