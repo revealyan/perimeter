@@ -203,6 +203,29 @@ describe('SupervisorClient', () => {
     expect(v.queue).toEqual([]);
   });
 
+  it('чем запущена сессия: cmd:session.runtime → runtimeBySession; старый supervisor — молча', async () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'idle' }]));
+    const v = c.sessions.get(S1)!;
+    c.requestRuntime(S1);
+    const f = ws.last('cmd:session.runtime')!;
+    expect(f['sessionId']).toBe(S1);
+    ws.recv(ack(f['id'], { runtime: { model: 'glm-5.4[1m]', window: 1_000_000, outputTokens: 128_000, thinking: 'adaptive', effort: 'xhigh', ultracode: false } }));
+    await vi.runAllTimersAsync();
+    expect(c.runtimeBySession.get(S1)).toMatchObject({ model: 'glm-5.4[1m]', outputTokens: 128_000, effort: 'xhigh' });
+    // у сессии без выставленного лимита — null (дефолт Claude Code)
+    c.requestRuntime(S1);
+    ws.recv(ack(ws.last('cmd:session.runtime')!['id'], { runtime: { outputTokens: null, thinking: 'adaptive', effort: null, ultracode: false } }));
+    await vi.runAllTimersAsync();
+    expect(c.runtimeBySession.get(S1)).toMatchObject({ outputTokens: null, effort: null });
+    // старый supervisor
+    c.requestRuntime(S1);
+    ws.recv({ id: ws.last('cmd:session.runtime')!['id'], ok: false, code: 'UNKNOWN_CMD', message: '?' });
+    await vi.runAllTimersAsync();
+    expect(c.runtimeBySession.get(S1)).toMatchObject({ outputTokens: null });
+    expect(v.items).toEqual([]);
+  });
+
   it('Esc → interrupt: Claude Code тут же берёт следующую из очереди — «в очереди» снято сразу, реплика за итогом прерванного хода', () => {
     const { c, ws } = connected();
     ws.recv(hello([{ id: S1, name: 'a', state: 'working' }]));

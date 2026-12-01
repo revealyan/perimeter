@@ -264,3 +264,41 @@ describe('S1: удаление аккаунта', () => {
     c.ws.close();
   });
 });
+
+describe('S1: чем запущена сессия', () => {
+  it('cmd:session.runtime: модель с [1m], лимит ответа аккаунта или дефолт, размышления адаптивные, усилие сессии', async () => {
+    const { server, profiles } = makeServer();
+    const port = await server.start();
+    stops.push(() => server.stop());
+    const c = await connect(port);
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'n1', type: 'cmd:session.new', profile: 'zai', effort: 'high' });
+    await c.wait('event:session.init');
+    const sid = (c.frames.find((f) => 'sessionId' in f && f.sessionId) as { sessionId?: string })?.sessionId!;
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), sessionId: sid, id: 'rt1', type: 'cmd:session.runtime' });
+    const ack = await c.waitAck<{ ok: boolean; data?: { runtime?: Record<string, unknown> } }>('rt1');
+    expect(ack.data?.runtime).toMatchObject({ model: 'glm-5.3[1m]', outputTokens: null, thinking: 'adaptive', effort: 'high', ultracode: false });
+    // лимит ответа аккаунта — число: высокое усилие берёт maxOutputHigh, усилие аккаунта (xhigh/max) — свой
+    profiles.update('zai', { maxOutput: 64_000, maxOutputHigh: 128_000, defaultEffort: 'max' });
+    const inits = () => c.frames.filter((f) => 'type' in f && f.type === 'event:session.init');
+    // ждём init именно новой сессии (turn.result прошлых уже в кадрах)
+    const nextInit = async (after: number): Promise<string> => {
+      while (inits().length <= after) await sleep(30);
+      return (inits().at(-1) as { sessionId?: string }).sessionId!;
+    };
+    let n = inits().length;
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'n2', type: 'cmd:session.new', profile: 'zai', effort: 'high' });
+    const s2 = await nextInit(n);
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), sessionId: s2, id: 'rt2', type: 'cmd:session.runtime' });
+    const ack2 = await c.waitAck<{ ok: boolean; data?: { runtime?: Record<string, unknown> } }>('rt2');
+    expect(ack2.data?.runtime).toMatchObject({ outputTokens: 64_000, effort: 'high' });
+    n = inits().length;
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'n3', type: 'cmd:session.new', profile: 'zai' });
+    const s3 = await nextInit(n);
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), sessionId: s3, id: 'rt3', type: 'cmd:session.runtime' });
+    const ack3 = await c.waitAck<{ ok: boolean; data?: { runtime?: Record<string, unknown> } }>('rt3');
+    expect(ack3.data?.runtime).toMatchObject({ outputTokens: 128_000, effort: 'max' });
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), sessionId: '00000000-0000-4000-8000-000000000000', id: 'rt4', type: 'cmd:session.runtime' });
+    expect(await c.waitAck<{ ok: boolean }>('rt4')).toMatchObject({ ok: false, code: 'SESSION_NOT_FOUND' });
+    c.ws.close();
+  });
+});

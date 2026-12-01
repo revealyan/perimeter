@@ -367,6 +367,32 @@ export const cmdSessionContext = cmdBase.extend({
   type: z.literal('cmd:session.context'),
 });
 
+/**
+ * Чем запущена сессия — то, что уходит в Claude Code при старте процесса и раньше не было видно нигде, кроме кода
+ * (владелец 01.12: «кроме настроек кода нигде не отображается»). outputTokens — лимит ответа (max_tokens запроса):
+ * выставлен аккаунтом — число; null — по умолчанию Claude Code (у моделей вне его списка — 32000, у его моделей
+ * больше). thinking — что просим у Claude Code: adaptive (думает сколько нужно в пределах лимита) / enabled (бюджет).
+ */
+export const sessionRuntimeSchema = z.object({
+  /** модель как запущена: с суффиксом [1m] при окне больше 200K */
+  model: z.string().optional(),
+  /** окно контекста модели, заданное нами; нет — решает Claude Code */
+  window: z.number().int().optional(),
+  outputTokens: z.number().int().nullable(),
+  thinking: z.enum(['adaptive', 'enabled', 'default']),
+  thinkingDisplay: z.enum(['summarized', 'omitted']).optional(),
+  /** усилие сессии; null — по умолчанию Claude Code */
+  effort: z.string().nullable(),
+  ultracode: z.boolean(),
+  permissionMode: z.string().optional(),
+});
+export type SessionRuntime = z.infer<typeof sessionRuntimeSchema>;
+
+/** Чем запущена сессия (см. sessionRuntimeSchema). ack: { runtime }. */
+export const cmdSessionRuntime = cmdBase.extend({
+  type: z.literal('cmd:session.runtime'),
+});
+
 export const cmdProjectList = cmdBase.extend({ type: z.literal('cmd:project.list') });
 
 export const cmdProjectNew = cmdBase.extend({
@@ -1132,7 +1158,7 @@ export const cmdMcpSharedRemove = cmdBase.extend({ type: z.literal('cmd:mcp.shar
 export const CmdSchema = z.discriminatedUnion('type', [
   cmdHello, cmdSessionList, cmdSessionNew, cmdSessionOpen,
   cmdMessageSend, cmdSessionUnqueue, cmdPermissionRespond, cmdInterrupt, cmdSessionFork, cmdTranscriptGet, cmdSessionStop, cmdSessionWake, cmdKeysList, cmdKeysCreate, cmdKeysCheck, cmdMigrateInventory, cmdMigrateExport, cmdMigrateRead, cmdMigrateUpload, cmdMigratePreview, cmdMigrateImport, cmdMigrateDrop, cmdEnvProbe, cmdSessionsSearch, cmdSessionsAdopt,
-  cmdSessionSettings, cmdSessionContext, cmdProfileModels, cmdProfileUsage, cmdProfileUpdate,
+  cmdSessionSettings, cmdSessionContext, cmdSessionRuntime, cmdProfileModels, cmdProfileUsage, cmdProfileUpdate,
   cmdProfileAdd, cmdProfileRemove, cmdProfileCheck, cmdProfileLoginStart, cmdProfileLoginCode, cmdProfileLoginCancel,
   cmdProfileTokenStart, cmdProfileTokenTake,
   cmdMcpList, cmdMcpAdd, cmdMcpRemove, cmdMcpLoginStart, cmdMcpCatalogSearch,
@@ -1174,7 +1200,7 @@ export const KNOWN_EVENT_TYPES: readonly string[] = [
 export const KNOWN_CMD_TYPES: readonly string[] = [
   'cmd:hello', 'cmd:session.list', 'cmd:session.new', 'cmd:session.open',
   'cmd:message.send', 'cmd:session.unqueue', 'cmd:permission.respond', 'cmd:interrupt', 'cmd:session.fork', 'cmd:transcript.get',
-  'cmd:session.stop', 'cmd:session.wake', 'cmd:keys.list', 'cmd:keys.create', 'cmd:keys.check', 'cmd:migrate.inventory', 'cmd:migrate.export', 'cmd:migrate.read', 'cmd:migrate.upload', 'cmd:migrate.preview', 'cmd:migrate.import', 'cmd:migrate.drop', 'cmd:env.probe', 'cmd:sessions.search', 'cmd:sessions.adopt', 'cmd:session.settings', 'cmd:session.context', 'cmd:profile.models', 'cmd:profile.usage', 'cmd:profile.update',
+  'cmd:session.stop', 'cmd:session.wake', 'cmd:keys.list', 'cmd:keys.create', 'cmd:keys.check', 'cmd:migrate.inventory', 'cmd:migrate.export', 'cmd:migrate.read', 'cmd:migrate.upload', 'cmd:migrate.preview', 'cmd:migrate.import', 'cmd:migrate.drop', 'cmd:env.probe', 'cmd:sessions.search', 'cmd:sessions.adopt', 'cmd:session.settings', 'cmd:session.context', 'cmd:session.runtime', 'cmd:profile.models', 'cmd:profile.usage', 'cmd:profile.update',
   'cmd:profile.add', 'cmd:profile.remove', 'cmd:profile.check', 'cmd:profile.login.start', 'cmd:profile.login.code', 'cmd:profile.login.cancel',
   'cmd:profile.token.start', 'cmd:profile.token.take',
   'cmd:mcp.list', 'cmd:mcp.add', 'cmd:mcp.remove', 'cmd:mcp.login.start', 'cmd:mcp.catalog.search',

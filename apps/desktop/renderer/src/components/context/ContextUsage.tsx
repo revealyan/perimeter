@@ -8,6 +8,7 @@ import type { ProviderInfo } from '../../lib/providers';
 import { SlotVariants } from '../../lib/providerSlot';
 import { compactOptions, inheritedCompactLabel } from '../../lib/compactWindow';
 import { tokensLabel } from '../../lib/outputLimit';
+import { EFFORT_LABEL, type EffortLevel } from '../../lib/modelsModel';
 import { Button, Card, Note, Ring, Select } from '../ds/kit';
 
 export interface ContextUsageProps {
@@ -107,7 +108,44 @@ export function ContextUsageClaude(props: ContextUsageProps) {
     <>
       <ContextUsageGeneric {...props} />
       <ClaudeContextDetails {...props} />
+      <LaunchDetails {...props} />
     </>
+  );
+}
+
+/**
+ * Чем запущена сессия — то, что уходит в Claude Code при старте процесса и раньше не было видно нигде, кроме кода
+ * (владелец 01.12: «кроме настроек кода нигде не отображается»): модель с суффиксом 1M, окно, лимит ответа,
+ * размышления, усилие. Отдаёт supervisor по cmd:session.runtime.
+ */
+function LaunchDetails({ session, client }: ContextUsageProps) {
+  const rt = client.runtimeBySession.get(session.id);
+  const unset = <span className="dim">по умолчанию Claude Code</span>;
+  return (
+    <Card title="Запуск" icon="settings">
+      {rt ? (
+        <>
+          <div className="ui-row"><span className="dim">модель</span><span className="sp" /><span className="mono">{rt.model ?? unset}</span></div>
+          <div className="ui-row"><span className="dim">окно контекста</span><span className="sp" />{rt.window !== undefined ? tokensLabel(rt.window) : unset}</div>
+          <div className="ui-row" data-tip="max_tokens запроса: размышления + текст + аргументы инструментов за один ответ. Задаётся у аккаунта — «Аккаунты и модели», действует идущим сессиям сразу">
+            <span className="dim">лимит ответа</span><span className="sp" />
+            {rt.outputTokens !== null
+              ? <><span className="mono">{tokensLabel(rt.outputTokens)}</span> <span className="dim">задан у аккаунта</span></>
+              : <>{unset} <span className="dim">· 32K у моделей вне списка Claude Code</span></>}
+          </div>
+          <div className="ui-row" data-tip="adaptive — модель сама решает, сколько думать, в пределах лимита ответа; бюджет — фиксированный потолок размышлений">
+            <span className="dim">размышления</span><span className="sp" />
+            {rt.thinking === 'adaptive' ? 'адаптивные' : rt.thinking === 'enabled' ? 'с бюджетом' : unset}
+          </div>
+          <div className="ui-row"><span className="dim">усилие</span><span className="sp" />
+            {rt.effort !== null ? (EFFORT_LABEL[rt.effort as EffortLevel] ?? rt.effort) : unset}
+          </div>
+        </>
+      ) : (
+        <Note>{client.status === 'live' ? 'supervisor этой среды старой версии — параметры запуска не отдаёт.' : 'Появится, когда есть связь со средой.'}</Note>
+      )}
+      <Note>Лимит ответа — потолок одного ответа целиком; размышления в него входят. Усилие и лимит меняются у сессии (пикер в поле ввода) и у аккаунта.</Note>
+    </Card>
   );
 }
 

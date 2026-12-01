@@ -1,7 +1,7 @@
 // Клиент supervisor'а в рендерере: WSS, реконнект с догоном по lastSeq,
 // дедупликация по seq, живые карточки разрешений, запросы с ответом (ack/err по id).
 
-import { PROTOCOL_VERSION, parseFrame, type CustomModel, type EffortLevel, type Event, type ModelInfoFrame, type StorageInfoFrame, type UsageInfo, type Inventory, type EnvProbe } from '@perimeter/protocol';
+import { PROTOCOL_VERSION, parseFrame, type CustomModel, type EffortLevel, type Event, type ModelInfoFrame, type SessionRuntime, type StorageInfoFrame, type UsageInfo, type Inventory, type EnvProbe } from '@perimeter/protocol';
 export type { UsageInfo, UsageWindow } from '@perimeter/protocol';
 import {
   parseFsList, parseFsRead, parseGitStatus, parseNetPorts, parseTermInfo, parseTermList,
@@ -510,6 +510,8 @@ export class SupervisorClient {
   lastError = '';
   /** последний снимок контекста по сессии (для кольца правой панели) */
   contextBySession = new Map<string, Record<string, unknown>>();
+  /** чем запущена сессия (модель с [1m], лимит ответа, размышления, усилие) — карточка «Запуск» во вкладке «Контекст» */
+  runtimeBySession = new Map<string, SessionRuntime>();
   /** лимиты аккаунтов (usage): последнее известное + пояснение, когда данных нет */
   usage = new Map<string, { usage: UsageInfo | null; note?: string; fetchedAt: number }>();
   private usageInFlight = new Map<string, Promise<void>>();
@@ -1099,6 +1101,8 @@ export class SupervisorClient {
     if (id) {
       this.ensureHistory(id);
       this.wake(id, 'select');
+      // контекст и параметры запуска — сразу при выборе (эффект в App на первую смену сессии не срабатывал: стенд 01.12)
+      if (this.status === 'live') { this.requestContext(id); this.requestRuntime(id); }
     }
     this.notify();
   }
@@ -1473,6 +1477,20 @@ export class SupervisorClient {
     return p;
   }
 
+  /**
+   * Чем запущена сессия: модель, окно, лимит ответа, размышления, усилие. Ошибки молча: старый supervisor не знает
+   * команды — карточка покажет, что данных нет.
+   */
+  requestRuntime(sid: string): void {
+    void this.request({ type: 'cmd:session.runtime', sessionId: sid }).then((r) => {
+      const rt = (r.data as { runtime?: SessionRuntime } | undefined)?.runtime;
+      if (rt) {
+        this.runtimeBySession.set(sid, rt);
+        this.notify();
+      }
+    }, () => undefined);
+  }
+
   /** Снимок контекста сессии (кольцо). Ошибки молча: у остывшей сессии контекста нет — это норма. */
   requestContext(sid: string): void {
     void this.request({ type: 'cmd:session.context', sessionId: sid }).then((r) => {
@@ -1578,6 +1596,7 @@ export class SupervisorClient {
     this.sessions.delete(sid);
     this.lastSeq.delete(sid);
     this.contextBySession.delete(sid);
+    this.runtimeBySession.delete(sid);
     this.feedSigs.delete(sid);
     if (this.activeId === sid) this.activeId = [...this.sessions.values()].find((x) => !x.archived)?.id ?? null;
     void cacheStore.dropFeed(this.environment, sid);
@@ -1836,6 +1855,7 @@ export class SupervisorClient {
         this.sessions.delete(id);
         this.lastSeq.delete(id);
         this.contextBySession.delete(id);
+        this.runtimeBySession.delete(id);
         this.feedSigs.delete(id);
         void cacheStore.dropFeed(this.environment, id);
       }

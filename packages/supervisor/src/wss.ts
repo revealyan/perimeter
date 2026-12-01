@@ -30,9 +30,10 @@ import { PanelError, PanelService, type ListenPort, type PanelCmd, type TermSubs
 import { RemoteBrowserManager, type RbSubscriber } from './panels/rbrowser.js';
 import {
   EventSchema, PROTOCOL_VERSION, parseFrame,
-  type Cmd, type EffortLevel, type Event, type Frame, type ModelInfoFrame, type Reply, type UsageInfo,
+  type Cmd, type EffortLevel, type Event, type Frame, type ModelInfoFrame, type Reply, type SessionRuntime, type UsageInfo,
 } from '@perimeter/protocol';
 import type { SessionManager, SessionCreateOptions, SessionInfo } from './session/manager.js';
+import { thinkingOption } from './session/sdk.js';
 
 /** Сводка сессии для клиента: как SessionInfo, аккаунт — внешним именем, плюс чьё окно автокомпакта у сессии. */
 export type PublicSession = Omit<SessionInfo, 'profile'> & {
@@ -625,6 +626,31 @@ export class WssServer {
         } catch (err) {
           this.sendReply(ws, this.err(f.id, 'SESSION_NOT_FOUND', String(err)));
         }
+        return;
+      }
+      case 'cmd:session.runtime': {
+        const info = this.manager.get(f.sessionId ?? '');
+        if (!info) {
+          this.sendReply(ws, this.err(f.id, 'SESSION_NOT_FOUND', `нет сессии ${f.sessionId ?? ''}`));
+          return;
+        }
+        const name = info.profile;
+        const profile = this.profiles.get(this.profiles.external(name));
+        const launch = this.profiles.launchSession(name, info.model ?? profile?.model, info.compactWindow);
+        // лимит ответа: что выставит аккаунт (число через CLAUDE_CODE_MAX_OUTPUT_TOKENS) или дефолт Claude Code (null)
+        const out = this.profiles.outputTokens(name, info.effort);
+        const th = thinkingOption();
+        const runtime: SessionRuntime = {
+          ...(launch.model !== undefined ? { model: launch.model } : {}),
+          ...(launch.window !== undefined ? { window: launch.window } : {}),
+          outputTokens: typeof out === 'number' ? out : null,
+          thinking: th?.type === 'adaptive' ? 'adaptive' : th?.type === 'enabled' ? 'enabled' : 'default',
+          ...(th && 'display' in th && th.display !== undefined ? { thinkingDisplay: th.display } : {}),
+          effort: info.effort ?? profile?.defaultEffort ?? null,
+          ultracode: info.ultracode === true && this.profiles.ultracodeAllowed(name),
+          ...(info.permissionMode !== undefined ? { permissionMode: info.permissionMode } : {}),
+        };
+        this.sendReply(ws, this.ack(f.id, { runtime }));
         return;
       }
       case 'cmd:profile.models': {

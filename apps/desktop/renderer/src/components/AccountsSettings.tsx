@@ -349,7 +349,7 @@ function AccountDetail({ p, client, env, onLogin, onRemoved }: { p: ProfileInfo;
           <span className="dim acc-def-hint">{p.compact !== undefined ? 'моделям без своего окна (кнопка «авто» в строке модели); ' : ''}у каждой сессии своё — вкладка «Контекст»</span>
         </div>
         <div className="acc-def acc-def-wide">
-          <span className="acc-def-l">лимит ответа — сколько модель может написать за один ответ вместе с размышлениями; на xhigh и max думает дольше — 32K обрезает размышления; идущим сессиям применяется сразу</span>
+          <span className="acc-def-l">лимит ответа — потолок одного ответа целиком: размышления, текст и аргументы инструментов (по умолчанию Claude Code — 32K у моделей вне его списка, у его моделей больше); число уходит в запрос, видно во вкладке «Контекст» → «Запуск»; идущим сессиям применяется сразу</span>
           <span className="acc-def-group">
             <Select ariaLabel="Лимит ответа обычно" value={p.maxOutput === undefined ? '' : String(p.maxOutput)} disabled={busy !== ''} onChange={(v) => void save({ maxOutput: v === '' ? null : Number(v) })}>
               {normalOptions(p.maxOutput).map((o) => <option key={o.label} value={o.value === undefined ? '' : String(o.value)}>{o.label}</option>)}

@@ -344,13 +344,17 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [client, setPanel]);
 
-  // контекст: опрос активной сессии раз в 20 с и сразу после хода
+  // контекст и параметры запуска: опрос активной сессии раз в 20 с и сразу после хода. Активную берём из
+  // хранилища в момент тика, а не из замыкания: эффект на первую смену сессии после запуска не срабатывал
+  // (стенд 01.12) — интервал ходил по старой сессии, новая оставалась без контекста. Мгновенный запрос при
+  // выборе делает сам клиент (select) — ему эффект не нужен.
   useEffect(() => {
-    if (!active || client.status !== 'live') return;
-    client.requestContext(active.id);
-    const t = setInterval(() => client.requestContext(active.id), 20000);
+    if (client.status !== 'live') return;
+    const poll = () => { const id = client.activeId; if (id) { client.requestContext(id); client.requestRuntime(id); } };
+    poll();
+    const t = setInterval(poll, 20000);
     return () => clearInterval(t);
-  }, [client, active?.id, client.status, active?.lastResult]);
+  }, [client, client.status, active?.id, active?.lastResult]);
 
   const openTab = (tab: PanelTab) => setPanel((s) => ({ ...s, open: true, tab }));
   const openChange = (path: string) => { setSelectedFile(path); openTab('changes'); };
