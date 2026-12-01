@@ -1062,8 +1062,22 @@ export class SupervisorClient {
   async migrateImport(pkg: string, chosen: string[]): Promise<Array<{ id: string; ok: boolean; text: string }>> {
     const r = await this.request({ type: 'cmd:migrate.import', pkg, chosen }, 60 * 60_000);
     // аккаунты/проекты/сессии на сервере поменялись — подтянуть
-    void this.refreshSessions();
+    await Promise.all([this.refreshProjects(), this.refreshSessions()]);
     return ((r.data as { lines?: Array<{ id: string; ok: boolean; text: string }> }).lines) ?? [];
+  }
+
+  /**
+   * Список проектов с сервера: он приходит только в hello, после переезда проекты на цели созданы, а в окне
+   * их нет — сессии висят «без проекта» до переподключения (владелец 01.12: «проекты не создались, по крайней
+   * мере в UI»).
+   */
+  async refreshProjects(): Promise<void> {
+    const r = await this.request({ type: 'cmd:project.list' }).catch(() => null);
+    const list = (r?.data as { projects?: ProjectInfo[] } | undefined)?.projects;
+    if (!Array.isArray(list)) return;
+    this.projects = list;
+    this.recomputeSync?.();
+    this.notify();
   }
 
   migrateDrop(pkg: string): void {

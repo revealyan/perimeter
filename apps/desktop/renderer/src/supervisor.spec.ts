@@ -226,6 +226,28 @@ describe('SupervisorClient', () => {
     expect(v.items).toEqual([]);
   });
 
+  it('после импорта переезда проекты цели подтягиваются (они приходят только в hello) и сессии тоже', async () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'idle' }]));
+    expect(c.projects).toEqual([]);
+    ws.recv(ack(ws.last('cmd:transcript.get')!['id'], { items: [], lastSeq: 0 })); // история S1 — иначе очередь кадров ждёт её
+    await vi.runAllTimersAsync();
+    const p = c.migrateImport('11111111-1111-4111-8111-111111111111', ['prj:0']);
+    await vi.advanceTimersByTimeAsync(0);
+    const imp = ws.last('cmd:migrate.import')!;
+    ws.recv(ack(imp['id'], { lines: [{ id: 'prj:0', ok: true, text: 'проект «app» → /home/x/projects/app' }] }));
+    await vi.advanceTimersByTimeAsync(0); // дождаться отправки, не трогая таймауты запросов
+    const pl = ws.last('cmd:project.list')!;
+    expect(pl).toBeDefined();
+    ws.recv(ack(pl['id'], { projects: [{ id: 'p1', name: 'app', path: '/home/x/projects/app' }] }));
+    const sl = ws.last('cmd:session.list')!;
+    expect(sl).toBeDefined();
+    ws.recv(ack(sl['id'], { sessions: [{ id: S1, name: 'a', state: 'idle' }] }));
+    await vi.runAllTimersAsync();
+    expect((await p)[0]).toMatchObject({ ok: true });
+    expect(c.projects.map((x) => x.name)).toEqual(['app']);
+  });
+
   it('Esc → interrupt: Claude Code тут же берёт следующую из очереди — «в очереди» снято сразу, реплика за итогом прерванного хода', () => {
     const { c, ws } = connected();
     ws.recv(hello([{ id: S1, name: 'a', state: 'working' }]));
