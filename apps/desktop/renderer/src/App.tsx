@@ -37,8 +37,16 @@ import { AddAccountDialog } from './components/AddAccountDialog';
 
 const PANEL_KEY = 'perimeter:panel';
 
+/** Док по умолчанию: без сохранённого состояния — открыт только на широком окне (≥1500 px, развилка «Смеси»), с «Изменениями». */
+export const DOCK_DEFAULT_MIN_WIDTH = 1500;
 function loadPanel(): PanelState {
-  try { return normalizePanelState(JSON.parse(localStorage.getItem(PANEL_KEY) ?? 'null')); } catch { return normalizePanelState(null); }
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(PANEL_KEY); } catch { /* хранилище недоступно — по умолчанию */ }
+  try {
+    const s = normalizePanelState(saved === null ? null : JSON.parse(saved));
+    if (saved === null && typeof window !== 'undefined' && window.innerWidth < DOCK_DEFAULT_MIN_WIDTH) return { ...s, open: false };
+    return s;
+  } catch { return normalizePanelState(null); }
 }
 
 /** Фокус в поле ввода — одиночные клавиши (Y/N/A) не перехватываем. */

@@ -102,7 +102,7 @@ export function SettingsPage({ clients, initial, composerStyle, onComposerStyle,
             )}
           </div>
         )}
-        {tab === 'migrate' && selConn && <MigrateTab clients={clients} conns={list} here={selConn.id} />}
+        {tab === 'migrate' && selConn && <MigrateTab clients={clients} conns={list} here={selConn.id} onServers={() => setTab('servers')} />}
         {tab === 'general' && <GeneralSettings composerStyle={composerStyle} onComposerStyle={onComposerStyle} />}
       </div>
     </section>
