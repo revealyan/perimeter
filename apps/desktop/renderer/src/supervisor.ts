@@ -12,7 +12,7 @@ import { LOCAL, connections } from './connections';
 import { cacheStore, type CachedMeta } from './cache';
 import { playTurnDone, turnSoundMode } from './lib/sound';
 import { attachOrphanResults, feedFits, feedSignature, mergeCachedFeed, toCachedSession, type CachedSession } from './lib/cacheModel';
-import { applyServerQueue, clearQueued, type QueueItem } from './lib/queued';
+import { applyServerQueue, clearQueued, confirmSent, type QueueItem } from './lib/queued';
 import { hasResult } from './lib/sessionGroups';
 import { nextActivity, type Activity } from './lib/activity';
 import { providerOf, type ProviderId } from './lib/providers';
@@ -1503,11 +1503,25 @@ export class SupervisorClient {
     const tag = `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     s?.items.push({ id: tag, kind: 'user', data: { text, ...(images?.length ? { images } : {}), ...(busy ? { queued: true, queuedSent: true } : {}) }, ts: Date.now() });
     if (s) { s.lastActivity = Date.now(); s.sortAt = s.lastActivity; }
+    // ход начинается сразу, не ждём кадра состояния с сервера: на время пути до supervisor'а (туннель — десятки-сотни
+    // мс) под новой репликой мелькал красный «ход упал» — реплика без ответа, сессия «не работает» (владелец 01.12).
+    // Не ушло — состояние возвращаем; если ход всё же пошёл, события сервера его сами поправят.
+    const prev = s?.state;
+    if (s && !busy && !isRunningState(s.state)) s.state = 'working';
     void this.fire({ type: 'cmd:message.send', sessionId: sid, text: text || ' ', clientTag: tag, ...(images?.length ? { images } : {}) }, 'Сообщение не отправлено').then((r) => {
       const v = this.sessions.get(sid);
-      const q = (r?.data as { queue?: QueueItem[] } | undefined)?.queue;
-      if (v && Array.isArray(q)) applyServerQueue(v, q);
-    }, () => undefined);
+      if (!v) return;
+      // не ушло (fire съел ошибку и показал её) и агент ничего не ответил — состояние возвращаем
+      if (r === null) {
+        if (prev !== undefined && prev !== 'working' && v.state === 'working' && v.items.at(-1)?.id === tag && v.printing == null) v.state = prev;
+        this.notify();
+        return;
+      }
+      // поле queue уходит только с непустой очередью: нет поля — очередь пуста
+      const q = (r.data as { queue?: QueueItem[] } | undefined)?.queue;
+      confirmSent(v, tag, Array.isArray(q) ? q : []);
+      this.notify();
+    });
     this.notify();
   }
 

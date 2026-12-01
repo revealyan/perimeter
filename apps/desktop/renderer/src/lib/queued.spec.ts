@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { FeedItem } from '../supervisor';
 import { retryPrompt } from './feedModel';
-import { applyServerQueue, clearQueued } from './queued';
+import { applyServerQueue, clearQueued, confirmSent } from './queued';
 
 const item = (kind: string, data: Record<string, unknown>) => ({ id: Math.random().toString(), kind, data, ts: 1 }) as never;
 
@@ -72,6 +72,48 @@ describe('реплика «в очереди» во время хода', () => 
     const s2 = { items: [at('user', { text: 'раз' }, now - 60_000), q2, at('text', { text: 'ответ на «раз»' }, now - 40_000), at('user', { text: 'три' }, now - 20_000)] };
     applyServerQueue(s2, []);
     expect(s2.items.map(label)).toEqual(['раз', 'ответ на «раз»', 'два', 'три']);
+    vi.useRealTimers();
+  });
+  it('сервер знает реплику (была в его кадре очереди) — «в очереди» снято сразу, без льготы: Esc → interrupt, и агент берёт её через секунду (владелец 01.12)', () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const at = (kind: FeedItem['kind'], data: Record<string, unknown>, ts: number): FeedItem => ({ id: Math.random().toString(), kind, data, ts });
+    const q = at('user', { text: 'вторая', queued: true, queuedSent: true }, now - 3000);
+    const s = { items: [at('user', { text: 'раз' }, now - 60_000), q] };
+    // кадр очереди с ней: сервер принял — запомнили
+    applyServerQueue(s, [{ id: q.id, text: 'вторая', ts: now - 3000, sent: true }]);
+    expect(q.data['queuedAck']).toBe(true);
+    // через секунду сервер подтверждает взятие — раньше кадр игнорировался до истечения 5 с, и «в очереди» висело весь ответ
+    vi.advanceTimersByTime(1000);
+    applyServerQueue(s, []);
+    expect(q.data['queued']).toBeUndefined();
+    expect(q.data['taken']).toBe(true);
+    // а ещё не подтверждённая сервером локальная реплика льготу сохраняет: кадр мог быть старше отправки
+    const fresh = at('user', { text: 'свежая', queued: true }, now);
+    const s2 = { items: [at('user', { text: 'раз' }, now - 60_000), fresh] };
+    applyServerQueue(s2, []);
+    expect(fresh.data['queued']).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it('ответ на отправку: реплика в очереди сервера — держим; нет — ушла агенту напрямую, «в очереди» снято на месте, без «взято»', () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    let n = 0;
+    const at = (kind: FeedItem['kind'], data: Record<string, unknown>, ts: number): FeedItem => ({ id: `q-${++n}`, kind, data, ts });
+    const s = { items: [at('user', { text: 'раз' }, now - 1000)] };
+    const inQ = at('user', { text: 'в очереди', queued: true, queuedSent: true }, now);
+    s.items.push(inQ);
+    confirmSent(s, inQ.id, [{ id: inQ.id, text: 'в очереди', ts: now, sent: true }]);
+    expect(inQ.data['queued']).toBe(true);
+    expect(inQ.data['queuedAck']).toBe(true);
+    const s2 = { items: [at('user', { text: 'раз' }, now - 1000)] };
+    const direct = at('user', { text: 'напрямую', queued: true, queuedSent: true }, now);
+    s2.items.push(direct);
+    confirmSent(s2, direct.id, []);
+    expect(direct.data['queued']).toBeUndefined();
+    expect(direct.data['taken']).toBeUndefined();
+    expect(s2.items.at(-1)).toBe(direct);
     vi.useRealTimers();
   });
 });

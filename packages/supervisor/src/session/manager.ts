@@ -586,6 +586,9 @@ export class SessionManager {
     if (cur === 'working' || cur === 'waiting_permission' || cur === 'waiting_input') {
       this.setState(sessionId, 'interrupted');
     }
+    // после Esc Claude Code сразу берёт следующую реплику из своей очереди и пишет это в транскрипт:
+    // сверим скорее (иначе реплика «в очереди» ждёт конца хода, которого не будет — ход уже прерван)
+    this.scheduleQueueCheck(sessionId);
   }
 
   /**

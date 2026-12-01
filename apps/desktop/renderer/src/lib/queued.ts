@@ -19,6 +19,7 @@ function take(s: { items: Item[] }, taken: Item[]): void {
   for (const it of taken) {
     delete it.data['queued'];
     delete it.data['queuedArmed'];
+    delete it.data['queuedAck'];
     it.data['taken'] = true; // агент прочитал — не «реплика, на которую ход упал»
   }
   const rest = s.items.filter((it) => !taken.includes(it));
@@ -59,15 +60,37 @@ const GRACE_MS = 5000;
 /**
  * Очередь с сервера → лента: реплики очереди стоят внизу «в очереди» (после закрытия окна лента собрана заново —
  * реплики возвращаются); локальные «в очереди», которых в очереди больше нет, агент взял — пометка снимается.
+ *
+ * Сервер уже знает реплику (была в одном из его кадров очереди или в ответе на отправку — queuedAck) — верим сразу.
+ * Ложное срабатывание грозит только от более старого кадра, пришедшего после локальной отправки, — его бьёт льгота
+ * 5 с для ещё не подтверждённых реплик. А вот подтверждённую реплику ждать было нельзя: агент берёт её через
+ * секунду (Esc → interrupt → Claude Code сразу берёт следующую из очереди), кадр «очередь пуста» приходил в первые
+ * 5 с, игнорировался, и «в очереди» висело на реплике весь ответ (владелец 01.12).
  */
 export function applyServerQueue(s: { items: Item[]; queue?: QueueItem[] }, queue: QueueItem[]): void {
   const byId = new Map(queue.map((q) => [q.id, q]));
-  const taken = s.items.filter((it) => isQueued(it) && !byId.has(it.id) && Date.now() - (it.ts ?? 0) > GRACE_MS);
+  const now = Date.now();
+  const taken = s.items.filter((it) => isQueued(it) && !byId.has(it.id) && (it.data['queuedAck'] === true || now - (it.ts ?? 0) > GRACE_MS));
   if (taken.length > 0) take(s, taken);
   for (const q of queue) {
     const it = s.items.find((x) => x.id === q.id);
-    if (it) { it.data['queued'] = true; it.data['queuedSent'] = q.sent; }
-    else s.items.push({ id: q.id, kind: 'user', data: { text: q.text, ...(q.images && q.images.length ? { images: [...q.images] } : {}), queued: true, queuedSent: q.sent }, ts: q.ts });
+    if (it) { it.data['queued'] = true; it.data['queuedSent'] = q.sent; it.data['queuedAck'] = true; }
+    else s.items.push({ id: q.id, kind: 'user', data: { text: q.text, ...(q.images && q.images.length ? { images: [...q.images] } : {}), queued: true, queuedSent: q.sent, queuedAck: true }, ts: q.ts });
   }
   s.queue = queue;
+}
+
+/**
+ * Ответ supervisor'а на отправку: реплика в его очереди — так и держим (applyServerQueue); нет — сервер её в очередь
+ * не ставил: ход уже закончился, пока клиент ещё считал его идущим. Реплика ушла агенту напрямую — это начало
+ * нового хода, а не подмешанная реплика: снимаем «в очереди» на месте, переставлять вниз не нужно.
+ */
+export function confirmSent(s: { items: Item[]; queue?: QueueItem[] }, tag: string, queue: QueueItem[]): void {
+  const it = s.items.find((x) => x.id === tag);
+  if (it && isQueued(it) && !queue.some((q) => q.id === tag)) {
+    delete it.data['queued'];
+    delete it.data['queuedSent'];
+    delete it.data['queuedArmed'];
+  }
+  applyServerQueue(s, queue);
 }

@@ -194,13 +194,60 @@ describe('SupervisorClient', () => {
     ws.recv({ type: 'event:message.user', sessionId: S1, seq: 2, toolUseId: 't', result: 'ok' });
     ws.recv({ type: 'event:message.assistant', sessionId: S1, seq: 3, block: { type: 'text', text: 'ответ' } });
     expect(v.items.find((i) => i.id === tag)!.data['queued']).toBe(true);
-    // сервер подтвердил взятие (реплика записана в транскрипт) — пометка снята, реплика в конце ленты
-    vi.advanceTimersByTime(6000);
+    // сервер подтвердил взятие (реплика записана в транскрипт) — пометка снята сразу, без льготы 5 с: кадр с ней уже был
+    vi.advanceTimersByTime(1000);
     ws.recv({ type: 'event:session.queue', sessionId: S1, seq: 4, queue: [] });
     const it = v.items.find((i) => i.id === tag)!;
     expect(it.data['queued']).toBeUndefined();
     expect(v.items.at(-1)).toBe(it);
     expect(v.queue).toEqual([]);
+  });
+
+  it('Esc → interrupt: Claude Code тут же берёт следующую из очереди — «в очереди» снято сразу, реплика за итогом прерванного хода', () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'working' }]));
+    const v = c.sessions.get(S1)!;
+    c.sendText(S1, 'второе');
+    const tag = ws.last('cmd:message.send')!['clientTag'] as string;
+    ws.recv({ type: 'event:session.queue', sessionId: S1, seq: 1, queue: [{ id: tag, text: 'второе', ts: 1, sent: true }] });
+    // человек нажал Esc: ход прерван; конец хода серверную реплику не трогает — она ещё в очереди сервера
+    ws.recv({ type: 'event:turn.result', sessionId: S1, seq: 2, subtype: 'interrupted' });
+    ws.recv({ type: 'event:session.state', sessionId: S1, seq: 3, state: 'idle' });
+    const it = v.items.find((i) => i.id === tag)!;
+    expect(it.data['queued']).toBe(true);
+    // через секунду сервер подтвердил взятие — раньше кадр игнорировался до 5 с, и реплика «в очереди» висела весь ответ
+    vi.advanceTimersByTime(1000);
+    ws.recv({ type: 'event:session.queue', sessionId: S1, seq: 4, queue: [] });
+    expect(it.data['queued']).toBeUndefined();
+    expect(v.items.indexOf(it)).toBe(v.items.findIndex((i) => i.kind === 'turn') + 1);
+    expect(v.items.at(-1)).toBe(it);
+  });
+
+  it('клиент считал ход идущим, а на сервере он уже кончился: ответ без очереди снимает «в очереди» на месте', async () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'working' }]));
+    const v = c.sessions.get(S1)!;
+    c.sendText(S1, 'второе');
+    const tag = ws.last('cmd:message.send')!['clientTag'] as string;
+    expect(v.items.at(-1)).toMatchObject({ id: tag, data: { queued: true } });
+    ws.recv(ack(ws.last('cmd:message.send')!['id'])); // очередь пуста — сервер реплику в очередь не ставил, она ушла агенту
+    await vi.runAllTimersAsync();
+    expect(v.items.at(-1)).toMatchObject({ id: tag, kind: 'user', data: { text: 'второе' } });
+    expect(v.items.at(-1)!.data['queued']).toBeUndefined();
+    expect(v.items.at(-1)!.data['taken']).toBeUndefined(); // это начало хода, не подмешанная реплика
+    expect(v.state).toBe('working');
+  });
+
+  it('отправка в спокойную сессию: ход считается идущим сразу — красный «ход упал» не мелькает под репликой; не ушло — состояние вернулось', async () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'idle' }]));
+    const v = c.sessions.get(S1)!;
+    c.sendText(S1, 'привет');
+    expect(v.state).toBe('working');
+    expect(retryPrompt(v)).toBe('привет'); // реплика без ответа — но блок показываем только когда ход не идёт
+    ws.recv({ id: ws.last('cmd:message.send')!['id'], ok: false, code: 'SESSION_NOT_FOUND', message: 'нет сессии' });
+    await vi.runAllTimersAsync();
+    expect(v.state).toBe('idle');
   });
 
   it('окно закрыли и открыли: hello с очередью возвращает реплику «в очереди» в ленту после загрузки истории; ждущую запуска — можно убрать', async () => {
