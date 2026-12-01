@@ -473,6 +473,26 @@ export class ProfileRegistry {
     return next;
   }
 
+  /**
+   * Убрать аккаунт из profiles.json (атомарно) и из памяти; неизвестное имя — false. Файл не той формы —
+   * ошибка до всяких изменений. Аккаунт supervisor'а (синтетический `default`) в файле не записан — сюда не попадает.
+   */
+  remove(name: string): boolean {
+    if (!this.map.has(name)) return false;
+    if (this.file && existsSync(this.file)) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(readFileSync(this.file, 'utf8')); } catch { throw new Error('profiles.json не той формы — правьте руками'); }
+      if (typeof parsed !== 'object' || parsed === null || (parsed as { version?: unknown }).version !== 1 || !Array.isArray((parsed as { profiles?: unknown }).profiles)) {
+        throw new Error('profiles.json не той формы — правьте руками');
+      }
+      const raw = parsed as { version: number; profiles: Array<Record<string, unknown>> } & Record<string, unknown>;
+      raw.profiles = raw.profiles.filter((x) => !(typeof x === 'object' && x !== null && x['name'] === name));
+      writeAtomic(this.file, `${JSON.stringify(raw, null, 2)}\n`);
+    }
+    this.map.delete(name);
+    return true;
+  }
+
   /** Свободное имя на основе желаемого: alex, alex-2, alex-3… */
   freeName(want: string): string {
     const base = slugify(want) || 'acc';

@@ -808,6 +808,45 @@ export class WssServer {
         this.sendReply(ws, this.ack(f.id, { profile: this.profiles.info(f.name) }));
         return;
       }
+      case 'cmd:profile.remove': {
+        const name = f.profile;
+        if (name === this.profiles.baseName()) {
+          this.sendReply(ws, this.err(f.id, 'PROFILE_BASE', 'аккаунт самого Perimeter не удаляется — под ним живут сессии по умолчанию'));
+          return;
+        }
+        const p = this.profiles.get(name);
+        if (!p) {
+          this.sendReply(ws, this.err(f.id, 'UNKNOWN_PROFILE', `аккаунта «${name}» нет`));
+          return;
+        }
+        // сессия аккаунта без аккаунта осталась бы без истории и запускалась бы под аккаунтом Perimeter — не разрешаем,
+        // пока у аккаунта есть хоть одна сессия (архив в том числе: их история лежит в папке аккаунта)
+        const own = this.manager.list().filter((s) => s.profile === name);
+        if (own.length > 0) {
+          const archived = own.filter((s) => s.archived).length;
+          const what = archived === own.length ? `${own.length} в архиве` : `${own.length - archived}${archived > 0 ? ` (+${archived} в архиве)` : ''}`;
+          this.sendReply(ws, this.err(f.id, 'PROFILE_IN_USE', `у аккаунта ещё ${what} ${plural(own.length, 'сессия', 'сессии', 'сессий')} — удалите их или перенесите на другой аккаунт (шапка сессии)`));
+          return;
+        }
+        try {
+          this.profiles.remove(name);
+        } catch (err) {
+          this.sendReply(ws, this.err(f.id, 'PROFILE_REMOVE_FAILED', `аккаунт не удалён: ${String((err as Error)?.message ?? err)}`));
+          return;
+        }
+        // тёплый процесс аккаунта больше не нужен
+        this.pool?.reset?.(name);
+        // папка аккаунта (ключ/токен, осиротевшие транскрипты) — только наша, из accounts/, и только когда её никто не держит
+        let folder = false;
+        const dir = p.configDir !== undefined ? dirname(p.configDir) : undefined;
+        if (dir !== undefined && dir !== this.accountsDir && isInside(dir, this.accountsDir) && existsSync(dir)) {
+          try { rmSync(dir, { recursive: true, force: true }); folder = true; } catch (err) { console.log(`[profile] папка ${dir} не убралась: ${String((err as Error)?.message ?? err)}`); }
+        }
+        console.log(`[profile] удалён аккаунт ${name}${folder ? ' (с папкой)' : ''}`);
+        this.broadcastProfiles();
+        this.sendReply(ws, this.ack(f.id, { removed: name, folder }));
+        return;
+      }
       case 'cmd:profile.check': {
         let req: Parameters<typeof checkKey>[0];
         // токен подписки работает только внутри Claude Code — проверяем им самим
@@ -2183,4 +2222,11 @@ function effortText(model: string | undefined, efforts: EffortLevel[]): string {
 /** Короткий случайный слаг для папки нового аккаунта. */
 function randomSlug(): string {
   return Math.random().toString(36).slice(2, 8);
+}
+
+/** 1 сессия · 2 сессии · 5 сессий */
+function plural(n: number, one: string, few: string, many: string): string {
+  const n10 = n % 10;
+  const n100 = n % 100;
+  return n10 === 1 && n100 !== 11 ? one : n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14) ? few : many;
 }

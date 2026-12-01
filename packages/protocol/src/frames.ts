@@ -1023,6 +1023,17 @@ export const cmdProfileAdd = cmdBase.extend({
 });
 
 /**
+ * Удалить аккаунт. Не удаляется аккаунт самого supervisor'а (PROFILE_BASE) и аккаунт с незакрытыми сессиями
+ * (PROFILE_IN_USE — сперва перенести их в шапке сессии или удалить). Архивные сессии остаются с историей;
+ * папка аккаунта (`accounts/<папка>` с ключом/токеном) убирается, только если аккаунта не держит ни одна сессия.
+ * ack: { removed, folder: boolean }; всем — event:profiles.
+ */
+export const cmdProfileRemove = cmdBase.extend({
+  type: z.literal('cmd:profile.remove'),
+  profile: z.string().min(1),
+});
+
+/**
  * Проверить ключ мини-запросом (max_tokens 1): существующего аккаунта (profile) или черновика (template + apiKey).
  * ack: { ok, ms, status?, message? } — ошибка API приходит как ok:false со статусом и текстом сервиса.
  */
@@ -1122,7 +1133,7 @@ export const CmdSchema = z.discriminatedUnion('type', [
   cmdHello, cmdSessionList, cmdSessionNew, cmdSessionOpen,
   cmdMessageSend, cmdSessionUnqueue, cmdPermissionRespond, cmdInterrupt, cmdSessionFork, cmdTranscriptGet, cmdSessionStop, cmdSessionWake, cmdKeysList, cmdKeysCreate, cmdKeysCheck, cmdMigrateInventory, cmdMigrateExport, cmdMigrateRead, cmdMigrateUpload, cmdMigratePreview, cmdMigrateImport, cmdMigrateDrop, cmdEnvProbe, cmdSessionsSearch, cmdSessionsAdopt,
   cmdSessionSettings, cmdSessionContext, cmdProfileModels, cmdProfileUsage, cmdProfileUpdate,
-  cmdProfileAdd, cmdProfileCheck, cmdProfileLoginStart, cmdProfileLoginCode, cmdProfileLoginCancel,
+  cmdProfileAdd, cmdProfileRemove, cmdProfileCheck, cmdProfileLoginStart, cmdProfileLoginCode, cmdProfileLoginCancel,
   cmdProfileTokenStart, cmdProfileTokenTake,
   cmdMcpList, cmdMcpAdd, cmdMcpRemove, cmdMcpLoginStart, cmdMcpCatalogSearch,
   cmdMcpShared, cmdMcpToggle, cmdMcpSharedAdd, cmdMcpSharedRemove, cmdMcpPreset,
@@ -1164,7 +1175,7 @@ export const KNOWN_CMD_TYPES: readonly string[] = [
   'cmd:hello', 'cmd:session.list', 'cmd:session.new', 'cmd:session.open',
   'cmd:message.send', 'cmd:session.unqueue', 'cmd:permission.respond', 'cmd:interrupt', 'cmd:session.fork', 'cmd:transcript.get',
   'cmd:session.stop', 'cmd:session.wake', 'cmd:keys.list', 'cmd:keys.create', 'cmd:keys.check', 'cmd:migrate.inventory', 'cmd:migrate.export', 'cmd:migrate.read', 'cmd:migrate.upload', 'cmd:migrate.preview', 'cmd:migrate.import', 'cmd:migrate.drop', 'cmd:env.probe', 'cmd:sessions.search', 'cmd:sessions.adopt', 'cmd:session.settings', 'cmd:session.context', 'cmd:profile.models', 'cmd:profile.usage', 'cmd:profile.update',
-  'cmd:profile.add', 'cmd:profile.check', 'cmd:profile.login.start', 'cmd:profile.login.code', 'cmd:profile.login.cancel',
+  'cmd:profile.add', 'cmd:profile.remove', 'cmd:profile.check', 'cmd:profile.login.start', 'cmd:profile.login.code', 'cmd:profile.login.cancel',
   'cmd:profile.token.start', 'cmd:profile.token.take',
   'cmd:mcp.list', 'cmd:mcp.add', 'cmd:mcp.remove', 'cmd:mcp.login.start', 'cmd:mcp.catalog.search',
   'cmd:mcp.shared', 'cmd:mcp.toggle', 'cmd:mcp.shared.add', 'cmd:mcp.shared.remove', 'cmd:mcp.preset',

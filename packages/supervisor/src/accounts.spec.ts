@@ -311,6 +311,21 @@ describe('шаблоны и реестр', () => {
     expect(() => reg.create({ name: 'alex' })).toThrow(/уже есть/);
   });
 
+  it('remove убирает запись из profiles.json и из памяти; чужие поля других целы; неизвестное — false; битый файл — ошибка без изменений', () => {
+    const d = tmp();
+    const file = join(d, 'profiles.json');
+    writeFileSync(file, JSON.stringify({ version: 1, profiles: [{ name: 'alex', configDir: '/a', custom: 1 }, { name: 'alex-2', displayName: 'x' }], note: 'моё' }));
+    const reg = ProfileRegistry.load(file);
+    expect(reg.remove('нетакого')).toBe(false);
+    expect(reg.remove('alex')).toBe(true);
+    expect(reg.get('alex')).toBeUndefined();
+    expect(reg.list().map((p) => p.name)).toEqual(['alex-2']);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ version: 1, profiles: [{ name: 'alex-2', displayName: 'x' }], note: 'моё' });
+    writeFileSync(file, 'не json', 'utf8');
+    expect(() => reg.remove('alex-2')).toThrow(/не той формы/);
+    expect(reg.get('alex-2')?.displayName).toBe('x');
+  });
+
   it('не вошедший аккаунт supervisor’а клиенту не показывается (но вход у него проверяется)', () => {
     const reg = new ProfileRegistry([{ name: 'claude', configDir: '/c', env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-xxxxxxxxxxxx' } }]);
     expect(reg.infos().map((p) => p.name)).toEqual(['claude', 'default']); // вход ещё не проверен — виден

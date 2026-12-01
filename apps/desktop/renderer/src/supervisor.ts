@@ -1352,6 +1352,17 @@ export class SupervisorClient {
     return p;
   }
 
+  /**
+   * Удалить аккаунт: без сессий (архив в том числе) и не аккаунт самого Perimeter. Ошибка — исключение с текстом
+   * supervisor'а (настройки показывают его у кнопки). Ключ/токен аккаунта уходят вместе с его папкой (folder).
+   */
+  async removeProfile(name: string): Promise<{ folder: boolean }> {
+    const r = await this.request({ type: 'cmd:profile.remove', profile: name }, PROFILE_TIMEOUT_MS);
+    this.profiles = this.profiles.filter((p) => p.name !== name);
+    this.notify();
+    return (r.data ?? {}) as { folder: boolean };
+  }
+
   /** Проверить ключ мини-запросом: черновика (шаблон + ключ) или существующего аккаунта. */
   async checkKey(o: { profile?: string; template?: KeyTemplate; baseUrl?: string; apiKey?: string }): Promise<KeyCheck> {
     const r = await this.request({ type: 'cmd:profile.check', ...o }, 30_000);

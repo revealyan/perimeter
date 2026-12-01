@@ -1059,9 +1059,19 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .acc-card-add { justify-content: center; color: var(--fg-2); border-color: var(--line-strong); }
 .acc-card-add:disabled { opacity: 0.5; cursor: default; }
 .acc-detail { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); min-width: 0; }
-.acc-detail-head { display: flex; align-items: center; gap: 10px; }
-.acc-detail-head h3 { margin: 0; font-size: 18px; font-weight: 600; }
+.acc-detail-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* заголовок не рвётся на две строки: не влезшие лимиты и «Удалить» уходят ниже вместе, вправо */
+.acc-detail-head h3 { margin: 0; font-size: 18px; font-weight: 600; white-space: nowrap; }
 .acc-detail-head .spacer, .acc-src-row .spacer { flex: 1; }
+.acc-head-tools { display: inline-flex; align-items: center; gap: 10px; flex: none; margin-left: auto; }
+/* удаление аккаунта: тихая кнопка в шапке → строка подтверждения (текст · удалить · отмена) */
+.acc-del-btn { color: var(--fg-2); }
+.acc-del-btn:hover:not(:disabled) { color: var(--err); background: var(--err-soft); }
+.acc-del { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--err) 35%, transparent); background: var(--err-soft); }
+.acc-del-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: var(--fs-sm); line-height: 1.45; }
+.acc-del-text b { font-weight: 600; }
+.acc-del-text span { color: var(--dim); }
+.acc-del-text .err-text { color: var(--err); }
 .acc-src-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: var(--fs-sm); }
 /* таблица моделей: модель · усилие · 1M · автокомпакт · глаз · убрать */
 .acc-table { display: flex; flex-direction: column; }

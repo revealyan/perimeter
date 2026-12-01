@@ -1,7 +1,7 @@
 // S1: проекты (CRUD + дефолты при создании сессии), настройки живой сессии
 // (модель на лету, смена профиля между ходами), снимок контекста.
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -100,7 +100,7 @@ function makeServer(opts?: { profiles?: boolean }) {
       await sleep(2500); // держим процесс живым
     })();
   }
-  return { manager, server, calls, factoryArgs, projects };
+  return { manager, server, calls, factoryArgs, projects, profiles };
 }
 
 describe('S1: проекты', () => {
@@ -187,6 +187,80 @@ describe('S1: настройки сессии', () => {
     const ack1 = await c.waitAck('sw1');
     expect((ack1 as { ok: boolean }).ok).toBe(true);
     expect(calls.resume).toContain(CLAUDE_SID);
+    c.ws.close();
+  });
+});
+
+describe('S1: удаление аккаунта', () => {
+  const remove = (c: C, id: string, profile: string) => c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id, type: 'cmd:profile.remove', profile });
+  type Reply = { ok: boolean; code?: string; message?: string; data?: { removed?: string; folder?: boolean } };
+
+  it('аккаунт Perimeter и неизвестный — отказ; с сессией — PROFILE_IN_USE; без сессий — удалён и разослан', async () => {
+    const { server, manager, profiles } = makeServer();
+    const port = await server.start();
+    stops.push(() => server.stop());
+    const c = await connect(port);
+
+    remove(c, 'r0', 'default');
+    expect(await c.waitAck<Reply>('r0')).toMatchObject({ ok: false, code: 'PROFILE_BASE' });
+    remove(c, 'r1', 'нетакого');
+    expect(await c.waitAck<Reply>('r1')).toMatchObject({ ok: false, code: 'UNKNOWN_PROFILE' });
+
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'n1', type: 'cmd:session.new', profile: 'zai' });
+    await c.wait('event:session.init');
+    const sid = (c.frames.find((f) => 'sessionId' in f && f.sessionId) as { sessionId?: string })?.sessionId!;
+    await c.wait('event:turn.result');
+    remove(c, 'r2', 'zai');
+    const busy = await c.waitAck<Reply>('r2');
+    expect(busy).toMatchObject({ ok: false, code: 'PROFILE_IN_USE' });
+    expect(busy.message).toContain('1 сесси');
+    expect(profiles.get('zai')).toBeDefined();
+
+    // архивная сессия тоже держит: её история лежит в папке аккаунта
+    manager.setArchived(sid, true);
+    remove(c, 'r3', 'zai');
+    const arch = await c.waitAck<Reply>('r3');
+    expect(arch).toMatchObject({ ok: false, code: 'PROFILE_IN_USE' });
+    expect(arch.message).toContain('в архиве');
+
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), sessionId: sid, id: 'd1', type: 'cmd:session.delete' });
+    await c.waitAck('d1');
+    remove(c, 'r4', 'zai');
+    expect(await c.waitAck<Reply>('r4')).toMatchObject({ ok: true, data: { removed: 'zai', folder: false } });
+    expect(profiles.get('zai')).toBeUndefined();
+    const ev = await c.wait<{ profiles: Array<{ name: string }> }>('event:profiles');
+    expect(ev.profiles.map((p) => p.name)).not.toContain('zai');
+    expect(manager.list()).toEqual([]);
+    c.ws.close();
+  });
+
+  it('папка аккаунта под accounts/ убирается вместе с ним; чужая папка (вне accounts/) не трогается', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cc-s1-acc-')); dirs.push(dir);
+    const root = join(dir, 'accounts');
+    const own = join(root, 'tok-abc', '.claude');
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(own, '.credentials.json'), '{"x":1}');
+    const foreign = join(dir, 'elsewhere', '.claude');
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(join(foreign, 'keep.txt'), '1');
+    const profiles = new ProfileRegistry([{ name: 'extra', configDir: own }, { name: 'side', configDir: foreign }, { name: 'yan', model: 'sonnet' }]);
+    const manager = new SessionManager();
+    const server = new WssServer(manager, {
+      port: 0, profiles, accounts: { root },
+      sessionFactory: () => (input) => {
+        void (async () => { for await (const _ of input) void _; })().catch(() => undefined);
+        return { [Symbol.asyncIterator]: () => (async function* () { await sleep(100); })(), interrupt: async () => undefined };
+      },
+    });
+    const port = await server.start();
+    stops.push(() => server.stop());
+    const c = await connect(port);
+    remove(c, 'f1', 'extra');
+    expect(await c.waitAck<Reply>('f1')).toMatchObject({ ok: true, data: { removed: 'extra', folder: true } });
+    expect(existsSync(join(root, 'tok-abc'))).toBe(false);
+    remove(c, 'f2', 'side');
+    expect(await c.waitAck<Reply>('f2')).toMatchObject({ ok: true, data: { removed: 'side', folder: false } });
+    expect(existsSync(join(foreign, 'keep.txt'))).toBe(true);
     c.ws.close();
   });
 });

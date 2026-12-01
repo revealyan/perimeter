@@ -101,14 +101,34 @@ function cardSub(p: ProfileInfo): string {
   return [provider, token ?? p.description ?? null].filter(Boolean).join(' · ') || 'аккаунт';
 }
 
-/** Карточка выбранного аккаунта: модели, умолчания, ключ, переключатели. */
-function AccountDetail({ p, client, env, onLogin }: { p: ProfileInfo; client: SupervisorClient; env: EnvId; onLogin: (p: ProfileInfo) => void }) {
+/** Карточка выбранного аккаунта: модели, умолчания, ключ, переключатели, удаление (в шапке, с подтверждением). */
+function AccountDetail({ p, client, env, onLogin, onRemoved }: { p: ProfileInfo; client: SupervisorClient; env: EnvId; onLogin: (p: ProfileInfo) => void; onRemoved: (p: ProfileInfo) => void }) {
   // скрытые модели (уходят в «Другие модели» в выборе модели) — хранятся в клиенте по подключению и аккаунту
   const [, setVis] = useState(0);
   useEffect(() => subscribeHidden(() => setVis((v) => v + 1)), []);
   const hidden = hiddenModels(env, p.name);
   const [busy, setBusy] = useState<'' | 'refresh' | 'save'>('');
   const [err, setErr] = useState('');
+  // удаление аккаунта: подтверждение в шапке, отказ supervisor'а (сессии ещё есть, аккаунт Perimeter) — тут же
+  const [confirmDel, setConfirmDel] = useState(false);
+  const [delBusy, setDelBusy] = useState(false);
+  const [delErr, setDelErr] = useState('');
+  const remove = async () => {
+    setDelBusy(true);
+    setDelErr('');
+    try { await client.removeProfile(p.name); onRemoved(p); } catch (e) { setDelErr(errText(e)); } finally { setDelBusy(false); }
+  };
+  // Esc при подтверждении — только отменить его, а не закрыть всю страницу настроек (центральный обработчик смотрит defaultPrevented)
+  useEffect(() => {
+    if (!confirmDel) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('.modal')) return;
+      e.preventDefault();
+      setConfirmDel(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [confirmDel]);
   const [draft, setDraft] = useState('');
   const [showHidden, setShowHidden] = useState(false);
   // форма «своя модель» (ещё одна запись той же модели со своим окном) — раскрыта ссылкой
@@ -197,8 +217,29 @@ function AccountDetail({ p, client, env, onLogin }: { p: ProfileInfo; client: Su
           <Button variant="secondary" icon="sparkles" onClick={() => onLogin(p)} data-tip="Войти в подписку Claude прямо в браузере на сервере">Войти</Button>
         )}
         <span className="spacer" />
-        {p.usageSource !== undefined && p.usage !== false && <UsageMini client={client} profile={p.name} />}
+        {/* лимиты и «Удалить» — одна группа: не влезли рядом с заголовком → вместе уходят на строку ниже, вправо */}
+        <span className="acc-head-tools">
+          {p.usageSource !== undefined && p.usage !== false && <UsageMini client={client} profile={p.name} />}
+          {p.modelsSource !== undefined && (
+            <Button variant="ghost" icon="trash" className="acc-del-btn" disabled={client.status !== 'live' || busy !== ''}
+              onClick={() => { setConfirmDel(true); setDelErr(''); }} data-tip="Удалить аккаунт с сервера вместе с ключом и настройками">Удалить</Button>
+          )}
+        </span>
       </div>
+      {confirmDel && (
+        <div className="acc-del" role="alertdialog" aria-label="Удаление аккаунта">
+          <div className="acc-del-text">
+            <b>Удалить аккаунт «{profileLabel(p)}»?</b>
+            <span>
+              {isSubscription(p) ? 'Токен входа будет удалён — чтобы вернуть аккаунт, придётся входить заново.' : 'Ключ и настройки аккаунта будут удалены с сервера.'}
+              {' '}Сессий у аккаунта быть не должно — архив в том числе.
+            </span>
+            {delErr !== '' && <span className="err-text">{delErr}</span>}
+          </div>
+          <Button variant="danger" icon="trash" disabled={delBusy} onClick={() => void remove()}>Удалить</Button>
+          <Button variant="ghost" disabled={delBusy} onClick={() => setConfirmDel(false)}>Отмена</Button>
+        </div>
+      )}
       {p.modelsSource === undefined ? (
         <Note warn>supervisor этой среды старой версии — модели, усилие и ключ здесь не настраиваются. Обновите его.</Note>
       ) : (
@@ -394,12 +435,20 @@ export function AccountsSettings({ clients, envs, initialEnv }: { clients: Clien
     try { localStorage.setItem(SEL_KEY, JSON.stringify(n)); } catch { /* хранилище недоступно — живёт до перезапуска */ }
     return n;
   });
+  // «аккаунт удалён» — карточка сменилась на соседнюю, без строки пользователь не понял бы, что вышло
+  const [removed, setRemoved] = useState<string>('');
+  useEffect(() => {
+    if (removed === '') return;
+    const t = setTimeout(() => setRemoved(''), 6000);
+    return () => clearTimeout(t);
+  }, [removed]);
   return (
     <div className="acc">
       <div className="spage-lead">
         <h3>Аккаунты и модели</h3>
         <p>Модели приходят от провайдера; здесь — умолчания, усилие и окно автокомпакта каждой модели. Токены живут в среде и сюда не попадают.</p>
       </div>
+      {removed !== '' && <Note>Аккаунт «{removed}» удалён.</Note>}
       {client.status !== 'live' && <Note warn>Нет связи со средой «{envLabel(env)}» — показано последнее известное.</Note>}
       <div className="acc-grid">
         <div className="acc-list" role="listbox" aria-label="Аккаунты">
@@ -421,7 +470,7 @@ export function AccountsSettings({ clients, envs, initialEnv }: { clients: Clien
           </button>
         </div>
         {sel
-          ? <AccountDetail key={`${env}:${sel.name}`} p={sel} client={client} env={env} onLogin={(x) => setDlg({ login: x })} />
+          ? <AccountDetail key={`${env}:${sel.name}`} p={sel} client={client} env={env} onLogin={(x) => setDlg({ login: x })} onRemoved={(x) => setRemoved(profileLabel(x))} />
           : <div className="acc-detail"><Note>{client.status === 'live' ? 'Аккаунтов нет — добавьте подписку Claude (токеном) или ключ API: кнопка «Добавить аккаунт».' : 'Аккаунтов нет.'}</Note></div>}
       </div>
       {dlg && (
