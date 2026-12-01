@@ -70,7 +70,7 @@ export interface MigrateManifest {
   thinking: boolean; browser: boolean;
 }
 /** Решение превью импорта на цели. */
-export interface MigrateDecision { id: string; group: 'accounts' | 'mcp' | 'projects' | 'sessions' | 'data'; title: string; action: 'add' | 'exists' | 'rename' | 'login' | 'nokey' | 'skip'; detail: string; on: boolean }
+export interface MigrateDecision { id: string; group: 'accounts' | 'mcp' | 'projects' | 'sessions' | 'data'; title: string; action: 'add' | 'exists' | 'rename' | 'login' | 'nokey' | 'skip'; detail: string; on: boolean; needs?: 'git' }
 
 /** Открытый SSH-ключ пользователя службы (cmd:keys.list). */
 export interface ServerKey { file: string; type: string; comment: string; fingerprint: string; publicKey: string; hasPrivate: boolean; github: boolean }

@@ -20,6 +20,8 @@ export interface ImportDecision {
   detail: string;
   /** галка по умолчанию (exists/skip — нечего делать) */
   on: boolean;
+  /** на этом сервере нет того, без чего пункт не встанет: git — проекты из бандла */
+  needs?: 'git';
 }
 
 export interface ImportTarget {
@@ -31,6 +33,8 @@ export interface ImportTarget {
   sessionExists: (id: string) => boolean;
   browserProfileBusy: boolean;
   gitIdentitySet: boolean;
+  /** есть ли git (проекты из бандла без него не встанут); нет поля — считаем, что есть */
+  gitAvailable?: boolean;
 }
 
 const slug = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9а-яё._-]+/gi, '-').replace(/^-+|-+$/g, '') || 'project';
@@ -61,7 +65,14 @@ export function previewImport(m: Manifest, t: ImportTarget): ImportDecision[] {
     if (there) { out.push({ id: `prj:${i}`, group: 'projects', title: p.name, action: 'exists', on: false, detail: `уже есть (${there.path}) — файлы не трогаю, сессии пойдут в него` }); return; }
     const path = freeProjectPath(t.storageRoot, p.name);
     const how = p.route === 'bundle' ? `git из бандла${p.remote ? `, remote ${p.remote}` : ''}${p.patch ? ' + правки' : ''}${p.files ? ' + файлы вне git' : ''}` : 'файлы';
-    out.push({ id: `prj:${i}`, group: 'projects', title: p.name, action: path.endsWith(slug(p.name)) ? 'add' : 'rename', on: true, detail: `${how} → ${path}${path.endsWith(slug(p.name)) ? '' : ' (папка с этим именем занята — рядом)'}` });
+    // без git на этом сервере проект из бандла не встанет — говорим до импорта (01.12: свежий VPS без «Git»
+    // в возможностях — проекты «пропали», сессии приехали «без проекта»)
+    const noGit = p.route === 'bundle' && t.gitAvailable === false;
+    out.push({
+      id: `prj:${i}`, group: 'projects', title: p.name, action: path.endsWith(slug(p.name)) ? 'add' : 'rename', on: true,
+      detail: `${noGit ? 'на этом сервере нет git — поставьте «Git» в возможностях подключения и повторите · ' : ''}${how} → ${path}${path.endsWith(slug(p.name)) ? '' : ' (папка с этим именем занята — рядом)'}`,
+      ...(noGit ? { needs: 'git' as const } : {}),
+    });
   });
   for (const s of m.sessions) {
     const there = t.sessionExists(s.id);
@@ -84,6 +95,8 @@ export interface ImportDeps extends ImportTarget {
   createProject: (p: { name: string; path: string; profile?: string; model?: string }) => { id: string; path: string };
   projectIdByName: (name: string) => string | undefined;
   importSession: (s: SavedSession) => boolean;
+  /** сессия на цели уже есть, но «без проекта» (проект в прошлый раз не встал) — привязать к проекту теперь; false — не нужно/не нашлась */
+  relinkSession?: (id: string, cwd: string, projectId: string) => boolean;
   /** журнал размышлений цели — по хэшу подписи (ThinkingStore.putKey/hasKey) */
   thinkingPut: (key: string, text: string) => void;
   thinkingHas: (key: string) => boolean;
@@ -169,6 +182,7 @@ export async function importPackage(file: string, m: Manifest, chosen: Set<strin
       const dest = freeProjectPath(d.storageRoot, p.name);
       try {
         if (p.route === 'bundle' && existsSync(join(src, 'repo.bundle'))) {
+          if (d.gitAvailable === false) throw new Error('на этом сервере нет git — поставьте «Git» в возможностях подключения и повторите импорт');
           const c = await run('git', ['clone', '-q', join(src, 'repo.bundle'), dest]);
           if (c.code !== 0) throw new Error(`git clone: ${c.stderr.trim().slice(0, 300)}`);
           // все ветки бандла — локальными (воркеры, недопушенное); stash — обратно
@@ -215,7 +229,19 @@ export async function importPackage(file: string, m: Manifest, chosen: Set<strin
     const ordered = [...m.sessions].sort((a, b) => Number(a.parentSessionId !== undefined) - Number(b.parentSessionId !== undefined));
     for (const s of ordered) {
       const id = `ses:${s.id}`;
-      if (!chosen.has(id) || d.sessionExists(s.id)) continue;
+      if (!chosen.has(id)) continue;
+      // уже приехала — прошлым разом «без проекта» (на цели не было git, проект не встал): теперь привяжем
+      if (d.sessionExists(s.id)) {
+        const proj = s.project !== null ? projPath.get(s.project) : undefined;
+        if (proj?.id !== undefined && d.relinkSession) {
+          try {
+            const rec = JSON.parse(readFileSync(join(dir, 'sessions', s.id, 'session.json'), 'utf8')) as { cwdRel: string | null };
+            const cwd = rec.cwdRel ? join(proj.path, rec.cwdRel) : proj.path;
+            if (d.relinkSession(s.id, cwd, proj.id)) say(id, true, `сессия «${s.name}» — привязана к проекту «${s.project}»`);
+          } catch { /* записи нет — нечего привязывать */ }
+        }
+        continue;
+      }
       try {
         importSessionDir(join(dir, 'sessions', s.id), s, d, accMap, projPath, imported);
         imported.add(s.id);

@@ -497,6 +497,19 @@ export class SessionManager {
     return true;
   }
 
+  /**
+   * Привязать существующую сессию к проекту: после переезда проект встал позже сессии (на цели не было git).
+   * Меняет только «безпроектную» сессию — у сессии с проектом путь не трогаем. Возвращает false, если не нужно.
+   */
+  relink(sessionId: string, cwd: string, projectId: string): boolean {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.info.projectId !== undefined) return false;
+    s.info.projectId = projectId;
+    s.info.cwd = cwd;
+    this.persistHook?.();
+    return true;
+  }
+
   /** Архив: сессия уезжает вниз сайдбара, из архива возвращается без потерь. */
   setArchived(sessionId: string, archived: boolean): boolean {
     const s = this.sessions.get(sessionId);

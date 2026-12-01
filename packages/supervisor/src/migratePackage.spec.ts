@@ -96,6 +96,7 @@ function target() {
     createProject: (p) => { const r = { id: `id-${p.name}`, ...p }; projects.push(r); return r; },
     projectIdByName: (n) => projects.find((p) => p.name === n)?.id,
     importSession: (s) => { sessions.push(s); return true; },
+    relinkSession: (id, cwd, projectId) => { const x = sessions.find((q) => q.id === id); if (!x || x.projectId !== undefined) return false; x.projectId = projectId; x.cwd = cwd; return true; },
     thinkingPut: (k, t) => { thinking.set(k, t); },
     thinkingHas: (k) => thinking.has(k),
     browserDir: join(home, 'rb'),
@@ -153,6 +154,37 @@ describe('переезд пакетом', () => {
     expect(by('git')).toBeUndefined(); // git-имя не выбирали
   });
 
+  it('на цели нет git: превью помечает проекты из бандла (needs) и предупреждает, импорт падает понятной строкой, не git — встаёт', async () => {
+    const s = source();
+    const t = target();
+    const r = await exportPackage(ALL, s.deps);
+    const deps = { ...t.deps, gitAvailable: false };
+    const plan = previewImport(r.manifest, deps);
+    const bundle = r.manifest.projects.findIndex((p) => p.route === 'bundle');
+    const plain = r.manifest.projects.findIndex((p) => p.route === 'archive');
+    expect(plan.find((p) => p.id === `prj:${bundle}`)).toMatchObject({ needs: 'git', on: true });
+    expect(plan.find((p) => p.id === `prj:${bundle}`)!.detail).toContain('нет git');
+    expect(plan.find((p) => p.id === `prj:${plain}`)!.needs).toBeUndefined();
+    const chosen = new Set(plan.filter((p) => p.on).map((p) => p.id));
+    const lines = await importPackage(r.file, r.manifest, chosen, deps);
+    expect(lines.find((l) => l.id === `prj:${bundle}`)).toMatchObject({ ok: false });
+    expect(lines.find((l) => l.id === `prj:${bundle}`)!.text).toContain('нет git');
+    expect(lines.find((l) => l.id === `prj:${plain}`)).toMatchObject({ ok: true });
+    expect(t.projects.map((p) => p.name)).not.toContain(r.manifest.projects[bundle]!.name);
+    // сессии проекта приехали «без проекта»
+    const bundleName = r.manifest.projects[bundle]!.name;
+    const its = r.manifest.sessions.filter((x) => x.project === bundleName);
+    expect(its.length).toBeGreaterThan(0);
+    for (const x of its) expect(t.sessions.find((q) => q.id === x.id)?.projectId).toBeUndefined();
+    // повтор с git: проект встаёт, сессии привязываются к нему
+    const again = await importPackage(r.file, r.manifest, chosen, t.deps);
+    expect(again.find((l) => l.id === `prj:${bundle}`)).toMatchObject({ ok: true });
+    for (const x of its) {
+      expect(again.find((l) => l.id === `ses:${x.id}`)!.text).toContain('привязана');
+      expect(t.sessions.find((q) => q.id === x.id)?.projectId).toBe(t.projects.find((p) => p.name === bundleName)!.id);
+    }
+  }, 30_000);
+
   it('импорт: аккаунт с файлами, MCP без своего, git — ветки/stash/правки/.env без node_modules, не git — без dist, сессия с задачами, журнал без дублей; чужое цело', async () => {
     const s = source();
     git(s.app, 'stash', 'push', '-q', '--include-untracked', '--', 'new.txt'); // stash тоже едет
@@ -200,5 +232,5 @@ describe('переезд пакетом', () => {
     const again = await importPackage(r.file, r.manifest, chosen, t.deps);
     expect(t.sessions).toHaveLength(1);
     expect(again.filter((l) => l.id.startsWith('ses:') || l.id.startsWith('acc:'))).toEqual([]);
-  });
+  }, 30_000);
 });

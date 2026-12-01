@@ -1538,7 +1538,10 @@ export class WssServer {
         if (!existsSync(file)) { this.sendReply(ws, this.err(f.id, 'NO_PACKAGE', 'пакет не принят — загрузите заново')); return; }
         void (async () => {
           const manifest = await readManifest(file);
-          const lines = await importPackage(file, manifest, new Set(f.chosen), await this.importDeps());
+          // отчёт импорта — в журнал supervisor'а: в окне он пропадает вместе с вкладкой, а разбирать
+          // «почему проекты не приехали» приходится потом (01.12)
+          const lines = await importPackage(file, manifest, new Set(f.chosen), await this.importDeps(), (l) => console.log(`[migrate] ${l.ok ? '✓' : '✗'} ${l.id}: ${l.text}`));
+          console.log(`[migrate] импорт ${f.pkg}: ok ${lines.filter((l) => l.ok).length}, не вышло ${lines.filter((l) => !l.ok).length}`);
           this.broadcastProfiles();
           return { lines };
         })().then(
@@ -2168,8 +2171,9 @@ export class WssServer {
   /** Что уже есть на этом сервере — для превью импорта. */
   private async importTarget(): Promise<ImportTarget> {
     const rb = this.dataPaths?.rbProfileDir ?? '';
-    const gitName = await runGit('git', ['config', '--global', 'user.name']);
+    const [gitName, gitOk] = await Promise.all([runGit('git', ['config', '--global', 'user.name']), runGit('git', ['--version'])]);
     return {
+      gitAvailable: gitOk.code === 0,
       accountExists: (ext) => { const i = this.profiles.internal(ext); return i === undefined || this.profiles.get(i) !== undefined; },
       mcpExists: (n) => this.mcpStore.get(n) !== undefined,
       projectByName: (n) => this.projects?.byName(n),
@@ -2209,6 +2213,7 @@ export class WssServer {
       },
       projectIdByName: (n) => this.projects?.byName(n)?.id,
       importSession: (s) => this.manager.importSession(s, this.resumeFactory, this.forkFactory) !== null,
+      relinkSession: (id, cwd, projectId) => this.manager.relink(id, cwd, projectId),
       thinkingPut: (k, t) => this.thinking?.putKey(k, t),
       thinkingHas: (k) => this.thinking?.hasKey(k) ?? false,
       browserDir: this.dataPaths?.rbProfileDir ?? join(homedir(), '.perimeter', 'rb-profile'),

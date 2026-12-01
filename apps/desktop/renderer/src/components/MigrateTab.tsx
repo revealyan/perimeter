@@ -197,7 +197,9 @@ export function MigrateTab({ clients, conns, here, onServers }: { clients: Clien
       load();
     }, (e: unknown) => fail(e)).finally(() => setPhase(null));
   };
-  const reviewWarn = review?.decisions.some((d) => d.action === 'nokey')
+  const reviewWarn = review?.decisions.some((d) => d.needs === 'git')
+    ? `На «${review.targetName}» нет git — проекты из git не встанут, сессии приехали бы «без проекта». Поставьте «Git» в возможностях подключения и повторите.`
+    : review?.decisions.some((d) => d.action === 'nokey')
     ? `На «${review.targetName}» нет ключа GitHub — push из перенесённых сессий не уйдёт, пока не создашь.`
     : review?.decisions.some((d) => d.action === 'login') ? 'Вход в подписку на цели заново — OAuth-токен не переносится (два сервера выбили бы друг друга).' : null;
 
