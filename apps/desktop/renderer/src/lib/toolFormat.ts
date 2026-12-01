@@ -3,6 +3,8 @@
 // см. sdk-tools.d.ts: BashOutput, FileReadOutput, FileEditOutput, GlobOutput, GrepOutput, AgentOutput…),
 // после ресинка из транскрипта — он же или сырой content блока tool_result.
 
+import { isLong } from './modelsModel';
+
 export type ToolKind = 'shell' | 'read' | 'edit' | 'write' | 'search' | 'agent' | 'web' | 'question' | 'todo' | 'mcp' | 'other';
 
 export interface ToolHead {
@@ -313,21 +315,31 @@ export function editStats(name: string, input: unknown, result: unknown): { adde
 // ─── контекст ───────────────────────────────────────────────────────────────
 
 export interface CtxView {
+  /** доля окна модели; окно неизвестно — как отдал Claude Code (до автокомпакта) */
   pct: number;
   used?: number;
+  /** окно модели, когда известно (1M) */
   max?: number;
   /** окно автокомпакта, когда известно окно модели (max) */
   compactAt?: number;
+  /** доля пути до автокомпакта (0..1) — для цвета: «скоро сжатие» не значит «окно заполнено» (40% окна 1M при автокомпакте на 500K — это 81% пути) */
+  toCompact?: number;
   parts: Array<{ name: string; tokens: number; kind: string }>;
 }
 
 /** Снимок getContextUsage (SDK: percentage/totalTokens/maxTokens/categories); старые имена — запасной путь. */
-/** Окно контекста модели: у модели с флагом [1m] — 1 000 000; иначе неизвестно (percentage/maxTokens у Claude Code — до автокомпакта). */
-export function modelWindow(model: string | undefined): number | undefined {
-  return model && /\[1m\]/i.test(model) ? 1_000_000 : undefined;
+/** Окно контекста модели: 1 000 000, если модели включён 1M (флаг [1m] в id или long аккаунта); иначе неизвестно (percentage/maxTokens у Claude Code — до автокомпакта). */
+export function modelWindow(model: string | undefined, long = false): number | undefined {
+  return (model && /\[1m\]/i.test(model)) || long ? 1_000_000 : undefined;
 }
 
-export function ctxView(d: Record<string, unknown> | undefined, model?: string): CtxView | null {
+/** Контекст сессии с учётом 1M аккаунта: id модели у сессии — без [1m], флаг сидит в long профиля (владелец 01.12: «пишет 81%, хотя ширина контекста 1M»). */
+export function sessionCtx(client: { contextBySession: Map<string, Record<string, unknown> | undefined>; profiles: Array<{ name: string; long?: string[] }> }, session: { id: string; model?: string; profile?: string }): CtxView | null {
+  const profile = session.profile ? client.profiles.find((p) => p.name === session.profile) : undefined;
+  return ctxView(client.contextBySession.get(session.id), session.model, isLong(profile, session.model ?? ''));
+}
+
+export function ctxView(d: Record<string, unknown> | undefined, model?: string, long = false): CtxView | null {
   if (!d) return null;
   const used = typeof d['totalTokens'] === 'number' ? d['totalTokens'] : undefined;
   const max = typeof d['maxTokens'] === 'number' ? d['maxTokens'] : undefined;
@@ -344,15 +356,20 @@ export function ctxView(d: Record<string, unknown> | undefined, model?: string):
         .map((c) => ({ name: str(c['name']), tokens: c['tokens'] as number, kind: str(c['kind']) || 'used' }))
     : [];
   // с окном модели в 1M процент — от окна, а окно автокомпакта (maxTokens) — отдельной цифрой
-  const win = modelWindow(model);
-  if (win && used !== undefined) return { pct: Math.max(0, Math.min(100, Math.round((used / win) * 100))), used, max: win, ...(max !== undefined ? { compactAt: max } : {}), parts };
-  return { pct: Math.max(0, Math.min(100, Math.round(pct))), ...(used !== undefined ? { used } : {}), ...(max !== undefined ? { max } : {}), parts };
+  const win = modelWindow(model, long);
+  if (win && used !== undefined) {
+    return { pct: Math.max(0, Math.min(100, Math.round((used / win) * 100))), used, max: win, ...(max !== undefined ? { compactAt: max, toCompact: used / max } : {}), parts };
+  }
+  return { pct: Math.max(0, Math.min(100, Math.round(pct))), ...(used !== undefined ? { used } : {}), ...(max !== undefined ? { max } : {}), ...(used !== undefined && max ? { toCompact: used / max } : {}), parts };
 }
 
 // ─── числа ──────────────────────────────────────────────────────────────────
 
 export function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
+  if (n >= 1_000_000) {
+    const m = n / 1_000_000;
+    return `${m % 1 === 0 || m >= 10 ? m.toFixed(0) : m.toFixed(1)}M`;
+  }
   if (n >= 1000) return `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k`;
   return String(n);
 }

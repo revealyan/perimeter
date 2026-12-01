@@ -26,11 +26,23 @@ try {
   // SHOT_LS='{"ключ":"значение"}' — localStorage стенда (адреса supervisor'ов) выставляется ДО запуска приложения:
   // на технической странице того же origin (/@vite/client — модуль vite, приложение там не стартует). Иначе первая
   // загрузка успевала подключиться к адресам по умолчанию — на VPS это ws://127.0.0.1:8790, прод-supervisor.
+  // Поэтому адрес supervisor'а выставляем всегда: нет в сидах — демо-сервер стенда (8899); прод — только явным
+  // SHOT_ALLOW_PROD=1 (01.12: сценарий без сида ушёл в прод и понажимал переключатели в реальном аккаунте).
   const ls = process.env['SHOT_LS'];
+  let seeds: Record<string, unknown> = {};
   if (ls) {
+    try { seeds = JSON.parse(ls) as Record<string, unknown>; } catch { console.error('ui-shot: SHOT_LS — не JSON'); process.exit(2); }
+  }
+  const ws = typeof seeds['perimeter:ws'] === 'string' ? seeds['perimeter:ws'] : 'ws://127.0.0.1:8899';
+  if (/:8790\b/.test(ws) && process.env['SHOT_ALLOW_PROD'] !== '1') {
+    console.error('ui-shot: адрес прод-supervisor\'а (8790) в стендовых снимках запрещён; для демо — 8899, прод — только с SHOT_ALLOW_PROD=1');
+    process.exit(2);
+  }
+  seeds['perimeter:ws'] = ws;
+  {
     await cdp.send('Page.navigate', { url: new URL('/@vite/client', url).href }, sessionId);
     await new Promise((r) => setTimeout(r, 800));
-    await cdp.send('Runtime.evaluate', { expression: `(() => { const o = ${ls}; for (const [k, v] of Object.entries(o)) localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v)); })()` }, sessionId);
+    await cdp.send('Runtime.evaluate', { expression: `(() => { const o = ${JSON.stringify(seeds)}; for (const [k, v] of Object.entries(o)) localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v)); })()` }, sessionId);
   }
   await cdp.send('Page.navigate', { url }, sessionId);
   await new Promise((r) => setTimeout(r, 2500));

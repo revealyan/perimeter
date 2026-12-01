@@ -4,7 +4,7 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import { ports } from '../ports';
 import type { SessionView, SupervisorClient } from '../supervisor';
 import { envLabel } from '../supervisor';
-import { ctxView, fmtBytes, fmtCost, fmtDuration, fmtTokens } from '../lib/toolFormat';
+import { sessionCtx, fmtBytes, fmtCost, fmtDuration, fmtTokens } from '../lib/toolFormat';
 import { changesTotal, fileChanges, sessionCost } from '../lib/feedModel';
 import { tokensLabel } from '../lib/outputLimit';
 import { effectiveLabel } from '../lib/compactWindow';
@@ -40,7 +40,7 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings, onNotes 
   }, [client, client.status]);
   const fwd = ports.of(env).length;
   const upd = updateBadge(useUpdate());
-  const ctx = session ? ctxView(client.contextBySession.get(session.id), session.model) : null;
+  const ctx = session ? sessionCtx(client, session) : null;
   // лимиты аккаунта активной сессии (если у аккаунта включены и известны)
   const prof = session?.profile ? client.profiles.find((p) => p.name === session.profile) : undefined;
   const usageOn = prof !== undefined && prof.usageSource !== undefined && prof.usage !== false;
@@ -87,9 +87,9 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings, onNotes 
       {session && (
         <>
           <span className="sb-sep">·</span>
-          <button className="sb-item" onClick={() => onTab('context')} data-tip={`${ctx ? `Контекст: ${ctx.used !== undefined ? fmtTokens(ctx.used) : '?'} токенов${ctx.max !== undefined ? ` · автокомпакт на ${fmtTokens(ctx.max)} (${ctx.pct}% до него)` : ''}` : 'Контекст появится, когда процесс сессии запущен'} · автокомпакт: ${effectiveLabel(session.autoCompact)}`}>
+          <button className="sb-item" onClick={() => onTab('context')} data-tip={`${ctx ? `Контекст: ${ctx.used !== undefined ? fmtTokens(ctx.used) : '?'} токенов${ctx.max !== undefined ? ` из ${fmtTokens(ctx.max)} (${ctx.pct}% окна)` : ` (${ctx.pct}% до автокомпакта)`}${ctx.compactAt !== undefined && ctx.used !== undefined ? ` · автокомпакт на ${fmtTokens(ctx.compactAt)} — ${Math.round((ctx.used / ctx.compactAt) * 100)}% пути` : ''}` : 'Контекст появится, когда процесс сессии запущен'} · автокомпакт: ${effectiveLabel(session.autoCompact)}`}>
             <span className="dim">ctx</span> {ctx ? `${ctx.pct}%` : '—'}
-            <span className={`sb-meter ${ctx && ctx.pct >= 80 ? 'hot' : ctx && ctx.pct >= 60 ? 'warm' : ''}`} style={{ '--p': ctx?.pct ?? 0 } as CSSProperties}><span /></span>
+            <span className={`sb-meter ${ctx && (ctx.toCompact ?? ctx.pct / 100) >= 0.8 ? 'hot' : ctx && (ctx.toCompact ?? ctx.pct / 100) >= 0.6 ? 'warm' : ''}`} style={{ '--p': ctx?.pct ?? 0 } as CSSProperties}><span /></span>
             {/* окно автокомпакта, когда его задали (сессия, модель или аккаунт), — вместо абсолютных чисел: строка узкая */}
             {session.autoCompact?.window !== undefined
               ? <span className={session.autoCompact.source === 'session' ? 'sb-own' : ''}>авто {tokensLabel(session.autoCompact.window)}</span>

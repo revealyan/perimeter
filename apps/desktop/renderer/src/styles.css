@@ -1660,7 +1660,10 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .ui-ring { --p: 0; --ring: var(--accent); width: 74px; height: 74px; border-radius: 50%; background: conic-gradient(var(--ring) calc(var(--p) * 1%), var(--raised) 0); display: grid; place-items: center; flex: none; }
 .ui-ring.warm { --ring: var(--warn); }
 .ui-ring.hot { --ring: var(--err); }
-.ui-ring i { width: 58px; height: 58px; border-radius: 50%; background: var(--panel); display: grid; place-items: center; font-style: normal; font-weight: 600; font-size: 14px; }
+.ui-ring i { position: relative; width: 58px; height: 58px; border-radius: 50%; background: var(--panel); display: grid; place-items: center; font-style: normal; font-weight: 600; font-size: 14px; }
+/* риска автокомпакта на кольце: линия от центра к краю под углом mark (0% — сверху, по часовой, как conic-gradient); середину закрывает i */
+.ui-ring-mark { position: absolute; left: 50%; top: 50%; width: 2px; height: 50%; transform-origin: 50% 100%; transform: translate(-50%, -100%) rotate(calc(var(--m, 0) * 3.6deg)); background: var(--fg-2); }
+.ui-ring { position: relative; }
 .ui-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .ui-card + .ui-card { margin-top: 8px; }
 .ui-h { display: flex; align-items: center; gap: 8px; font-weight: 600; }

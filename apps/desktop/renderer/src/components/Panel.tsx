@@ -6,7 +6,7 @@ import {
   PANEL_TABS, WIDTH_DEFAULT, WIDTH_MIN, HEIGHT_DEFAULT, clampHeight, clampRect, clampWidth, dockTo, fitTabs,
   resizeRect, snapZone, zoneRect, type DockSide, type Edge, type PanelState, type PanelTab, type Rect, type WorkArea,
 } from '../lib/panelLayout';
-import { ctxView } from '../lib/toolFormat';
+import { sessionCtx } from '../lib/toolFormat';
 import { extractPlan, fileChanges } from '../lib/feedModel';
 import { PANEL_META } from './SessionHeader';
 import { Icon } from './Icon';
@@ -152,7 +152,7 @@ export function Panel({ state, setState, session, client, workRef, selectedFile,
   // ─── вкладки ───
   const changes = session ? fileChanges(session.items) : [];
   const plan = session ? extractPlan(session.items) : null;
-  const ctx = session ? ctxView(client.contextBySession.get(session.id), session.model) : null;
+  const ctx = session ? sessionCtx(client, session) : null;
   const terms = session ? termManager(client).count(session.id) : 0;
   const badge = (t: PanelTab): ReactNode => {
     if (t === 'changes' && changes.length > 0) return <span className="tab-badge">{changes.length}</span>;
@@ -162,7 +162,7 @@ export function Panel({ state, setState, session, client, workRef, selectedFile,
     return null;
   };
   const tabIcon = (t: PanelTab): ReactNode => (t === 'context' && ctx
-    ? <span className={`mini-ring ${ctx.pct >= 80 ? 'hot' : ctx.pct >= 60 ? 'warm' : ''}`} style={{ '--p': ctx.pct } as CSSProperties} />
+    ? <span className={`mini-ring ${(ctx.toCompact ?? ctx.pct / 100) >= 0.8 ? 'hot' : (ctx.toCompact ?? ctx.pct / 100) >= 0.6 ? 'warm' : ''}`} style={{ '--p': ctx.pct } as CSSProperties} />
     : <Icon name={PANEL_META[t].icon} />);
   const tabNode = (t: PanelTab, extra?: { onClick?: () => void; inMenu?: boolean }) => (
     <button

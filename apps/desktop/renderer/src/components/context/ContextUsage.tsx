@@ -26,8 +26,15 @@ export function ContextUsageGeneric({ session, client, ctx, provider }: ContextU
     <Card title="Контекст" icon="gauge" aside={provider.name}>
       {ctx ? (
         <div className="ui-row">
-          {/* percentage у Claude Code — до автокомпакта, а не до края окна модели: maxTokens здесь — окно автокомпакта */}
-          <Ring pct={ctx.pct} tip={ctx.compactAt !== undefined ? `${ctx.pct}% окна модели · автокомпакт на ${fmtTokens(ctx.compactAt)}` : `${ctx.pct}% до автокомпакта${ctx.max !== undefined ? ` (окно ${fmtTokens(ctx.max)})` : ''}`}>{ctx.pct}%</Ring>
+          {/* заполнение — от окна модели (1M — если включён 1M у аккаунта; владелец 01.12: «пишет 81%, хотя ширина контекста 1M»); риска — где автокомпакт; цвет — насколько близко к нему */}
+          <Ring
+            pct={ctx.pct}
+            fill={ctx.toCompact}
+            mark={ctx.compactAt !== undefined && ctx.max ? (ctx.compactAt / ctx.max) * 100 : undefined}
+            tip={ctx.compactAt !== undefined ? `${ctx.pct}% окна модели${ctx.used !== undefined ? ` · до автокомпакта (${fmtTokens(ctx.compactAt)}) — ${Math.round((ctx.used / ctx.compactAt) * 100)}% пути` : ''}` : `${ctx.pct}% до автокомпакта${ctx.max !== undefined ? ` (окно ${fmtTokens(ctx.max)})` : ''}`}
+          >
+            {ctx.pct}%
+          </Ring>
           <div style={{ minWidth: 0 }}>
             <div>
               {ctx.used !== undefined

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ctxView, editPatch, editStats, fmtDuration, lineDiff, resultView, shortPath, toolHead } from './toolFormat';
+import { ctxView, editPatch, editStats, fmtDuration, fmtTokens, lineDiff, resultView, sessionCtx, shortPath, toolHead } from './toolFormat';
 
 describe('toolHead', () => {
   it('Bash: команда + описание, без дублей иконки в тексте', () => {
@@ -82,7 +82,7 @@ describe('ctxView', () => {
     const v = ctxView({ percentage: 12.6, totalTokens: 25_200, maxTokens: 200_000, categories: [
       { name: 'Messages', tokens: 5000, kind: 'used' }, { name: 'Free', tokens: 0, kind: 'free' },
     ] });
-    expect(v).toEqual({ pct: 13, used: 25_200, max: 200_000, parts: [{ name: 'Messages', tokens: 5000, kind: 'used' }] });
+    expect(v).toEqual({ pct: 13, used: 25_200, max: 200_000, toCompact: 0.126, parts: [{ name: 'Messages', tokens: 5000, kind: 'used' }] });
   });
   it('без процента — считаем из токенов', () => {
     expect(ctxView({ totalTokens: 50, maxTokens: 200 })?.pct).toBe(25);
@@ -92,6 +92,11 @@ describe('ctxView', () => {
     expect(ctxView(undefined)).toBeNull();
     // окно модели 1M: процент от окна, окно автокомпакта — отдельно
     expect(ctxView({ percentage: 90, totalTokens: 450_000, maxTokens: 500_000 }, 'glm-5.4[1m]')).toMatchObject({ pct: 45, used: 450_000, max: 1_000_000, compactAt: 500_000 });
+    // 1M включён аккаунтом (long), id у сессии — без [1m]: процент от окна 1M, а до автокомпакта — 81% пути (владелец 01.12)
+    expect(ctxView({ percentage: 81, totalTokens: 405_000, maxTokens: 500_000 }, 'glm-5.4', true)).toMatchObject({ pct: 41, used: 405_000, max: 1_000_000, compactAt: 500_000, toCompact: 0.81 });
+    expect(ctxView({ percentage: 81, totalTokens: 405_000, maxTokens: 500_000 }, 'glm-5.4')).toMatchObject({ pct: 81, max: 500_000, toCompact: 0.81 });
+    expect(sessionCtx({ contextBySession: new Map([['s1', { percentage: 81, totalTokens: 405_000, maxTokens: 500_000 }]]), profiles: [{ name: 'zai', long: ['glm-5.4'] }] }, { id: 's1', model: 'glm-5.4', profile: 'zai' })?.pct).toBe(41);
+    expect(sessionCtx({ contextBySession: new Map([['s1', { percentage: 81, totalTokens: 405_000, maxTokens: 500_000 }]]), profiles: [{ name: 'zai' }] }, { id: 's1', model: 'glm-5.4', profile: 'zai' })?.pct).toBe(81);
   });
 });
 
@@ -116,4 +121,13 @@ describe('toolHead: делегирование сабагенту', () => {
     expect(h2.note).not.toContain('undefined');
   });
 });
+});
+
+describe('fmtTokens — миллионы', () => {
+  it('целый миллион — 1M, не 1.0M; 1,5M — с десятой', () => {
+    expect(fmtTokens(1_000_000)).toBe('1M');
+    expect(fmtTokens(1_500_000)).toBe('1.5M');
+    expect(fmtTokens(12_000_000)).toBe('12M');
+    expect(fmtTokens(405_000)).toBe('405k');
+  });
 });

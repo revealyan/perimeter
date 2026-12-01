@@ -35,10 +35,16 @@ export function Meter({ value, tone }: { value: number; tone?: 'ok' | 'warn' }) 
   return <span className={`ui-meter${tone ? ` ${tone}` : ''}`} aria-hidden><i style={{ width: `${Math.max(0, Math.min(100, value))}%` }} /></span>;
 }
 
-/** Кольцо заполнения (контекст): hot — больше 80%, warm — больше 60%. */
-export function Ring({ pct, children, tip }: { pct: number; children: ReactNode; tip?: string }) {
-  const cls = pct >= 80 ? 'hot' : pct >= 60 ? 'warm' : '';
-  return <span className={`ui-ring ${cls}`} data-tip={tip} style={{ '--p': Math.max(0, Math.min(100, pct)) } as CSSProperties}><i>{children}</i></span>;
+/** Кольцо заполнения (контекст): hot — больше 80%, warm — больше 60% (по fill — доле пути до автокомпакта, если она известна). mark — риска автокомпакта (0..100 от края кольца). */
+export function Ring({ pct, fill, mark, children, tip }: { pct: number; fill?: number; mark?: number; children: ReactNode; tip?: string }) {
+  const f = fill ?? pct / 100;
+  const cls = f >= 0.8 ? 'hot' : f >= 0.6 ? 'warm' : '';
+  return (
+    <span className={`ui-ring ${cls}`} data-tip={tip} style={{ '--p': Math.max(0, Math.min(100, pct)), ...(mark !== undefined ? { '--m': Math.max(0, Math.min(100, mark)) } : {}) } as CSSProperties}>
+      {mark !== undefined && <span className="ui-ring-mark" aria-hidden />}
+      <i>{children}</i>
+    </span>
+  );
 }
 
 /** Карточка-секция: заголовок с пометкой справа и тело. */
