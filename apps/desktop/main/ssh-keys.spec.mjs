@@ -21,7 +21,8 @@ const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'pm-sshk-')); dirs.push
 
 /** Сервер: пароль secret у root (или только keyboard-interactive), ключи — из authorized_keys временного HOME. */
 async function sshServer({ home, kbdOnly = false }) {
-  const hostKey = utils.generateKeyPairSync('ed25519').private;
+  // через generateValidPair: «голый» генератор ssh2 в ≈0,6% выдаёт битую пару — так упал CI v0.3.11 (и v0.2.5)
+  const hostKey = generateValidPair('perimeter-test-host').private;
   const authorized = () => {
     const f = join(home, '.ssh', 'authorized_keys');
     if (!existsSync(f)) return [];
@@ -75,7 +76,7 @@ describe('ключ приложения', () => {
   });
 
   it('битую пару генератора ssh2 (≈0,6%: открытый ключ 31 байт) не берём — генерируем заново; битый на диске — заменяем', () => {
-    const good = utils.generateKeyPairSync('ed25519', { comment: 'perimeter@test' });
+    const good = generateValidPair('perimeter@test'); // заведомо годная — иначе проверка ниже лотерея
     // битая: открытая часть с длиной 31 вместо 32 — как у ssh2 при ведущем нулевом байте
     const [t, b64] = good.public.split(' ');
     const raw = Buffer.from(b64, 'base64');
