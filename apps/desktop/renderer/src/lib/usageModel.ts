@@ -29,5 +29,14 @@ export function resetIn(at: number | undefined, now = Date.now()): string {
   return `через ${d} дн.${h % 24 && d < 7 ? ` ${h % 24} ч` : ''}`;
 }
 
-/** Окна для строки статуса: первые два (короткое и недельное). */
-export const barWindows = (ws: UsageWindow[]): UsageWindow[] => ws.slice(0, 2);
+/**
+ * Привычный порядок окон: 5 часов, затем недельные, остальное — как пришло (владелец 01.12: «5ч идут первыми,
+ * так привычнее»). От API порядок зависит от обхода объекта — неделя могла встать первой.
+ */
+export function orderWindows(ws: UsageWindow[]): UsageWindow[] {
+  const rank = (w: UsageWindow) => (/^5 час/i.test(w.label) || w.id === 'five_hour' ? 0 : /^недел/i.test(w.label) || /^seven_day/.test(w.id) ? 1 : 2);
+  return ws.map((w, i) => ({ w, i })).sort((a, b) => rank(a.w) - rank(b.w) || a.i - b.i).map((x) => x.w);
+}
+
+/** Окна для строки статуса: 5 часов и недельное (в этом порядке). */
+export const barWindows = (ws: UsageWindow[]): UsageWindow[] => orderWindows(ws).slice(0, 2);

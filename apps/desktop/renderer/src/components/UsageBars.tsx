@@ -1,7 +1,7 @@
 // Лимиты аккаунта (как /usage в Claude Code Desktop): окна с заполненностью и временем сброса.
 import { useEffect } from 'react';
 import type { SupervisorClient } from '../supervisor';
-import { barWindows, resetIn, shortLabel, usageTone } from '../lib/usageModel';
+import { barWindows, orderWindows, resetIn, shortLabel, usageTone } from '../lib/usageModel';
 import { Icon } from './Icon';
 
 export function UsageBars({ client, profile }: { client: SupervisorClient; profile: string }) {
@@ -13,7 +13,7 @@ export function UsageBars({ client, profile }: { client: SupervisorClient; profi
     <div className="usage">
       {u && u.windows.length > 0 ? (
         <ul className="usage-list">
-          {u.windows.map((w) => (
+          {orderWindows(u.windows).map((w) => (
             <li key={w.id}>
               <span className="usage-label">{w.label}</span>
               <span className={`usage-bar tone-${usageTone(w.pct)}`} aria-hidden><span style={{ width: `${Math.max(1, Math.min(100, w.pct))}%` }} /></span>
@@ -39,7 +39,7 @@ export function UsageMini({ client, profile }: { client: SupervisorClient; profi
   const u = client.usage.get(profile)?.usage;
   if (!u || u.windows.length === 0) return null;
   return (
-    <span className="usage-mini" data-tip={u.windows.map((w) => `${w.label} — ${Math.round(w.pct)}%${w.resetsAt ? `, сброс ${resetIn(w.resetsAt)}` : ''}`).join('; ')}>
+    <span className="usage-mini" data-tip={barWindows(u.windows).map((w) => `${w.label} — ${Math.round(w.pct)}%${w.resetsAt ? `, сброс ${resetIn(w.resetsAt)}` : ''}`).join('; ')}>
       {barWindows(u.windows).map((w) => (
         <span key={w.id} className={`usage-mini-w tone-${usageTone(w.pct)}`}>
           <span className="dim">{shortLabel(w)}</span>

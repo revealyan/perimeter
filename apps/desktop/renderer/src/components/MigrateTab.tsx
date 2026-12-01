@@ -252,6 +252,12 @@ export function MigrateTab({ clients, conns, here, onServers }: { clients: Clien
               </ul>
             )}
             {report && report.length === 0 && <Note>Нечего было переносить — всё уже есть.</Note>}
+            {report && report.some((l) => !l.ok) && (
+              <Note warn>
+                Не вышло: {report.filter((l) => !l.ok).length} — строки с «!» выше. Исправьте причину и повторите переезд: своё на цели не затирается,
+                «уже есть» пропускается, сессии «без проекта» привяжутся к проектам.
+              </Note>
+            )}
             {saved && <Note>Сохранено: {saved}</Note>}
             {path !== 'archive' && (
               <Note>Откройте перенесённую сессию и проверьте ключи: «Серверы» → «С сервера» — ключ для GitHub на месте.</Note>

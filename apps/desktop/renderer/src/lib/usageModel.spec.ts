@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { barWindows, resetIn, shortLabel, usageTone } from './usageModel';
+import { barWindows, orderWindows, resetIn, shortLabel, usageTone } from './usageModel';
 
 const w = (label: string, pct = 1) => ({ id: label, label, pct });
 
@@ -17,7 +17,13 @@ describe('лимиты: подписи и тон', () => {
     expect(resetIn(1000 + 200 * 3600_000, 1000)).toBe('через 8 дн.');
     expect(resetIn(undefined)).toBe('');
   });
-  it('в строку статуса — два первых окна', () => {
+  it('в строку статуса — 5 часов и недельное', () => {
     expect(barWindows([w('5 часов'), w('неделя'), w('неделя · Opus')]).map((x) => x.label)).toEqual(['5 часов', 'неделя']);
+  });
+  it('5 часов — всегда первое, даже если API прислал неделю раньше; остальное — как пришло (владелец 01.12)', () => {
+    const ws = [w('неделя · Opus'), w('MCP · месяц'), w('неделя'), w('5 часов')];
+    expect(orderWindows(ws).map((x) => x.label)).toEqual(['5 часов', 'неделя · Opus', 'неделя', 'MCP · месяц']);
+    expect(barWindows(ws).map((x) => x.label)).toEqual(['5 часов', 'неделя · Opus']);
+    expect(orderWindows([{ id: 'seven_day', label: 'Weekly', pct: 1 }, { id: 'five_hour', label: 'Session', pct: 1 }]).map((x) => x.id)).toEqual(['five_hour', 'seven_day']);
   });
 });
