@@ -240,6 +240,13 @@ function ServerDetail({ conn, client, st, onRefresh, onMigrate, onAccounts }: { 
   /** открыто: «Параметры подключения» / «Убрать Perimeter с сервера» */
   const [edit, setEdit] = useState(false);
   const [uninstall, setUninstall] = useState(false);
+  /** автообновление supervisor'а на этом сервере (main): ждёт конца ходов / обновляется; конец — статус заново */
+  const [auto, setAuto] = useState<{ state: string; message?: string } | null>(null);
+  useEffect(() => ipcM?.onServerUpdate?.((e) => {
+    if (e.connId !== conn.id) return;
+    if (e.state === 'done' || e.state === 'failed') { setAuto(null); onRefresh(); return; }
+    setAuto({ state: e.state, message: e.message });
+  }), [conn.id, ipcM]); // eslint-disable-line react-hooks/exhaustive-deps
   const logRef = useRef<HTMLPreElement>(null);
   useEffect(() => { logRef.current?.scrollTo(0, logRef.current.scrollHeight); }, [log]);
   useEffect(() => ipcM?.onServerLog?.((m) => { if (m.connId === conn.id) setLog((l) => [...l.slice(-300), m.line]); }), [conn.id, ipcM]);
@@ -322,6 +329,11 @@ function ServerDetail({ conn, client, st, onRefresh, onMigrate, onAccounts }: { 
           </div>
           {!st && <div className="dim acct-note">смотрю, что стоит на сервере…</div>}
           {v && <div className={`${TONE[v.tone]} sv-line`}>{v.text}</div>}
+          {auto && (
+            <div className="dim acct-note" role="status">
+              {auto.message ?? (auto.state === 'updating' ? 'Обновляю supervisor…' : 'Supervisor обновится сам, когда в сессиях закончатся ходы')}
+            </div>
+          )}
           {v?.notes.map((n) => <div key={n} className="warn-text acct-note">{n}</div>)}
           {v?.askUser && (
             <label className="field srv-user">
@@ -402,6 +414,9 @@ export function ServersSettings({ clients, conns, selected, onSelect, onMigrate,
     }
   };
   useEffect(() => { void refresh(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // автообновление supervisor'а (main) кончилось — версия в карточке пересматривается сама (02.12: «висело, что
+  // версии разные, пока в сессию не ткнулся» — страница жила со статусом, взятым до обновления)
+  useEffect(() => ipcM?.onServerUpdate?.((e) => { if (e.state === 'done' || e.state === 'failed') void refresh(e.connId); }), []); // eslint-disable-line react-hooks/exhaustive-deps
   const sel = list.find((c) => c.id === selected);
 
   if (selected === 'new' || !sel) {
