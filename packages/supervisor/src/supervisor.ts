@@ -248,13 +248,19 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
     },
   });
   const port = await server.start();
+  // старт в журнал: откуда читаем данные и что увидели — «после рестарта всё пропало» разбирается по этой строке
+  console.log(`[boot] порт ${port} · данные ${homedir()}/.perimeter · проектов ${projects.list().length}, сессий ${manager.list().length}, аккаунтов ${profiles.list().length}`);
   // списки моделей auto-аккаунтов: нет или устарели — спросим в фоне (клиенты получат event:profiles)
   if (opts.refreshModels !== false) void server.refreshStaleModels();
   // вход аккаунтов-подписок — для «не вошёл · Войти» в настройках
   if (opts.refreshModels !== false) void server.refreshAuth();
 
+  let persistWarned = false;
   const persist = () => {
-    try { store.save(manager.snapshot()); } catch { /* запись реестра не должна ронять сервер */ }
+    // запись реестра не должна ронять сервер, но и молчать нельзя: первый отказ — в журнал (01.12 — «проекты сбросились» искали вслепую)
+    try { store.save(manager.snapshot()); } catch (err) {
+      if (!persistWarned) { persistWarned = true; console.error(`[persist] реестр сессий не записан (${String((err as Error)?.message ?? err).slice(0, 200)}) — дальше молчу`); }
+    }
   };
   // флеш на каждом кадре с коалесценцией 200 мс: окно потери персиста при kill -9 минимально
   let flushTimer: ReturnType<typeof setTimeout> | null = null;

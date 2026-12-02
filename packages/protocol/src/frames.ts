@@ -262,10 +262,22 @@ const modelUsage = z.record(z.string(), z.object({
 
 // ─── Команды (UI → supervisor) ─────────────────────────────────────────────
 
+/**
+ * lastSeq в hello — только подсказка для догона: битые записи (−1 «событий ещё не было» у перенесённой сессии,
+ * дробь, не число) выбрасываем, а не роняем рукопожатие. 01.12: xxl после переезда — hello с lastSeq −1 отвергался
+ * схемой (SCHEMA), клиент молча жил по кэшу: «все проекты сбросились», сессии «без проекта».
+ */
+export const sanitizeLastSeq = (v: unknown): Record<string, number> => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+  const out: Record<string, number> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) if (typeof x === 'number' && Number.isInteger(x) && x >= 0) out[k] = x;
+  return out;
+};
+
 export const cmdHello = cmdBase.extend({
   type: z.literal('cmd:hello'),
   // последний полученный seq по каждой сессии — для догона после обрыва
-  lastSeq: z.record(z.string(), z.number().int().nonnegative()).default({}),
+  lastSeq: z.preprocess(sanitizeLastSeq, z.record(z.string(), z.number().int().nonnegative())),
 });
 
 export const cmdSessionList = cmdBase.extend({ type: z.literal('cmd:session.list') });

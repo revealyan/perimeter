@@ -387,7 +387,9 @@ export class WssServer {
   private handleFrame(ws: WebSocket, raw: unknown): void {
     const r = parseFrame(raw);
     if (!r.ok) {
-      // VERSION/SCHEMA у команды — отвечаем err по её id, если вытащим
+      // VERSION/SCHEMA у команды — отвечаем err по её id, если вытащим; в журнал тоже: отвергнутый hello
+      // 01.12 искали весь вечер — клиент молча жил по кэшу, сервер молча отвергал
+      console.warn(`[ws] кадр отвергнут (${r.code}): ${r.error} · ${String((raw as { type?: unknown })?.type ?? '?')}`);
       const id = (raw as { id?: string })?.id ?? '0';
       ws.send(JSON.stringify(this.err(id, r.code, r.error)));
       return;
@@ -400,6 +402,7 @@ export class WssServer {
     if (!('id' in f)) return; // события от клиента не ожидаем (только команды)
     // любое исключение команды → err клиенту; необработанный reject уронил бы весь демон
     this.handleCmd(ws, f).catch((err: unknown) => {
+      console.error(`[ws] команда ${f.type} упала: ${String(err).slice(0, 300)}`);
       this.sendReply(ws, this.err(f.id, 'INTERNAL', String(err).slice(0, 500)));
     });
   }

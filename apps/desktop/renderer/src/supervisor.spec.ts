@@ -404,6 +404,43 @@ describe('SupervisorClient', () => {
     expect(c.status).toBe('live');
   });
 
+  it('перенесённая сессия: lastSeq −1 из транскрипта не запоминается — hello следующего соединения чист (01.12, xxl)', async () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'idle' }]));
+    ws.recv(ack(ws.last('cmd:transcript.get')!['id'], { items: [], lastSeq: -1 })); // событий после переезда ещё не было
+    await vi.runAllTimersAsync();
+    ws.close();
+    vi.advanceTimersByTime(2000);
+    const ws2 = FakeWS.all.at(-1)!;
+    ws2.open();
+    expect(ws2.last('cmd:hello')).toMatchObject({ lastSeq: {} });
+  });
+
+  it('сервер отверг hello (SCHEMA) → повтор без lastSeq; hello пришёл — будильника нет', () => {
+    const { c, ws } = connected();
+    const first = ws.last('cmd:hello')!;
+    ws.recv({ id: first['id'], ok: false, code: 'SCHEMA', message: 'lastSeq: неотрицательное' });
+    const second = ws.last('cmd:hello')!;
+    expect(second).not.toBe(first);
+    expect(second).toMatchObject({ lastSeq: {} });
+    // второй отказ — без бесконечных повторов
+    ws.recv({ id: second['id'], ok: false, code: 'SCHEMA', message: 'again' });
+    expect(FakeWS.all.at(-1)!.sent.filter((f) => f['type'] === 'cmd:hello')).toHaveLength(2);
+    const ws3 = FakeWS.all.at(-1)!;
+    ws3.recv(hello([]));
+    vi.advanceTimersByTime(15_000);
+    expect(c.lastError).toBe('');
+    expect(c.status).toBe('live');
+  });
+
+  it('hello не пришёл за 10 с — ошибка вслух (иначе окно тихо живёт по кэшу)', () => {
+    const { c } = connected();
+    vi.advanceTimersByTime(9999);
+    expect(c.lastError).toBe('');
+    vi.advanceTimersByTime(1);
+    expect(c.lastError).toMatch(/не отвечает на приветствие/);
+  });
+
   it('битый JSON от сервера не роняет клиент', () => {
     const { ws } = connected();
     expect(() => ws.onmessage?.({ data: '{oops' })).not.toThrow();

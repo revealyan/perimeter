@@ -1,7 +1,7 @@
 // Клиент supervisor'а в рендерере: WSS, реконнект с догоном по lastSeq,
 // дедупликация по seq, живые карточки разрешений, запросы с ответом (ack/err по id).
 
-import { PROTOCOL_VERSION, parseFrame, type CustomModel, type EffortLevel, type Event, type ModelInfoFrame, type SessionRuntime, type StorageInfoFrame, type UsageInfo, type Inventory, type EnvProbe } from '@perimeter/protocol';
+import { PROTOCOL_VERSION, parseFrame, sanitizeLastSeq, type CustomModel, type EffortLevel, type Event, type ModelInfoFrame, type SessionRuntime, type StorageInfoFrame, type UsageInfo, type Inventory, type EnvProbe } from '@perimeter/protocol';
 export type { UsageInfo, UsageWindow } from '@perimeter/protocol';
 import {
   parseFsList, parseFsRead, parseGitStatus, parseNetPorts, parseTermInfo, parseTermList,
@@ -475,6 +475,8 @@ export class CmdError extends Error {
 }
 
 const REQUEST_TIMEOUT_MS = 15_000;
+/** hello должен прийти сразу после соединения; дольше — supervisor отверг его или не отвечает */
+const HELLO_TIMEOUT_MS = 10_000;
 /**
  * Правка аккаунта: ответ идёт тем же сокетом, что и истории сессий, — через медленный туннель
  * (~150 КБ/с до VPS) он может стоять в очереди за мегабайтами транскриптов. Ждём дольше.
@@ -563,7 +565,8 @@ export class SupervisorClient {
       applySessionFields(v, c as SessionFields, true);
       v.archived = c.archived === true;
       const seq = heads.get(c.id);
-      if (seq !== undefined) {
+      // −1 «событий ещё не было» в голове кэша — не seq: с ним hello отвергался бы схемой (01.12)
+      if (seq !== undefined && seq >= 0) {
         v.cachedFeed = true;
         // этот seq уйдёт в hello: сервер пришлёт только события после него
         this.lastSeq.set(c.id, seq);
@@ -664,6 +667,8 @@ export class SupervisorClient {
   private wakeAt = new Map<string, number>();
   private listeners = new Set<() => void>();
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** рукопожатие в полёте: id команды и будильник «supervisor не отвечает на hello» (по сокету) */
+  private helloWait: { id: string; ws: WebSocket; timer: ReturnType<typeof setTimeout>; retried: boolean } | null = null;
   private retryDelay = 500;
   private closed = false;
   private pending = new Map<string, { resolve: (r: Reply) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
@@ -728,9 +733,7 @@ export class SupervisorClient {
       if (this.ws !== ws) return;
       this.status = 'live';
       this.retryDelay = 500;
-      const lastSeq: Record<string, number> = {};
-      for (const [sid, s] of this.lastSeq) lastSeq[sid] = s;
-      this.send({ type: 'cmd:hello', lastSeq });
+      this.sendHello(ws, false);
       // подписки по termId на сервере живут в соединении — после реконнекта панели подключаются заново
       for (const fn of [...this.connectListeners]) {
         try { fn(); } catch { /* слушатель не роняет транспорт */ }
@@ -747,10 +750,32 @@ export class SupervisorClient {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
+      if (this.helloWait?.ws === ws) this.clearHelloWait();
       this.failPending('нет связи с supervisor');
       if (!this.closed) this.reconnect();
     };
     ws.onerror = () => { /* close последует */ };
+  }
+
+  /**
+   * cmd:hello с подсказкой догона (только целые неотрицательные seq: −1 «событий ещё не было» у перенесённой сессии
+   * отвергался схемой — и окно молча жило по кэшу, 01.12). retried — повтор после отказа сервера, уже без lastSeq.
+   */
+  private sendHello(ws: WebSocket, retried: boolean): void {
+    const lastSeq = retried ? {} : sanitizeLastSeq(Object.fromEntries(this.lastSeq));
+    const id = this.send({ type: 'cmd:hello', lastSeq });
+    this.clearHelloWait();
+    const timer = setTimeout(() => {
+      if (this.helloWait?.id !== id || this.ws !== ws) return;
+      // без hello окно показывает кэш и выглядит как «всё пропало» — говорим вслух
+      this.showError('Supervisor не отвечает на приветствие — показан кэш, живых данных нет');
+    }, HELLO_TIMEOUT_MS);
+    this.helloWait = { id, ws, timer, retried };
+  }
+
+  private clearHelloWait(): void {
+    if (this.helloWait) clearTimeout(this.helloWait.timer);
+    this.helloWait = null;
   }
 
   private reconnect(): void {
@@ -781,6 +806,7 @@ export class SupervisorClient {
     this.retryTimer = null;
     const ws = this.ws;
     this.ws = null; // onclose старого сокета теперь no-op
+    this.clearHelloWait();
     ws?.close();
     this.failPending('клиент закрыт');
     // иначе выключенное подключение так и числилось бы «на связи»
@@ -1772,6 +1798,14 @@ export class SupervisorClient {
     if (!r.ok || 'unknownType' in r) return;
     const f = r.frame;
     if ('ok' in f) {
+      if (this.helloWait?.id === f.id && !f.ok) {
+        // сервер отверг рукопожатие (SCHEMA/VERSION) — без подсказки lastSeq оно проходит; молча жить по кэшу нельзя
+        const w = this.helloWait;
+        this.clearHelloWait();
+        console.warn(`[hello] сервер отверг рукопожатие: ${f.code} ${f.message}`);
+        if (!w.retried) this.sendHello(w.ws, true);
+        return;
+      }
       const p = this.pending.get(f.id);
       if (p) {
         this.pending.delete(f.id);
@@ -1856,6 +1890,7 @@ export class SupervisorClient {
   }
 
   private onHello(f: Extract<Event, { type: 'event:hello' }>): void {
+    this.clearHelloWait();
     this.serverVersion = f.server.version;
     this.fromCache = false;
     this.profiles = f.profiles ?? [];
@@ -1911,7 +1946,8 @@ export class SupervisorClient {
       v.historyLoaded = true;
       v.printing = null;
       if (v.queue) applyServerQueue(v, v.queue); // транскрипт ещё не знает не взятых реплик — ставим из очереди
-      if (typeof t.lastSeq === 'number') this.lastSeq.set(sid, Math.max(t.lastSeq, this.lastSeq.get(sid) ?? -1));
+      // −1 «событий ещё не было» (перенесённая сессия) не запоминаем: в hello оно уходило как lastSeq и валило рукопожатие
+      if (typeof t.lastSeq === 'number' && t.lastSeq >= 0) this.lastSeq.set(sid, Math.max(t.lastSeq, this.lastSeq.get(sid) ?? 0));
     }, () => undefined).finally(() => {
       const v = this.sessions.get(sid);
       if (v) v.resyncing = false;
@@ -1937,7 +1973,7 @@ export class SupervisorClient {
           if (sid === this.activeId) this.resync(sid);
         }
       }
-      if (e.type !== 'event:error' || e.seq > 0) this.lastSeq.set(sid, Math.max(e.seq, this.lastSeq.get(sid) ?? -1));
+      if ((e.type !== 'event:error' || e.seq > 0) && e.seq >= 0) this.lastSeq.set(sid, Math.max(e.seq, this.lastSeq.get(sid) ?? 0));
     }
     const s = this.ensure(sid, sid.slice(0, 8));
     // сон и пробуждение без хода — не активность: иначе остывшая/разбуженная сессия прыгает наверх списка

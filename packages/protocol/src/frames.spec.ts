@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CmdSchema, EventSchema, KNOWN_CMD_TYPES, KNOWN_EVENT_TYPES,
-  PROTOCOL_VERSION, isCmd, isEvent, makeAck, makeErr, parseFrame,
+  PROTOCOL_VERSION, isCmd, isEvent, makeAck, makeErr, parseFrame, sanitizeLastSeq,
 } from './frames.js';
 
 const ts = 1794200000000;
@@ -110,6 +110,18 @@ describe('протокол v1', () => {
     const r = parseFrame({ v: PROTOCOL_VERSION, ts, sessionId: sid, type: 'event:session.state', state: 'idle' });
     expect(!r.ok && r.code === 'SCHEMA').toBe(true);
     expect(parseFrame('мусор').ok).toBe(false);
+  });
+
+  it('hello: lastSeq — подсказка, битые записи выбрасываются, рукопожатие не падает (01.12, xxl «без проектов»)', () => {
+    const r = parseFrame({ v: PROTOCOL_VERSION, ts, id: 'c1', type: 'cmd:hello', lastSeq: { [sid]: -1, a: 1.5, c: 7, d: '9', e: null } });
+    expect(r.ok).toBe(true);
+    if (!r.ok || 'unknownType' in r) return;
+    const f = r.frame as Extract<typeof r.frame, { type: 'cmd:hello' }>;
+    expect(f.lastSeq).toEqual({ c: 7 });
+    const lastOf = (x: ReturnType<typeof parseFrame>) => (x.ok && !('unknownType' in x) ? (x.frame as { lastSeq?: unknown }).lastSeq : undefined);
+    expect(lastOf(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'c2', type: 'cmd:hello' }))).toEqual({});
+    expect(lastOf(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'c3', type: 'cmd:hello', lastSeq: 'oops' }))).toEqual({});
+    expect(sanitizeLastSeq({ [sid]: 0, x: 3 })).toEqual({ [sid]: 0, x: 3 });
   });
 
   it('KNOWN-списки совпадают с дискриминантами союзов (схема не разъехалась)', () => {
