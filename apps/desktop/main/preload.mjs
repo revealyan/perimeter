@@ -19,8 +19,28 @@ contextBridge.exposeInMainWorld('perimeterIPC', {
   localSupervisor() {
     return ipcRenderer.invoke('perimeter:local-supervisor');
   },
-  startLocalSupervisor() {
-    return ipcRenderer.invoke('perimeter:start-local-supervisor');
+  /** transport: 'stdio' (по умолчанию) | 'tcp' */
+  startLocalSupervisor(transport) {
+    return ipcRenderer.invoke('perimeter:start-local-supervisor', transport);
+  },
+  // ─── stdio-транспорт: кадры окна ↔ main по IPC (ни одного локального порта) ───
+  /** открыть поток кадров подключения (connId — id VPS или 'local'); → { ok, status } */
+  transportOpen(connId) {
+    return ipcRenderer.invoke('perimeter:transport-open', { connId });
+  },
+  /** кадр (строка JSON) в main — без ответа */
+  transportSend(connId, data) {
+    if (typeof data === 'string' && data) ipcRenderer.send('perimeter:transport-send', { connId, data });
+  },
+  onTransportFrame(cb) {
+    const h = (_e, arg) => cb(String(arg?.connId ?? ''), String(arg?.data ?? ''));
+    ipcRenderer.on('perimeter:transport-frame', h);
+    return () => ipcRenderer.removeListener('perimeter:transport-frame', h);
+  },
+  onTransportClose(cb) {
+    const h = (_e, arg) => cb(String(arg?.connId ?? ''));
+    ipcRenderer.on('perimeter:transport-close', h);
+    return () => ipcRenderer.removeListener('perimeter:transport-close', h);
   },
   stopLocalSupervisor() {
     return ipcRenderer.invoke('perimeter:stop-local-supervisor');

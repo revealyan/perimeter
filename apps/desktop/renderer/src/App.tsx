@@ -18,7 +18,7 @@ import { PendingBar } from './components/Ask';
 import { TooltipLayer } from './components/ui';
 import { ClientSet, envLabel, envShort, loadActiveEnv, type EnvId } from './supervisor';
 import { undoTransfer } from './lib/transferModel';
-import { LOCAL, connections } from './connections';
+import { LOCAL, connections, localTransport } from './connections';
 import { AUTO_POLL_MS, ports } from './ports';
 import { answerHotkey, clampRect, normalizePanelState, panelHotkey, toggleTab, type PanelState, type PanelTab } from './lib/panelLayout';
 import { extractPlan, fileChanges } from './lib/feedModel';
@@ -260,7 +260,7 @@ export default function App() {
   // локального supervisor'а тоже меняет список, и просьбы «запустить» шли на каждый мегабайт докачки (23.11)
   const localOn = connections.get(LOCAL)?.enabled === true;
   useEffect(() => {
-    if (localOn) void window.perimeterIPC?.startLocalSupervisor().catch(() => undefined);
+    if (localOn) void window.perimeterIPC?.startLocalSupervisor(localTransport()).catch(() => undefined);
   }, [localOn]);
   useEffect(() => () => { for (const c of clients.all()) c.close(); }, [clients]);
 
@@ -515,7 +515,7 @@ export default function App() {
                 ? `Локальный supervisor: ${localSup || 'нет связи'}${localSup === 'запущен' ? ' — подключаемся…' : ''}`
                 : client.status === 'connecting' ? 'Подключаемся к supervisor…' : 'Нет связи с supervisor — переподключаемся. Сессии на сервере продолжают работать.'}
               {client.environment === 'local' && window.perimeterIPC && localSup !== 'запущен' && !localSupBusy(localSup) && (
-                <button className="link-btn" onClick={() => void window.perimeterIPC?.startLocalSupervisor()}>запустить</button>
+                <button className="link-btn" onClick={() => void window.perimeterIPC?.startLocalSupervisor(localTransport())}>запустить</button>
               )}
               {!(client.environment === 'local' && localSupBusy(localSup)) && <button className="link-btn" onClick={() => client.reconnectNow()}>повторить</button>}
             </div>

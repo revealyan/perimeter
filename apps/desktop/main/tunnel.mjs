@@ -34,6 +34,16 @@ export function loadTunnelConfig(file = join(homedir(), '.perimeter-client', 'tu
 const WIN_OPENSSH_AGENT = '\\\\.\\pipe\\openssh-ssh-agent';
 
 /**
+ * Команда ретранслятора stdio-транспорта на сервере (ssh -T): свой Node сборки supervisor'а + stdio-relay.mjs из неё,
+ * порт supervisor'а — аргументом. Под root — домашняя папка пользователя службы (~user), иначе — самого ssh-пользователя.
+ */
+export function relayCommand(cfg) {
+  const u = cfg.user === 'root' && cfg.serviceUser ? cfg.serviceUser : '';
+  const base = `~${u}/.perimeter/server/current`;
+  return `${base}/node/bin/node ${base}/stdio-relay.mjs ${cfg.remotePort}`;
+}
+
+/**
  * Чем входить по ssh: явный ключ из подключения; иначе стандартные ключи ~/.ssh (id_ed25519, id_rsa, id_ecdsa —
  * все найденные, по очереди) и ssh-agent: SSH_AUTH_SOCK, на Windows — агент OpenSSH или (если ключей нет) pageant.
  * Секреты здесь не хранятся — только пути.
@@ -117,16 +127,21 @@ export function testConnection(cfg, timeoutMs = 12000) {
 
 export class Tunnel {
   /**
-   * @param cfg { host, port, user, localPort, remoteHost, remotePort, privateKeyPath? }
+   * @param cfg { host, port, user, localPort, remoteHost, remotePort, privateKeyPath?, transport?: 'tcp'|'stdio', serviceUser? }
    * @param onStatus сырой статус: 'connecting' | 'up' | 'down' | текст ошибки по-русски
    * @param onForwards список пробросов изменился
+   * @param frames stdio-транспорт: { onFrame(data), onOpen(), onClose() } — кадры канала ssh (ssh -T relay)
    */
-  constructor(cfg, onStatus, onForwards) {
+  constructor(cfg, onStatus, onForwards, frames = {}) {
     this.cfg = cfg;
     this.onStatus = onStatus;
     this.onForwards = onForwards;
+    this.frames = frames;
     this.conn = null;
     this.server = null;
+    /** поток ssh-exec ретранслятора (stdio-транспорт): кадры JSON по строкам */
+    this.stream = null;
+    this.streamErr = '';
     this.retryMs = 1000;
     this.stopped = false;
     /** ssh-соединение готово (между 'ready' и обрывом) */
@@ -143,6 +158,7 @@ export class Tunnel {
   stop() {
     this.stopped = true;
     this.ready = false;
+    this.closeStream();
     this.server?.close();
     const hadForwards = this.forwards.size > 0;
     for (const f of this.forwards.values()) f.server.close();
@@ -177,7 +193,8 @@ export class Tunnel {
     conn.on('ready', () => {
       this.retryMs = 1000;
       this.ready = true;
-      this.serveLocal(conn);
+      if (this.cfg.transport === 'stdio') this.serveStdio(conn);
+      else this.serveLocal(conn);
     });
     conn.on('error', (err) => {
       this.ready = false;
@@ -201,6 +218,7 @@ export class Tunnel {
     this.retrying = true;
     this.server?.close();
     this.server = null;
+    this.closeStream();
     this.conn?.end();
     this.conn = null;
     // статус ошибки остаётся видимым до следующего успеха (иначе «нет ключа» мигнёт и сменится на «подключаюсь…»)
@@ -210,6 +228,69 @@ export class Tunnel {
       this.retrying = false;
       this.connect();
     }, delay);
+  }
+
+  /** Поток stdio-транспорта поднят (можно слать кадры). */
+  streamUp() {
+    return this.stream !== null;
+  }
+
+  /** Кадр окна в канал ретранслятора (строкой); false — потока нет. */
+  sendFrame(data) {
+    if (!this.stream) return false;
+    this.stream.write(`${data}\n`);
+    return true;
+  }
+
+  closeStream() {
+    const s = this.stream;
+    this.stream = null;
+    if (!s) return;
+    try { s.close(); } catch { /* уже закрыт */ }
+    this.frames.onClose?.();
+  }
+
+  /**
+   * stdio-транспорт: одна ssh-сессия, exec ретранслятора без pty (ssh -T) — кадры JSON по строкам туда-обратно.
+   * Локального порта нет. Ретранслятор умер (supervisor перезапускался) — окно получит close и переподключится;
+   * сами тоже перезапускаем канал через секунду, раз ssh жив.
+   */
+  serveStdio(conn) {
+    if (this.stopped || this.conn !== conn) return;
+    const cmd = relayCommand(this.cfg);
+    conn.exec(cmd, (err, stream) => {
+      if (this.stopped || this.conn !== conn) { stream?.destroy?.(); return; }
+      if (err) {
+        this.streamErr = String(err?.message ?? err).slice(0, 160);
+        this.setStatus(`обрыв: ${this.streamErr}`);
+        this.frames.onClose?.();
+        setTimeout(() => this.serveStdio(conn), 1000);
+        return;
+      }
+      this.stream = stream;
+      this.streamErr = '';
+      stream.stderr?.on('data', (d) => { this.streamErr = String(d).trim().split(/\r?\n/).filter(Boolean).pop()?.slice(0, 160) ?? this.streamErr; });
+      let buf = '';
+      stream.on('data', (d) => {
+        buf += String(d);
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 1);
+          if (line.trim() !== '') this.frames.onFrame?.(line);
+        }
+      });
+      stream.on('error', () => undefined);
+      stream.on('close', () => {
+        if (this.stream !== stream) return;
+        this.stream = null;
+        // ретранслятор не поднялся (нет сборки с ним, не тот Node, supervisor молчит) — статус с его последней строкой
+        this.setStatus(`нет связи: ${this.streamErr || 'stdio-канал закрыт'}`);
+        this.frames.onClose?.();
+        setTimeout(() => this.serveStdio(conn), 1000);
+      });
+      this.setStatus('up');
+    });
   }
 
   serveLocal(conn) {

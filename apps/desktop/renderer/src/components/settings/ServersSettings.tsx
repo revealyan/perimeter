@@ -11,7 +11,7 @@ import { ServerUninstall } from '../ServerUninstall';
 import { ServerKeys } from '../ServerKeys';
 import { Button } from '../ds/kit';
 import { Icon, type IconName } from '../Icon';
-import { ConnForm, LocalLink, ipcError } from './ConnForm';
+import { ConnForm, LocalLink, TransportPicker, ipcError } from './ConnForm';
 
 const FEAT_ICON: Record<FeatureId, IconName> = { git: 'gitBranch', terminal: 'terminal', browser: 'globe', docker: 'binary' };
 /** короткая подпись строки возможности (полная — в подсказке) */
@@ -300,6 +300,7 @@ function ServerDetail({ conn, client, st, onRefresh, onMigrate, onAccounts }: { 
         <span className="dim mono sv-addr">{addr}</span>
       </div>
       {conn.kind === 'local' && <LocalLink conn={conn} />}
+      {conn.kind === 'vps' && <TransportPicker conn={conn} />}
       {conn.kind === 'vps' && !ipcM?.serverStatus && (
         <div className="dim acct-note">Статус supervisor на сервере — в приложении (тут стенд без Electron).</div>
       )}

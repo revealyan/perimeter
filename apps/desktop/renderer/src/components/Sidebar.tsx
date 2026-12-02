@@ -4,7 +4,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { EnvId, SessionView, SupervisorClient, ClientSet } from '../supervisor';
 import { envLabel, envShort, isRemote, profileLabel } from '../supervisor';
-import { LOCAL, connections } from '../connections';
+import { LOCAL, connections, localTransport } from '../connections';
 import { groupOf, projectColor, waitingInfo, type GroupId } from '../lib/sessionGroups';
 import { activityText } from '../lib/activity';
 import { compactingText } from '../lib/compactLine';
@@ -210,7 +210,7 @@ function EnvOffline({ env, client, localSup, named }: { env: EnvId; client: Supe
     <div className="env-offline" role="status">
       {/* текст переносится: ход установки длинный («… · 45 из 153 МБ») */}
       <span className="warn-text env-off" data-tip={text}>{busy ? localSup : text}</span>
-      {canStart && <button className="link-btn" onClick={() => void ipc?.startLocalSupervisor()}>запустить</button>}
+      {canStart && <button className="link-btn" onClick={() => void ipc?.startLocalSupervisor(localTransport())}>запустить</button>}
       {!busy && <button className="link-btn" onClick={() => client.reconnectNow()}>повторить</button>}
     </div>
   );

@@ -14,7 +14,7 @@ import { buildAuth, sshErrorText } from './tunnel.mjs';
 const { Client } = ssh2;
 
 const repoRoot = join(import.meta.dirname, '..', '..', '..');
-const SERVER_FILES = ['supervisor.mjs', 'package.json', 'package-lock.json', 'manifest.json', 'server.env', 'perimeter-server.sh', 'start.sh'];
+const SERVER_FILES = ['supervisor.mjs', 'package.json', 'package-lock.json', 'manifest.json', 'server.env', 'perimeter-server.sh', 'start.sh', 'stdio-relay.mjs'];
 
 /** Открытый ключ приложения — только если подключение ходит его ключом (свой ключ владельца серверу не передаём). */
 const PUB_LINE_RE = /^ssh-ed25519 [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9._@:-]+)?$/;

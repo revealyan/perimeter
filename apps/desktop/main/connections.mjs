@@ -54,10 +54,15 @@ export function normalizeConnection(raw) {
     remotePort,
     localPort,
     enabled: raw.enabled !== false,
+    // транспорт: 'tcp' — локальный порт → ssh-проброс → websocket (как раньше); 'stdio' — кадры по строкам через
+    // ssh-канал (ssh -T) на ретранслятор сервера, на машине окна нет ни одного порта (02.12, DPI-обходы)
+    transport: raw.transport === 'stdio' ? 'stdio' : 'tcp',
     // под кем работает supervisor, когда ssh — под root (установщик, АДР 004); иначе — сам ssh-пользователь
     ...(serviceUser ? { serviceUser } : {}),
   };
 }
+
+export const TRANSPORTS = ['tcp', 'stdio'];
 
 /** Старый tunnel.json (форма loadTunnelConfig) → подключение 'vps' на том же локальном порту. */
 export function fromTunnelConfig(cfg) {
@@ -174,6 +179,10 @@ export function validateInput(input, partial = false) {
     out.remotePort = p;
   }
   if (input.privateKey !== undefined) out.privateKey = str(input.privateKey);
+  if (input.transport !== undefined) {
+    if (input.transport !== 'tcp' && input.transport !== 'stdio') throw new Error('транспорт — tcp или stdio');
+    out.transport = input.transport;
+  }
   if (input.serviceUser !== undefined) {
     out.serviceUser = str(input.serviceUser);
     if (out.serviceUser === 'root') throw new Error('supervisor не запускается под root — укажите обычного пользователя');
@@ -192,24 +201,30 @@ export function tunnelConfigOf(c) {
     localPort: c.localPort,
     remoteHost: c.remoteHost ?? '127.0.0.1',
     remotePort: c.remotePort,
+    transport: c.transport ?? 'tcp',
+    ...(c.serviceUser ? { serviceUser: c.serviceUser } : {}),
     ...(c.privateKey ? { privateKeyPath: c.privateKey } : {}),
   };
 }
 
 /** Поля, смена которых требует пересоздать туннель. */
-const TUNNEL_FIELDS = ['host', 'port', 'user', 'privateKey', 'remotePort', 'remoteHost', 'localPort'];
+const TUNNEL_FIELDS = ['host', 'port', 'user', 'privateKey', 'remotePort', 'remoteHost', 'localPort', 'transport'];
 
 /**
  * Менеджер подключений: держит туннели включённых, сохраняет правки, сообщает об изменениях.
  * TunnelClass и dir подменяются в тестах.
  */
 export class ConnectionManager {
-  constructor({ dir = clientDir(), TunnelClass, onChange, onForwards, onError } = {}) {
+  constructor({ dir = clientDir(), TunnelClass, onChange, onForwards, onError, onFrame, onFrameOpen, onFrameClose } = {}) {
     this.dir = dir;
     this.TunnelClass = TunnelClass;
     this.onChange = onChange;
     this.onForwards = onForwards;
     this.onError = onError;
+    // stdio-транспорт: кадры туннеля → окну (по id подключения)
+    this.frames = { onFrame, onFrameOpen, onFrameClose };
+    /** id → { onFrame, onOpen, onClose } подписки на кадры (обычно одна — окно) */
+    this.frameSinks = new Map();
     /** id → { conn, tunnel, raw } (порядок — порядок в файле) */
     this.entries = new Map();
   }
@@ -238,16 +253,42 @@ export class ConnectionManager {
         this.emit();
       },
       () => this.emitForwards(),
+      {
+        onFrame: (data) => this.frameSinks.get(id)?.onFrame(data),
+        onOpen: () => { this.frameSinks.get(id)?.onOpen(); },
+        onClose: () => { this.frameSinks.get(id)?.onClose(); },
+      },
     );
     e.tunnel = t;
     t.start();
+  }
+
+  /**
+   * stdio-транспорт из окна: открыть поток кадров подключения (окно переподключается — вызовет снова).
+   * Резолвится { ok, status }: ok — поток готов, кадры можно слать; иначе — статус туннеля по-русски.
+   */
+  async transportOpen(connId, sink = null) {
+    const e = this.entries.get(String(connId ?? ''));
+    if (!e) throw new Error(`подключения ${connId} нет`);
+    if (e.conn.transport !== 'stdio') return { ok: false, status: 'подключение на tcp' };
+    if (sink) this.frameSinks.set(e.conn.id, sink);
+    else if (!this.frameSinks.has(e.conn.id)) this.frameSinks.set(e.conn.id, {});
+    const t = e.tunnel;
+    const ok = Boolean(t && t.streamUp());
+    return { ok, status: ok ? 'подключён' : statusText(e.raw, e.conn.enabled) };
+  }
+
+  /** Кадр окна в туннель (stdio-транспорт); false — потока нет. */
+  sendFrame(connId, data) {
+    const e = this.entries.get(String(connId ?? ''));
+    return e?.tunnel?.sendFrame(data) ?? false;
   }
 
   stopTunnel(e) {
     const t = e.tunnel;
     e.tunnel = null;
     e.raw = 'down';
-    t?.stop();
+    t?.stop(); // поток stdio закроется сам и окно получит close — подписку не трогаем
   }
 
   info(e) {
@@ -261,9 +302,11 @@ export class ConnectionManager {
       ...(c.privateKey ? { privateKey: c.privateKey } : {}),
       remotePort: c.remotePort,
       ...(c.serviceUser ? { serviceUser: c.serviceUser } : {}),
+      transport: c.transport ?? 'tcp',
       enabled: c.enabled,
       localPort: c.localPort,
-      wsUrl: `ws://127.0.0.1:${c.localPort}`,
+      // stdio: окно ходит кадрами через IPC в main (ipc://<id>), tcp — websocket на локальный порт туннеля
+      wsUrl: c.transport === 'stdio' ? `ipc://${c.id}` : `ws://127.0.0.1:${c.localPort}`,
       status: statusText(e.raw, c.enabled),
     };
   }
@@ -313,6 +356,7 @@ export class ConnectionManager {
       localPort,
       enabled: true,
       serviceUser: v.serviceUser,
+      transport: v.transport ?? 'tcp',
     });
     const e = { conn, tunnel: null, raw: '' };
     this.entries.set(id, e);
@@ -328,7 +372,8 @@ export class ConnectionManager {
     const v = validateInput(patch, true);
     const next = normalizeConnection({ ...e.conn, ...v, ...(v.privateKey === '' ? { privateKey: undefined } : {}), ...(v.serviceUser === '' ? { serviceUser: undefined } : {}) });
     if (!next) throw new Error('подключение после правки не прошло проверку');
-    const tunnelChanged = TUNNEL_FIELDS.some((k) => next[k] !== e.conn[k]);
+    // пользователь службы меняет команду ретранслятора — только на stdio это пересоздаёт туннель
+    const tunnelChanged = TUNNEL_FIELDS.some((k) => next[k] !== e.conn[k]) || (next.transport === 'stdio' && next.serviceUser !== e.conn.serviceUser);
     const enabledChanged = next.enabled !== e.conn.enabled;
     e.conn = next;
     this.save();
@@ -344,6 +389,7 @@ export class ConnectionManager {
     const e = this.entries.get(id);
     if (!e) return false;
     this.stopTunnel(e);
+    this.frameSinks.delete(id);
     this.entries.delete(id);
     this.save();
     this.emit();

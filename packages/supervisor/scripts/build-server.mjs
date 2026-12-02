@@ -28,7 +28,7 @@ function renameRetry(from, to) {
 }
 
 /** Файлы сборки — их кладёт на сервер установщик приложения. */
-export const SERVER_FILES = ['supervisor.mjs', 'package.json', 'package-lock.json', 'manifest.json', 'server.env', 'perimeter-server.sh', 'start.sh'];
+export const SERVER_FILES = ['supervisor.mjs', 'package.json', 'package-lock.json', 'manifest.json', 'server.env', 'perimeter-server.sh', 'start.sh', 'stdio-relay.mjs'];
 
 export const defaultOutRoot = () => join(pkgDir, 'dist', 'server');
 
@@ -97,9 +97,10 @@ export async function buildServer({ outRoot = defaultOutRoot(), tag = process.en
   const code = await bundleSupervisor(entry);
   const script = lf(readFileSync(join(pkgDir, 'server', 'perimeter-server.sh'), 'utf8'));
   const start = lf(readFileSync(join(pkgDir, 'server', 'start.sh'), 'utf8'));
+  const relay = lf(readFileSync(join(pkgDir, 'server', 'stdio-relay.mjs'), 'utf8'));
 
   const h = createHash('sha256');
-  for (const part of [code, script, start, JSON.stringify(deps), JSON.stringify(runtime.node), tag]) h.update(part).update('\0');
+  for (const part of [code, script, start, relay, JSON.stringify(deps), JSON.stringify(runtime.node), tag]) h.update(part).update('\0');
   const version = `${pkg.version}-${h.digest('hex').slice(0, 8)}`;
 
   const dir = join(outRoot, version);
@@ -123,6 +124,8 @@ export async function buildServer({ outRoot = defaultOutRoot(), tag = process.en
     ].join('\n'),
     'perimeter-server.sh': script,
     'start.sh': start,
+    // ретранслятор stdio-транспорта (приложение запускает его по ssh): кадры stdin/stdout ↔ websocket supervisor'а
+    'stdio-relay.mjs': relay,
   };
   const tmp = `${dir}.tmp-${process.pid}`;
   rmSync(tmp, { recursive: true, force: true });

@@ -8,7 +8,7 @@ import {
   type FsList, type FsRead, type GitStatus, type PortInfo, type TermInfo,
 } from './lib/panelData';
 import { chunkInput, clampSize } from './lib/termModel';
-import { LOCAL, connections } from './connections';
+import { LOCAL, connections, ipc } from './connections';
 import { cacheStore, type CachedMeta } from './cache';
 import { playTurnDone, turnSoundMode } from './lib/sound';
 import { attachOrphanResults, feedFits, feedSignature, mergeCachedFeed, toCachedSession, type CachedSession } from './lib/cacheModel';
@@ -497,6 +497,54 @@ export type TermEvent = { type: 'output'; data: string } | { type: 'exit'; code:
 const ORPHAN_MAX_BYTES = 64 * 1024;
 const ORPHAN_MAX_TERMS = 8;
 
+/**
+ * Сокет stdio-транспорта: для клиента — как WebSocket (onopen/onmessage/onclose/send/close/readyState), но кадры идут
+ * через IPC в main, а оттуда — по строкам в процесс supervisor'а (локальная среда) или в ssh-канал ретранслятора
+ * (VPS). На машине окна нет ни одного слушающего порта — то, чего не выдерживают «DPI-обходы» (владелец 02.12).
+ */
+export class IpcSocket {
+  readonly OPEN = 1;
+  readyState = 0;
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  private offs: Array<() => void> = [];
+  constructor(readonly id: string) {}
+  /** после назначенных обработчиков: подписка на кадры и запрос потока в main */
+  open(): void {
+    const bridge = ipc();
+    if (!bridge?.transportOpen || !bridge.onTransportFrame || !bridge.onTransportClose) { this.fail(); return; }
+    this.offs.push(bridge.onTransportFrame((connId, data) => { if (connId === this.id && this.readyState === this.OPEN) this.onmessage?.({ data }); }));
+    this.offs.push(bridge.onTransportClose((connId) => { if (connId === this.id && this.readyState === this.OPEN) { this.readyState = 3; this.onclose?.(); } }));
+    bridge.transportOpen(this.id).then(
+      (r) => { if (this.readyState !== 0) return; if (r.ok) { this.readyState = this.OPEN; this.onopen?.(); } else this.fail(); },
+      () => this.fail(),
+    );
+  }
+  private fail(): void {
+    if (this.readyState !== 0) return;
+    this.readyState = 3;
+    this.onerror?.();
+    this.onclose?.();
+  }
+  send(data: string): void { ipc()?.transportSend?.(this.id, data); }
+  close(): void {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    for (const off of this.offs.splice(0)) off();
+  }
+}
+
+/** Сокет по адресу: ws:// — браузерный WebSocket на локальный порт туннеля; ipc://<id> — транспорт через main. */
+export function openSocket(url: string): { socket: WebSocket; open: () => void } {
+  if (url.startsWith('ipc://')) {
+    const s = new IpcSocket(url.slice('ipc://'.length));
+    return { socket: s as unknown as WebSocket, open: () => s.open() };
+  }
+  return { socket: new WebSocket(url), open: () => undefined };
+}
+
 export class SupervisorClient {
   status: ConnStatus = 'connecting';
   url = '';
@@ -721,8 +769,9 @@ export class SupervisorClient {
     if (this.status !== 'reconnecting') this.status = 'connecting';
     this.notify();
     let ws: WebSocket;
+    let open: () => void;
     try {
-      ws = new WebSocket(this.url);
+      ({ socket: ws, open } = openSocket(this.url));
     } catch {
       this.reconnect();
       return;
@@ -755,6 +804,7 @@ export class SupervisorClient {
       if (!this.closed) this.reconnect();
     };
     ws.onerror = () => { /* close последует */ };
+    open(); // ipc-сокет открывается после назначенных обработчиков; websocket уже открыт сам
   }
 
   /**

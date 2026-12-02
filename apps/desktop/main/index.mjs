@@ -44,13 +44,15 @@ const devUrl = process.env.PERIMETER_DEV_URL ?? 'http://localhost:5173';
   }
 }
 
-// Локальный supervisor (среда «Этот компьютер»): клиент сам поднимает его на :8791 (local-sup.mjs — один запуск за раз).
+// Локальный supervisor (среда «Этот компьютер»): клиент сам поднимает его (local-sup.mjs — один запуск за раз);
+// транспорт — по умолчанию stdio (кадры по строкам stdin/stdout процесса, без порта), иначе websocket на :8791.
 function setLocalStatus(s) {
   if (win && !win.isDestroyed()) win.webContents.send('perimeter:local-sup-status', s);
 }
 
 /** Процесс supervisor'а: process.execPath в Electron — сам electron.exe, без ELECTRON_RUN_AS_NODE он поднимет второе окно. */
 function spawnProc(args, cwd, extraEnv) {
+  const stdio = extraEnv.PERIMETER_TRANSPORT === 'stdio';
   return spawn(process.execPath, args, {
     cwd,
     env: {
@@ -61,7 +63,8 @@ function spawnProc(args, cwd, extraEnv) {
       PERIMETER_POOL_SIZE: '0',
       ...extraEnv,
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    // stdio-транспорт: stdin — кадры окна, stdout — только кадры (журнал supervisor в stdio-режиме идёт в stderr)
+    stdio: [stdio ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
 }
@@ -77,7 +80,7 @@ function killTree(child) {
 let localSupInstall = null;
 
 /** Что запускать: готовые (packaged, npm) — бандл из resources и движок в профиле (докачка один раз на версию); dev — исходники. */
-async function prepareLocal(onStatus) {
+async function prepareLocal(onStatus, transport = 'stdio') {
   if (shipped) {
     if (!localSupInstall) {
       localSupInstall = ensureLocalServer({
@@ -87,7 +90,7 @@ async function prepareLocal(onStatus) {
       }).catch((e) => { localSupInstall = null; throw e; });
     }
     const inst = await localSupInstall;
-    return { args: [join(inst.dir, 'supervisor.mjs')], cwd: inst.dir, env: localSupervisorEnv({ app, installDir: inst.dir }) };
+    return { args: [join(inst.dir, 'supervisor.mjs')], cwd: inst.dir, env: { ...localSupervisorEnv({ app, installDir: inst.dir }), PERIMETER_TRANSPORT: transport } };
   }
   // dev: из исходников репозитория (tsx), состояние рядом с репо
   const repoRoot = join(import.meta.dirname, '..', '..', '..');
@@ -99,12 +102,20 @@ async function prepareLocal(onStatus) {
       PERIMETER_LOCAL: '1',
       // хранилище проектов этого компьютера: по умолчанию — папка рядом с репозиторием (у владельца это C:/devs/revealyan)
       PERIMETER_PROJECTS_ROOT: process.env.PERIMETER_PROJECTS_ROOT ?? dirname(repoRoot),
+      PERIMETER_TRANSPORT: transport,
     },
   };
 }
 
-const localSup = new LocalSupervisor({ prepare: prepareLocal, spawnProc, killTree, onStatus: setLocalStatus });
-const startLocalSupervisor = () => localSup.start();
+/** id среды «Этот компьютер» в окне (renderer/src/connections.ts: LOCAL) */
+const LOCAL_ID = 'local';
+const localSup = new LocalSupervisor({
+  prepare: prepareLocal, spawnProc, killTree, onStatus: setLocalStatus,
+  // stdio-транспорт локальной среды: кадры процесса ↔ окно по IPC
+  onFrame: (data) => send('perimeter:transport-frame', { connId: LOCAL_ID, data }),
+  onFrameClose: () => send('perimeter:transport-close', { connId: LOCAL_ID }),
+});
+const startLocalSupervisor = (transport = 'stdio') => localSup.start(transport === 'tcp' ? 'tcp' : 'stdio');
 const stopLocalSupervisor = () => localSup.stop();
 
 let win = null;
@@ -120,6 +131,9 @@ function send(channel, value) {
 let serverAuto = null;
 const conns = new ConnectionManager({
   TunnelClass: Tunnel,
+  // stdio-транспорт VPS: кадры ssh-канала ↔ окно по IPC (по id подключения)
+  onFrame: (connId, data) => send('perimeter:transport-frame', { connId, data }),
+  onFrameClose: (connId) => send('perimeter:transport-close', { connId }),
   onChange: (list) => {
     send('perimeter:connections', list);
     serverAuto?.onConnections(list);
@@ -179,8 +193,27 @@ ipcMain.handle('perimeter:set-auto-launch', (_e, enabled) => {
   return app.getLoginItemSettings().openAtLogin;
 });
 ipcMain.handle('perimeter:local-supervisor', () => localSup.status);
-ipcMain.handle('perimeter:start-local-supervisor', () => startLocalSupervisor());
+ipcMain.handle('perimeter:start-local-supervisor', (_e, transport) => startLocalSupervisor(transport));
 ipcMain.handle('perimeter:stop-local-supervisor', () => { stopLocalSupervisor(); return 'остановлен'; });
+// stdio-транспорт из окна: открыть поток кадров (локальная среда — процесс supervisor'а, VPS — ssh-канал) и слать кадры
+ipcMain.handle('perimeter:transport-open', async (_e, arg) => {
+  const connId = String(arg?.connId ?? '');
+  if (connId === LOCAL_ID) {
+    const status = await startLocalSupervisor('stdio');
+    return { ok: localSup.mode === 'stdio' && localSup.proc !== null, status };
+  }
+  return conns.transportOpen(connId, {
+    onFrame: (data) => send('perimeter:transport-frame', { connId, data }),
+    onFrameClose: () => send('perimeter:transport-close', { connId }),
+  });
+});
+ipcMain.on('perimeter:transport-send', (_e, arg) => {
+  const data = typeof arg?.data === 'string' ? arg.data : '';
+  if (!data) return;
+  const connId = String(arg?.connId ?? '');
+  if (connId === LOCAL_ID) localSup.sendFrame(data);
+  else conns.sendFrame(connId, data);
+});
 // выбор папки на этой машине (привязка проекта в среде «Этот компьютер»)
 ipcMain.handle('perimeter:pick-folder', async () => {
   const r = await dialog.showOpenDialog(win ?? undefined, { properties: ['openDirectory'] });

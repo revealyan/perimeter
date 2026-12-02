@@ -1,7 +1,7 @@
 // Форма подключения к серверу (ssh) и строка локального компьютера — из настроек (страница «Серверы»).
 import { useState } from 'react';
 import type { EnvId } from '../../supervisor';
-import { connections, ipc, type Conn, type ConnInput } from '../../connections';
+import { connections, ipc, localTransport, type Conn, type ConnInput, type Transport } from '../../connections';
 import { Icon } from '../Icon';
 
 /** Ошибка из моста Electron приходит с префиксом «Error invoking remote method …: Error: » — показываем суть. */
@@ -135,6 +135,39 @@ export function ConnForm({ conn, onSaved, onRemoved }: { conn?: Conn; onSaved: (
   );
 }
 
+/**
+ * «Транспорт» до supervisor'а (владелец 02.12: «у людей стоят DPI-обходы и всё по пизде идёт»): «порт» — как раньше,
+ * локальный TCP-порт с ssh-пробросом; «без портов» — кадры JSON по строкам через канал ssh (VPS) или pipes процесса
+ * (этот компьютер), на машине окна нет ни одного слушающего порта. По умолчанию: VPS — порт, локальная среда — stdio.
+ */
+export function TransportPicker({ conn }: { conn: Conn }) {
+  const ipcM = window.perimeterIPC;
+  const [err, setErr] = useState('');
+  if (!ipcM?.transportOpen) return null; // старое приложение или стенд без моста — выбора нет
+  const cur: Transport = conn.transport ?? 'tcp';
+  const set = (t: Transport) => {
+    setErr('');
+    if (conn.kind === 'local') { connections.setLocalTransport(t); return; }
+    void ipcM.updateConnection?.(conn.id, { transport: t }).catch((e) => setErr(ipcError(e)));
+  };
+  const hint = cur === 'stdio'
+    ? (conn.kind === 'local' ? 'кадры по строкам процесса — без порта на этом компьютере' : 'кадры по строкам через канал ssh — на этом компьютере нет ни одного порта; нужен supervisor ≥ 0.3.14 («Обновить»)')
+    : (conn.kind === 'local' ? 'websocket на 127.0.0.1:8791' : 'локальный порт → ssh-проброс → websocket');
+  return (
+    <div className="conn-transport">
+      <div className="conn-transport-row">
+        <span className="dim">Транспорт</span>
+        <div className="seg env-seg" role="radiogroup" aria-label="Транспорт">
+          <button type="button" role="radio" aria-checked={cur === 'tcp'} className={cur === 'tcp' ? 'on' : ''} onClick={() => set('tcp')}>порт</button>
+          <button type="button" role="radio" aria-checked={cur === 'stdio'} className={cur === 'stdio' ? 'on' : ''} onClick={() => set('stdio')}>без портов</button>
+        </div>
+      </div>
+      <div className="dim acct-note">{hint}</div>
+      {err && <div className="err-text acct-note" role="alert">{err}</div>}
+    </div>
+  );
+}
+
 export function LocalLink({ conn }: { conn: Conn }) {
   const ipcM = window.perimeterIPC;
   return (
@@ -143,10 +176,11 @@ export function LocalLink({ conn }: { conn: Conn }) {
         <input type="checkbox" checked={conn.enabled} onChange={(e) => connections.setLocalEnabled(e.target.checked)} />
         <span>Запускать supervisor на этом компьютере вместе с приложением</span>
       </label>
-      <div className="dim acct-note">Адрес: <span className="mono">{conn.wsUrl}</span>{conn.status ? ` · ${conn.status}` : ''}</div>
+      <TransportPicker conn={conn} />
+      <div className="dim acct-note">{conn.transport === 'stdio' ? 'Канал' : 'Адрес'}: <span className="mono">{conn.wsUrl}</span>{conn.status ? ` · ${conn.status}` : ''}</div>
       {ipcM && conn.enabled && (
         <div className="conn-form-actions">
-          <button className="btn sm" onClick={() => void (async () => { await ipcM.stopLocalSupervisor(); await ipcM.startLocalSupervisor(); })()}>Перезапустить</button>
+          <button className="btn sm" onClick={() => void (async () => { await ipcM.stopLocalSupervisor(); await ipcM.startLocalSupervisor(localTransport()); })()}>Перезапустить</button>
         </div>
       )}
     </div>

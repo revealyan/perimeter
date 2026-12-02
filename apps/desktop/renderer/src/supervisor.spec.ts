@@ -614,3 +614,76 @@ describe('SupervisorClient', () => {
     });
   });
 });
+
+// ─── stdio-транспорт (ipc://): сокет через мост в main, ни одного локального порта ───
+type Bridge = {
+  transportOpen: (id: string) => Promise<{ ok: boolean; status: string }>;
+  transportSend: (id: string, data: string) => void;
+  onTransportFrame: (cb: (id: string, data: string) => void) => () => void;
+  onTransportClose: (cb: (id: string) => void) => () => void;
+};
+/** окно без Electron-моста: пусть будет объект, иначе клиент падает на window */
+function noBridge(): void { vi.stubGlobal('window', {}); }
+function bridge(ok = true): { b: Bridge; sent: Array<[string, string]>; opens: () => number; frame: (id: string, data: string) => void; close: (id: string) => void } {
+  const w = { perimeterIPC: undefined as unknown as Bridge };
+  vi.stubGlobal('window', w);
+  const sent: Array<[string, string]> = [];
+  let opens = 0;
+  let frameCb: ((id: string, d: string) => void) | null = null;
+  let closeCb: ((id: string) => void) | null = null;
+  w.perimeterIPC = {
+    transportOpen: async (id) => { opens++; return ok ? { ok: true, status: 'подключён' } : { ok: false, status: 'подключаюсь…' }; },
+    transportSend: (id, data) => { sent.push([id, data]); },
+    onTransportFrame: (cb) => { frameCb = cb; return () => { frameCb = null; }; },
+    onTransportClose: (cb) => { closeCb = cb; return () => { closeCb = null; }; },
+  };
+  return { b: w.perimeterIPC, sent, opens: () => opens, frame: (id, d) => frameCb?.(id, d), close: (id) => closeCb?.(id) };
+}
+
+describe('SupervisorClient · транспорт ipc:// (кадры по строкам, без порта)', () => {
+  it('открытие через мост, hello уходит в transportSend, кадры моста — клиенту, чужой id игнорируется, обрыв → переподключение', async () => {
+    const br = bridge();
+    const c = new SupervisorClient('c-1', 'ipc://c-1');
+    c.connect();
+    expect(c.status).toBe('connecting');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(c.status).toBe('live');
+    expect(br.opens()).toBe(1);
+    expect(br.sent.map(([id, d]) => [id, (JSON.parse(d) as { type: string }).type])).toEqual([['c-1', 'cmd:hello']]);
+    br.frame('c-1', JSON.stringify({ v: 1, ts: Date.now(), seq: 0, type: 'event:hello', server: { version: 't', uptimeMs: 1 }, sessions: [], projects: [{ id: 'p1', name: 'app', path: '/x/app' }] }));
+    expect(c.serverVersion).toBe('t');
+    expect(c.projects.map((p) => p.name)).toEqual(['app']);
+    // кадр другого подключения — не наш
+    br.frame('c-2', JSON.stringify({ v: 1, ts: Date.now(), seq: 5, type: 'event:error', sessionId: S1, message: 'чужое' }));
+    expect([...c.sessions.keys()]).toEqual([]);
+    // обрыв → reconnecting → новый сокет, снова открыт
+    br.close('c-1');
+    expect(c.status).toBe('reconnecting');
+    vi.advanceTimersByTime(2000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(br.opens()).toBe(2);
+    expect(c.status).toBe('live');
+    expect(br.sent.filter(([, d]) => (JSON.parse(d) as { type: string }).type === 'cmd:hello')).toHaveLength(2);
+    c.close();
+    vi.stubGlobal('window', undefined);
+  });
+
+  it('мост отказал (туннель ещё не готов) → сразу close и повтор по расписанию; без моста — то же', async () => {
+    const br = bridge(false);
+    const c = new SupervisorClient('c-1', 'ipc://c-1');
+    c.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(c.status).toBe('reconnecting');
+    expect(br.sent).toEqual([]);
+    vi.advanceTimersByTime(2000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(br.opens()).toBe(2);
+    noBridge();
+    const c2 = new SupervisorClient('c-1', 'ipc://c-1');
+    c2.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(c2.status).toBe('reconnecting');
+    c2.close();
+    vi.stubGlobal('window', undefined);
+  });
+});

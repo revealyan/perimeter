@@ -16,6 +16,26 @@ export interface ConnInput {
   remotePort?: number;
   /** под кем работает supervisor при входе под root (установщик, АДР 004) */
   serviceUser?: string;
+  /** 'tcp' — локальный порт → ssh-проброс → websocket (как раньше); 'stdio' — кадры по строкам через ssh-канал, без портов */
+  transport?: Transport;
+}
+
+/** Транспорт до supervisor'а: 'tcp' (порт на этой машине) или 'stdio' (кадры по строкам через канал ssh / pipes процесса). */
+export type Transport = 'tcp' | 'stdio';
+const LOCAL_TRANSPORT_KEY = 'perimeter:local-transport';
+
+/**
+ * Транспорт локальной среды: по умолчанию stdio (владелец 02.12: «на локалке по дефолту стдио») — если мост умеет
+ * (новое приложение); на стене без Electron и в старом приложении — tcp.
+ */
+export function localTransport(): Transport {
+  const saved = localStorage.getItem(LOCAL_TRANSPORT_KEY);
+  if (saved === 'tcp' || saved === 'stdio') return saved;
+  return ipc()?.transportOpen ? 'stdio' : 'tcp';
+}
+
+export function setLocalTransport(t: Transport): void {
+  localStorage.setItem(LOCAL_TRANSPORT_KEY, t);
 }
 
 export interface Conn extends Partial<ConnInput> {
@@ -45,11 +65,19 @@ interface ConnIPC {
   onForwards?(cb: (list: Forward[]) => void): Promise<Forward[]>;
   onTunnelStatus?(cb: (status: string) => void): Promise<string>;
   tunnelInfo?(): Promise<{ host: string; user: string; port: number } | null>;
+  /** transport: 'stdio' (по умолчанию) — процесс без порта; 'tcp' — websocket на :8791 */
+  startLocalSupervisor?(transport?: 'stdio' | 'tcp'): Promise<string>;
+  transportOpen?(connId: string): Promise<{ ok: boolean; status: string }>;
+  transportSend?(connId: string, data: string): void;
+  onTransportFrame?(cb: (connId: string, data: string) => void): () => void;
+  onTransportClose?(cb: (connId: string) => void): () => void;
 }
 
 export interface Forward { connId: string; remotePort: number; localPort: number; url: string }
 
 export function ipc(): ConnIPC | undefined {
+  // окна нет в тестах/ноде — тогда и моста нет
+  if (typeof window === 'undefined') return undefined;
   return (window as unknown as { perimeterIPC?: ConnIPC }).perimeterIPC;
 }
 
@@ -64,9 +92,12 @@ export function localEnabled(): boolean {
 }
 
 function localConn(status?: string): Conn {
+  const transport = localTransport();
   return {
     id: LOCAL, name: 'Этот компьютер', kind: 'local', enabled: localEnabled(),
-    wsUrl: localStorage.getItem('perimeter:ws-local') ?? 'ws://127.0.0.1:8791',
+    // stdio — кадры процесса ↔ окно через IPC в main; tcp — websocket на :8791
+    wsUrl: transport === 'stdio' ? `ipc://${LOCAL}` : (localStorage.getItem('perimeter:ws-local') ?? 'ws://127.0.0.1:8791'),
+    transport,
     ...(status !== undefined ? { status } : {}),
   };
 }
@@ -143,7 +174,15 @@ class ConnectionsStore {
   setLocalEnabled(on: boolean): void {
     localStorage.setItem(LOCAL_ON_KEY, on ? 'on' : 'off');
     this.list = this.list.map((c) => (c.id === LOCAL ? { ...c, enabled: on } : c));
-    if (on) void (window as unknown as { perimeterIPC?: { startLocalSupervisor?: () => Promise<string> } }).perimeterIPC?.startLocalSupervisor?.().catch(() => undefined);
+    if (on) void ipc()?.startLocalSupervisor?.(localTransport()).catch(() => undefined);
+    this.emit();
+  }
+
+  /** Транспорт локальной среды: пересобрать подключение и перезапустить supervisor с ним (main перезапускает, если транспорт другой). */
+  setLocalTransport(t: Transport): void {
+    setLocalTransport(t);
+    this.list = this.list.map((c) => (c.id === LOCAL ? localConn(c.status) : c));
+    void ipc()?.startLocalSupervisor?.(t).catch(() => undefined);
     this.emit();
   }
 

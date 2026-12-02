@@ -1730,6 +1730,9 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .sv-detail-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
 .sv-addr { font-size: var(--fs-sm); }
 .sv-row { display: flex; align-items: center; gap: 10px; min-height: 28px; flex-wrap: wrap; }
+/* транспорт до supervisor'а: «порт» / «без портов» — та же строка, что и прочие параметры сервера */
+.conn-transport { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 10px; }
+.conn-transport-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .sv-row-label { color: var(--fg-2); min-width: 80px; }
 .sv-row-body { flex: 1; min-width: 0; }
 .sv-caps { display: flex; flex-direction: column; border-top: 1px solid var(--line); }

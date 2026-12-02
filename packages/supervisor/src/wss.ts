@@ -11,6 +11,9 @@ import { importPackage, previewImport, type ImportDeps, type ImportTarget } from
 import { randomUUID } from 'node:crypto';
 import { cpus, freemem, homedir, loadavg, tmpdir, totalmem, uptime } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { EventEmitter } from 'node:events';
+import { createInterface } from 'node:readline';
+import type { Readable, Writable } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { carryTranscript, readTranscriptItems, retargetTranscript, scanTakenMessages, transcriptPath, writeTranscript } from './transcript.js';
 import type { ThinkingStore } from './thinkingStore.js';
@@ -157,6 +160,25 @@ export function isDir(path: string): boolean {
   try { return statSync(path).isDirectory(); } catch { return false; }
 }
 
+/**
+ * Сокет «как WebSocket» поверх потока строк (stdio-транспорт: локальный supervisor читает кадры JSON из stdin,
+ * отвечает в stdout). Ровно то, что WssServer ждёт от сокета: send / close / readyState / on / once.
+ */
+export class StreamSocket extends EventEmitter {
+  readonly OPEN = 1;
+  readyState = 1;
+  constructor(private readonly output: Writable) { super(); }
+  send(data: string): void {
+    if (this.readyState !== this.OPEN) return;
+    this.output.write(`${data}\n`);
+  }
+  close(): void {
+    if (this.readyState !== this.OPEN) return;
+    this.readyState = 3;
+    this.emit('close');
+  }
+}
+
 export class WssServer {
   private wss: WebSocketServer | null = null;
   private clients = new Set<WebSocket>();
@@ -295,17 +317,42 @@ export class WssServer {
         const addr = this.wss!.address();
         resolve(typeof addr === 'object' && addr !== null ? addr.port : this.port);
       });
-      this.unsubscribe = this.manager.subscribe((e) => this.onManagerEvent(e));
-      // новая сессия (делегирование) — всем клиентам, seq 0 и МИМО ring-буферов: иначе
-      // подключённый клиент не узнает о воркере до следующего hello, а кадр в ринге ломал бы догон lastSeq
-      this.manager.setCreatedHook((info) => {
-        const s = this.publicSession(info);
-        if (!s) return;
-        this.broadcast(EventSchema.parse({
-          v: PROTOCOL_VERSION, ts: Date.now(), seq: 0, type: 'event:session.created', session: s,
-        }));
-      });
+      this.attachManager();
     });
+  }
+
+  /** Подписка на менеджер сессий — общая для TCP и stdio (иначе в stdio-режиме клиенты не видели бы события). */
+  private attachManager(): void {
+    if (this.unsubscribe) return;
+    this.unsubscribe = this.manager.subscribe((e) => this.onManagerEvent(e));
+    // новая сессия (делегирование) — всем клиентам, seq 0 и МИМО ring-буферов: иначе
+    // подключённый клиент не узнает о воркере до следующего hello, а кадр в ринге ломал бы догон lastSeq
+    this.manager.setCreatedHook((info) => {
+      const s = this.publicSession(info);
+      if (!s) return;
+      this.broadcast(EventSchema.parse({
+        v: PROTOCOL_VERSION, ts: Date.now(), seq: 0, type: 'event:session.created', session: s,
+      }));
+    });
+  }
+
+  /**
+   * stdio-транспорт (владелец 02.12: «альтернативный транспорт без IP — у людей DPI-обходы всё ломают»): кадры JSON
+   * по строкам input → как соединение WebSocket, ответы — строками в output. Никакого порта и TCP вообще.
+   * Конец input = клиент ушёл: соединение закрывается как обычный разрыв.
+   */
+  attachStream(input: Readable, output: Writable): StreamSocket {
+    this.attachManager();
+    const socket = new StreamSocket(output);
+    // интерфейс тот же, что ws.WebSocket (send/close/readyState/OPEN/on/once) — типы ws не наследуем намеренно
+    const ws = socket as unknown as WebSocket;
+    input.on('end', () => ws.close());
+    input.on('close', () => ws.close());
+    input.on('error', () => ws.close());
+    const rl = createInterface({ input, crlfDelay: Infinity });
+    rl.on('line', (line) => { if (line.trim() !== '') ws.emit('message', line); });
+    this.onConnection(ws);
+    return socket;
   }
 
   async stop(): Promise<void> {

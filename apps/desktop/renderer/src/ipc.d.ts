@@ -15,6 +15,8 @@ declare global {
     remotePort?: number;
     /** под кем работает supervisor при входе под root (установщик, АДР 004); пусто — из юнита службы */
     serviceUser?: string;
+    /** 'tcp' (по умолчанию) — локальный порт → ssh-проброс → websocket; 'stdio' — кадры по строкам через ssh-канал, без портов */
+    transport?: 'tcp' | 'stdio';
   }
   /** Подключение VPS с состоянием туннеля. */
   interface PerimeterConnInfo extends PerimeterConnInput {
@@ -23,7 +25,8 @@ declare global {
     enabled: boolean;
     /** локальный конец туннеля: 8790 у 'vps', у новых — свободный с 8800 */
     localPort: number;
-    /** куда подключаться рендереру: ws://127.0.0.1:<localPort> */
+    transport: 'tcp' | 'stdio';
+    /** куда подключаться рендереру: ws://127.0.0.1:<localPort> (tcp) или ipc://<id> (stdio) */
     wsUrl: string;
     /** 'подключён' | 'подключаюсь…' | 'нет связи: …' | 'выключен' */
     status: string;
@@ -44,7 +47,8 @@ declare global {
       autoLaunch(): Promise<boolean>;
       setAutoLaunch(enabled: boolean): Promise<boolean>;
       localSupervisor(): Promise<string>;
-      startLocalSupervisor(): Promise<string>;
+      /** transport: 'stdio' (по умолчанию) — процесс без порта; 'tcp' — websocket на :8791 */
+      startLocalSupervisor(transport?: 'stdio' | 'tcp'): Promise<string>;
       stopLocalSupervisor(): Promise<string>;
       /** статус локального supervisor'а (запускается…/запущен/упал…); резолвится текущим */
       onLocalSupervisorStatus(cb: (status: string) => void): Promise<string>;
@@ -76,6 +80,14 @@ declare global {
       removeConnection?(id: string): Promise<boolean>;
       /** пробное ssh-подключение и проверка, что на VPS слушает supervisor; ничего не сохраняет */
       testConnection?(c: PerimeterConnInput): Promise<{ ok: boolean; message: string }>;
+      /** stdio-транспорт: открыть поток кадров подключения (id VPS или 'local'); ok — кадры можно слать */
+      transportOpen?(connId: string): Promise<{ ok: boolean; status: string }>;
+      /** кадр (строка JSON) в main, без ответа */
+      transportSend?(connId: string, data: string): void;
+      /** кадры из main по подключению; возвращает отписку */
+      onTransportFrame?(cb: (connId: string, data: string) => void): () => void;
+      /** поток закрылся (обрыв ssh, supervisor перезапущен) — клиент переподключится */
+      onTransportClose?(cb: (connId: string) => void): () => void;
       appSettings?(): Promise<{ autoServerUpdate: boolean }>;
       /** картинка из буфера обмена ОС (data URL PNG); null — картинки нет */
       clipboardImage?(): Promise<string | null>;

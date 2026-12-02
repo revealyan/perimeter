@@ -35,6 +35,8 @@ export interface SupervisorOptions {
   projectsFile?: string;
   /** пул тёплых процессов: 0 = выкл; дефолт из env (для VPS рекомендуем 1-2, каждый ~250 МБ) */
   poolSize?: number;
+  /** 'tcp' (по умолчанию) — websocket на порту; 'stdio' — кадры JSON по строкам stdin/stdout, без порта (локальный supervisor) */
+  transport?: 'tcp' | 'stdio';
   /**
    * тёплые процессы аккаунтов из profiles.json (PERIMETER_POOL_PROFILES): «all» или список через запятую;
    * по умолчанию — только аккаунт supervisor'а (сессии без профиля), как раньше
@@ -247,9 +249,12 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
       return { models, from: 'claude-code' as const };
     },
   });
-  const port = await server.start();
+  // stdio-транспорт (локальный supervisor): порт не слушаем, кадры — по строкам stdin/stdout; конец stdin — клиент ушёл
+  let port = 0;
+  if (opts.transport === 'stdio') server.attachStream(process.stdin, process.stdout);
+  else port = await server.start();
   // старт в журнал: откуда читаем данные и что увидели — «после рестарта всё пропало» разбирается по этой строке
-  console.log(`[boot] порт ${port} · данные ${homedir()}/.perimeter · проектов ${projects.list().length}, сессий ${manager.list().length}, аккаунтов ${profiles.list().length}`);
+  console.log(`[boot] ${opts.transport === 'stdio' ? 'stdio' : `порт ${port}`} · данные ${homedir()}/.perimeter · проектов ${projects.list().length}, сессий ${manager.list().length}, аккаунтов ${profiles.list().length}`);
   // списки моделей auto-аккаунтов: нет или устарели — спросим в фоне (клиенты получат event:profiles)
   if (opts.refreshModels !== false) void server.refreshStaleModels();
   // вход аккаунтов-подписок — для «не вошёл · Войти» в настройках

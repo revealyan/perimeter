@@ -8,7 +8,7 @@ import {
   ConnectionManager, RESERVED_PORTS, fromTunnelConfig, loadConnections, newConnectionId, normalizeConnection,
   pickLocalPort, statusText, tunnelConfigOf, validateInput,
 } from './connections.mjs';
-import { authCandidates, buildAuth, sshErrorText } from './tunnel.mjs';
+import { authCandidates, buildAuth, relayCommand, sshErrorText } from './tunnel.mjs';
 
 const dirs = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -20,7 +20,7 @@ describe('миграция и чтение connections.json', () => {
     writeFileSync(join(d, 'tunnel.json'), JSON.stringify({ host: '198.51.100.32', port: 22, user: 'root', localPort: 8790, remoteHost: '127.0.0.1', remotePort: 8790 }));
     const r = loadConnections(d);
     expect(r.migrated).toBe(true);
-    expect(r.list).toEqual([{ id: 'vps', name: 'VPS', host: '198.51.100.32', port: 22, user: 'root', remotePort: 8790, localPort: 8790, enabled: true }]);
+    expect(r.list).toEqual([{ id: 'vps', name: 'VPS', host: '198.51.100.32', port: 22, user: 'root', remotePort: 8790, localPort: 8790, enabled: true, transport: 'tcp' }]);
     expect(JSON.parse(readFileSync(join(d, 'connections.json'), 'utf8')).connections[0].id).toBe('vps');
     expect(existsSync(join(d, 'tunnel.json'))).toBe(true);
     // второй запуск — уже из connections.json
@@ -46,7 +46,7 @@ describe('миграция и чтение connections.json', () => {
       { id: 'b', host: '', user: 'u', localPort: 8802 },
       'мусор',
     ] }));
-    expect(loadConnections(d).list).toEqual([{ id: 'a', name: 'h1', host: 'h1', port: 22, user: 'u', remotePort: 8790, localPort: 8800, enabled: true }]);
+    expect(loadConnections(d).list).toEqual([{ id: 'a', name: 'h1', host: 'h1', port: 22, user: 'u', remotePort: 8790, localPort: 8800, enabled: true, transport: 'tcp' }]);
   });
 });
 
@@ -77,7 +77,7 @@ describe('чистые функции', () => {
   });
   it('подключение → туннель', () => {
     const c = normalizeConnection({ id: 'a', host: 'h', user: 'u', localPort: 8800, privateKey: '/k' });
-    expect(tunnelConfigOf(c)).toEqual({ host: 'h', port: 22, user: 'u', localPort: 8800, remoteHost: '127.0.0.1', remotePort: 8790, privateKeyPath: '/k' });
+    expect(tunnelConfigOf(c)).toEqual({ host: 'h', port: 22, user: 'u', localPort: 8800, remoteHost: '127.0.0.1', remotePort: 8790, privateKeyPath: '/k', transport: 'tcp' });
   });
 });
 
@@ -110,11 +110,14 @@ describe('вход по ssh: ключи и агент', () => {
 /** Фейковый туннель: запоминает конфиг, умеет статус и пробросы. */
 class FakeTunnel {
   static all = [];
-  constructor(cfg, onStatus, onForwards) {
-    this.cfg = cfg; this.onStatus = onStatus; this.onForwards = onForwards;
+  constructor(cfg, onStatus, onForwards, frames = {}) {
+    this.cfg = cfg; this.onStatus = onStatus; this.onForwards = onForwards; this.frames = frames;
     this.started = false; this.stopped = false; this.fw = new Map();
+    this.up = false; this.sent = [];
     FakeTunnel.all.push(this);
   }
+  streamUp() { return this.up; }
+  sendFrame(data) { if (!this.up) return false; this.sent.push(data); return true; }
   start() { this.started = true; this.onStatus('connecting'); }
   stop() { this.stopped = true; this.onStatus('down'); }
   async forwardPort(p) { const url = `http://127.0.0.1:${p}`; this.fw.set(p, url); this.onForwards(); return url; }
@@ -207,5 +210,57 @@ describe('менеджер подключений', () => {
     expect(JSON.parse(readFileSync(join(d, 'connections.json'), 'utf8')).connections[0].serviceUser).toBe('yan');
     expect((await m.update('vps', { serviceUser: '' })).serviceUser).toBeUndefined();
     expect(() => m.config('нет')).toThrow('нет');
+  });
+});
+
+describe('транспорт stdio (без портов на машине окна)', () => {
+  it('запись: transport читается, мусор — tcp; проверка ввода; в конфиг туннеля — транспорт и пользователь службы', () => {
+    expect(normalizeConnection({ id: 'a', host: 'h', user: 'u', localPort: 8800, transport: 'stdio' }).transport).toBe('stdio');
+    expect(normalizeConnection({ id: 'a', host: 'h', user: 'u', localPort: 8800 }).transport).toBe('tcp');
+    expect(normalizeConnection({ id: 'a', host: 'h', user: 'u', localPort: 8800, transport: 'pipes' }).transport).toBe('tcp');
+    expect(validateInput({ transport: 'stdio' }, true)).toEqual({ transport: 'stdio' });
+    expect(() => validateInput({ transport: 'x' }, true)).toThrow(/tcp или stdio/);
+    expect(tunnelConfigOf({ host: 'h', port: 22, user: 'root', localPort: 8800, remotePort: 8790, transport: 'stdio', serviceUser: 'perimeter' }))
+      .toMatchObject({ transport: 'stdio', serviceUser: 'perimeter' });
+  });
+
+  it('команда ретранслятора: под root — домашняя папка пользователя службы, иначе — самого пользователя; порт — аргументом', () => {
+    expect(relayCommand({ user: 'root', serviceUser: 'perimeter', remotePort: 8790 }))
+      .toBe('~perimeter/.perimeter/server/current/node/bin/node ~perimeter/.perimeter/server/current/stdio-relay.mjs 8790');
+    expect(relayCommand({ user: 'yan', remotePort: 8791 }))
+      .toBe('~/.perimeter/server/current/node/bin/node ~/.perimeter/server/current/stdio-relay.mjs 8791');
+    // root без пользователя службы — ~/root: установщик не даёт так поставить, но команда не падает
+    expect(relayCommand({ user: 'root', remotePort: 8790 })).toMatch(/^~\/\.perimeter\/server\/current\/node/);
+  });
+
+  it('менеджер: wsUrl = ipc://<id>, смена транспорта пересоздаёт туннель, кадры окна → туннель, кадры туннеля → подписка', async () => {
+    const d = tmp();
+    writeFileSync(join(d, 'connections.json'), JSON.stringify({ version: 1, connections: [{ id: 'vps', name: 'VPS', host: 'h', user: 'u', localPort: 8790 }] }));
+    FakeTunnel.all = [];
+    const frames = [];
+    const m = new ConnectionManager({ dir: d, TunnelClass: FakeTunnel, onFrame: (id, data) => frames.push([id, data]) });
+    m.start();
+    expect(m.list()[0]).toMatchObject({ transport: 'tcp', wsUrl: 'ws://127.0.0.1:8790' });
+    expect(FakeTunnel.all[0].cfg.transport).toBe('tcp');
+    await m.update('vps', { transport: 'stdio' });
+    expect(FakeTunnel.all).toHaveLength(2);
+    expect(m.list()[0]).toMatchObject({ transport: 'stdio', wsUrl: 'ipc://vps' });
+    const t = FakeTunnel.all[1];
+    // окно открыло поток: туннель ещё не поднял канал — не ок; поднял — кадры идут в подписку
+    const sink = { onFrame: (data) => frames.push(['sink', data]), onOpen: () => frames.push(['sink', 'open']), onClose: () => frames.push(['sink', 'close']) };
+    expect(await m.transportOpen('vps', sink)).toMatchObject({ ok: false });
+    expect(m.sendFrame('vps', '{"a":1}')).toBe(false);
+    t.up = true;
+    t.frames.onOpen();
+    expect(await m.transportOpen('vps', sink)).toEqual({ ok: true, status: 'подключён' });
+    expect(m.sendFrame('vps', '{"a":2}')).toBe(true);
+    expect(t.sent).toEqual(['{"a":2}']);
+    t.frames.onFrame('{"type":"event:hello"}');
+    t.frames.onClose();
+    expect(frames).toEqual([['sink', 'open'], ['sink', '{"type":"event:hello"}'], ['sink', 'close']]);
+    // tcp-подключению поток не нужен
+    await m.update('vps', { transport: 'tcp' });
+    expect(await m.transportOpen('vps')).toEqual({ ok: false, status: 'подключение на tcp' });
+    await expect(m.transportOpen('нет-такого')).rejects.toThrow(/нет/);
   });
 });

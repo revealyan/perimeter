@@ -304,7 +304,7 @@ cmd_prepare() {
   fi
   rm -rf "$dir.tmp"
   mkdir -p "$dir.tmp"
-  for f in supervisor.mjs package.json package-lock.json manifest.json server.env perimeter-server.sh start.sh; do
+  for f in supervisor.mjs package.json package-lock.json manifest.json server.env perimeter-server.sh start.sh stdio-relay.mjs; do
     cp "$stage/$f" "$dir.tmp/$f"
   done
   chmod 755 "$dir.tmp/start.sh"
