@@ -144,8 +144,9 @@ function scriptedFactory(sess: { cwd?: string; model?: string; permissionMode?: 
           yield u;
           ctxTokens += 1_900;
         }
+        // как настоящий SDK: прерванный ход — error_during_execution с is_error (движок ставит interrupted: true)
         const result = (subtype = 'success'): SdkMsg => ({
-          type: 'result', subtype, total_cost_usd: 0.0123 * Math.max(turns, 1), num_turns: turns + 1, duration_ms: Date.now() - started,
+          type: 'result', subtype, ...(subtype !== 'success' ? { is_error: true } : {}), total_cost_usd: 0.0123 * Math.max(turns, 1), num_turns: turns + 1, duration_ms: Date.now() - started,
           usage: { input_tokens: 4200, output_tokens: 980, cache_read_input_tokens: 17_400 },
         } as SdkMsg);
 

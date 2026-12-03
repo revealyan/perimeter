@@ -68,6 +68,8 @@ export class SessionEngine {
   private compacting = false;
   /** после compact_boundary ждём изложение (сообщение «This session is being continued…») */
   private awaitSummary = false;
+  /** человек попросил остановить ход (Esc): ближайший итог с ошибкой — это стоп, а не падение */
+  private interruptAsked = false;
 
   constructor(opts: EngineOptions) {
     this.opts = opts;
@@ -129,9 +131,12 @@ export class SessionEngine {
         ]
       : text;
     this.queue.push({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: '' });
+    // новый ход: прежний «стоп» к нему не относится (если итог прерванного хода уже прошёл мимо)
+    this.interruptAsked = false;
   }
 
   async interrupt(): Promise<void> {
+    this.interruptAsked = true;
     await this.query?.interrupt();
   }
 
@@ -462,10 +467,14 @@ export class SessionEngine {
     const u = msg.usage ?? {};
     // настоящий SDK: modelUsage с camelCase-ключами; model_usage/snake_case — терпимость к старому формату
     const mu = msg.modelUsage ?? msg.model_usage;
+    // Esc человека: SDK закрывает ход как error_during_execution + is_error — для UI это не ошибка, а стоп
+    const stopped = this.interruptAsked && msg.is_error === true;
+    this.interruptAsked = false;
     this.emit({
       type: 'event:turn.result',
       subtype: msg.subtype,
       ...(msg.result !== undefined ? { result: msg.result } : {}),
+      ...(stopped ? { interrupted: true } : {}),
       ...(msg.is_error === true ? { isError: true } : {}),
       ...(msg.api_error_status !== undefined ? { apiErrorStatus: msg.api_error_status } : {}),
       ...(msg.total_cost_usd !== undefined ? { totalCostUsd: msg.total_cost_usd } : {}),

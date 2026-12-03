@@ -94,6 +94,8 @@ declare global {
       setAppSettings?(patch: { autoServerUpdate?: boolean }): Promise<{ autoServerUpdate: boolean }>;
       onServerUpdate?(cb: (e: { connId: string; state: 'waiting' | 'updating' | 'done' | 'failed'; message?: string; version?: string }) => void): () => void;
       /** обновление приложения (electron-updater): состояние для окна */
+      /** версия приложения синхронно (фолбэк для «Общие») */
+      appVersion?(): string;
       updateState?(): Promise<PerimeterUpdateState>;
       updateCheck?(): Promise<PerimeterUpdateState>;
       updateInstall?(): Promise<boolean>;

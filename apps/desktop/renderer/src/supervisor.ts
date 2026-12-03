@@ -131,6 +131,8 @@ export interface SessionView {
   activity?: Activity;
   /** запрос к модели не прошёл и повторяется (гаснет с первым ответом модели или концом хода) */
   retry?: { attempt: number; maxRetries: number; delayMs: number; status: number | null; error: string; at: number };
+  /** человек нажал Esc и итог ещё не пришёл: ближайший «ошибочный» итог — это стоп, а не падение (для старого supervisor) */
+  stopAsked?: boolean;
   lastResult?: { costUsd?: number; numTurns?: number; durationMs?: number; subtype?: string; isError?: boolean };
 }
 
@@ -1639,6 +1641,8 @@ export class SupervisorClient {
   }
 
   interrupt(sid: string): void {
+    const v = this.sessions.get(sid);
+    if (v) v.stopAsked = true;
     void this.fire({ type: 'cmd:interrupt', sessionId: sid }, 'Не удалось остановить ход');
   }
 
@@ -2006,6 +2010,15 @@ export class SupervisorClient {
     this.notify();
   }
 
+  /** Картинка результата инструмента из транскрипта (в подгруженной истории она вырезана — вес). null — не нашлась. */
+  transcriptImage(sid: string, toolUseId: string): Promise<string | null> {
+    // мегабайт base64 через туннель ~150 КБ/с — десятки секунд, ждём
+    return this.request({ type: 'cmd:transcript.image', sessionId: sid, toolUseId }, 120_000).then((r) => {
+      const src = (r.data as { src?: unknown } | undefined)?.src;
+      return typeof src === 'string' && src !== '' ? src : null;
+    });
+  }
+
   private onEvent(e: Event): void {
     if (e.type === 'event:hello') return;
     const sid = e.sessionId;
@@ -2035,7 +2048,8 @@ export class SupervisorClient {
         if (e.state !== 'working') delete s.activity;
         s.state = e.state;
         s.needs = e.needs ?? null;
-        if (e.state !== 'working') { s.printing = null; delete s.retry; }
+        // после Esc state(idle) приходит раньше turn.result: недописанный текст прибираем там (остаётся в ленте)
+        if (e.state !== 'working' && s.stopAsked !== true) { s.printing = null; delete s.retry; }
         if (e.state === 'dead' || e.state === 'idle' || e.state === 'interrupted') s.permissions = [];
         break;
       case 'event:session.init':
@@ -2093,21 +2107,29 @@ export class SupervisorClient {
       case 'event:api.retry':
         s.retry = { attempt: e.attempt, maxRetries: e.maxRetries, delayMs: e.delayMs, status: e.status, error: e.error, at: e.ts };
         break;
-      case 'event:turn.result':
+      case 'event:turn.result': {
+        // Esc человека: SDK закрывает ход как ошибку (error_during_execution, is_error) — это тихий стоп, без
+        // «ход упал / смените модель / повторите» (владелец 02.12: «красная залупа, выглядящая как ошибка»);
+        // новый supervisor помечает сам, со старым узнаём по своему же interrupt
+        const stopped = e.interrupted === true || (s.stopAsked === true && e.subtype !== 'success');
+        s.stopAsked = false;
+        // остановлен посреди печати: недописанный текст остаётся в ленте (как в CLI), а не исчезает
+        if (stopped && s.printing && s.printing.trim() !== '') s.items.push({ id: `i${e.seq}p`, kind: 'text', data: { text: s.printing }, ts: e.ts });
         s.printing = null;
         delete s.retry;
-        // ход закончился — лимиты его аккаунта изменились: обновить, если их показываем (z.ai событий не шлёт)
+        // ход закончился — лимиты его аккаунта изменили: обновить, если их показываем (z.ai событий не шлёт)
         if (s.profile && this.usage.has(s.profile)) setTimeout(() => this.refreshUsageIfStale(s.profile!, 0), 1500);
-        if (typeof document !== 'undefined' && (document.hidden || !document.hasFocus())) {
+        if (!stopped && typeof document !== 'undefined' && (document.hidden || !document.hasFocus())) {
           window.perimeterIPC?.notify(`perimeter · ${s.name}`, e.subtype === 'success' ? 'ход завершён' : 'ход прерван');
         }
-        // звук окончания хода: всегда или (по умолчанию) когда окно не в фокусе
-        {
+        // звук окончания хода: всегда или (по умолчанию) когда окно не в фокусе; остановленный самим человеком — молча
+        if (!stopped) {
           const mode = turnSoundMode();
           if (mode === 'always' || (mode === 'bg' && typeof document !== 'undefined' && (document.hidden || !document.hasFocus()))) playTurnDone();
         }
         s.lastResult = {
           ...(e.subtype !== undefined ? { subtype: e.subtype } : {}),
+          ...(stopped ? { interrupted: true } : {}),
           ...(e.isError === true ? { isError: true } : {}),
           ...(e.totalCostUsd !== undefined ? { costUsd: e.totalCostUsd } : {}),
           ...(e.numTurns !== undefined ? { numTurns: e.numTurns } : {}),
@@ -2118,6 +2140,7 @@ export class SupervisorClient {
         clearQueued(s, false);
         delete s.compacting;
         break;
+      }
       case 'event:context.compact': {
         // сжатие контекста: «сжимаю» в строке активности → строка в ленте с цифрами → изложение под ней
         if (e.phase === 'start') s.compacting = { at: e.ts || Date.now() };

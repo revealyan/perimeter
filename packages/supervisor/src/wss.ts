@@ -15,7 +15,7 @@ import { EventEmitter } from 'node:events';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { carryTranscript, readTranscriptItems, retargetTranscript, scanTakenMessages, transcriptPath, writeTranscript } from './transcript.js';
+import { carryTranscript, findToolResultImage, readTranscriptItems, retargetTranscript, scanTakenMessages, transcriptPath, writeTranscript } from './transcript.js';
 import type { ThinkingStore } from './thinkingStore.js';
 import { usageFromRateLimit } from './usage.js';
 import { BASE_PROFILE, KEY_TEMPLATES, ProfileRegistry, accountEnv, explicitConfigDir, gatewayModels, keyVar, profileConfigDir, profileFromTemplate, usesKey, usesSubToken, type CompactSource, type ModelsFrom, type Profile } from './profiles.js';
@@ -1459,6 +1459,18 @@ export class WssServer {
         this.sendReply(ws, r
           ? this.ack(f.id, { sessionId: sid, items: r.items, lastSeq: this.manager.seqLast(sid) })
           : empty());
+        return;
+      }
+      case 'cmd:transcript.image': {
+        // картинка результата инструмента по требованию: в transcript.get её нет (вес), здесь — одна штука
+        const info = this.manager.get(f.sessionId);
+        if (!info) { this.sendReply(ws, this.err(f.id, 'SESSION_NOT_FOUND', `нет сессии ${f.sessionId}`)); return; }
+        if (!info.claudeSessionId || !info.cwd) { this.sendReply(ws, this.ack(f.id, {})); return; }
+        const path = transcriptPath(this.configDirFor(info.profile), info.cwd, info.claudeSessionId);
+        void findToolResultImage(path, f.toolUseId).then(
+          (src) => this.sendReply(ws, this.ack(f.id, src ? { src } : {})),
+          (err) => this.sendReply(ws, this.err(f.id, 'INTERNAL', String((err as Error).message ?? err))),
+        );
         return;
       }
       // ─── «С сервера»: ключи пользователя службы ───

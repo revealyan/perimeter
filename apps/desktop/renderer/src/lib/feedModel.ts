@@ -48,8 +48,9 @@ export function feedBlocks(items: FeedItem[]): FeedBlock[] {
     }
     if (it.kind === 'turn') {
       if (agent) agent.turn = it;
-      // ход без единого блока агента: упавший — блок с «ход прерван»; прошедший (/compact, слеш-команда) — пустого блока не рисуем
-      else if (turnFailed(it)) out.push({ kind: 'agent', key: it.id, items: [], turn: it, ...(lastUserTs !== undefined ? { startTs: lastUserTs } : {}) });
+      // ход без единого блока агента: упавший — блок с «ход прерван», остановленный Esc — с «остановлено»
+      // (иначе реплика висит без ответа и непонятно, что ход остановили); прошедший (/compact, слэш-команда) — пустого блока не рисуем
+      else if (turnFailed(it) || it.data['interrupted'] === true) out.push({ kind: 'agent', key: it.id, items: [], turn: it, ...(lastUserTs !== undefined ? { startTs: lastUserTs } : {}) });
       agent = null;
       continue;
     }
@@ -193,7 +194,7 @@ export function stepResult(name: string, input: unknown, result: unknown, isErro
       break;
     }
     case 'Bash': {
-      if (r?.['interrupted'] === true) return { text: 'прервано', tone: 'err' };
+      if (r?.['interrupted'] === true) return { text: 'прервано', tone: 'dim' };
       const out = splitLines(str(r?.['stdout'])).filter((l) => l.trim() !== '');
       const lastLine = out[out.length - 1]?.trim();
       return lastLine ? { text: clip(lastLine, 60), tone: 'dim' } : { text: 'готово', tone: 'ok' };
@@ -430,6 +431,8 @@ export function bindDelegateWorkers(items: FeedItem[], workers: Array<{ id: stri
 
 /** Итог хода — ошибка (SDK is_error или error-подтип). */
 export function turnFailed(it: FeedItem): boolean {
+  // ход остановил человек (Esc): SDK описывает его как ошибку — это не падение, «повторить» не нужно
+  if (it.kind === 'turn' && it.data['interrupted'] === true) return false;
   return it.kind === 'turn' && (it.data['isError'] === true || String(it.data['subtype'] ?? '').startsWith('error'));
 }
 

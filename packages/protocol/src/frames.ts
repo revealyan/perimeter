@@ -593,6 +593,12 @@ export const cmdTranscriptGet = cmdBase.extend({
   type: z.literal('cmd:transcript.get'),
   afterUuid: z.string().optional(),
 });
+/** Картинка из результата инструмента, которую transcript.get не передал (экономия туннеля): по tool_use_id. ack: { src? }. */
+export const cmdTranscriptImage = cmdBase.extend({
+  type: z.literal('cmd:transcript.image'),
+  sessionId: z.string().uuid(),
+  toolUseId: z.string().min(1),
+});
 
 export const cmdSessionStop = cmdBase.extend({ type: z.literal('cmd:session.stop') });
 /**
@@ -881,6 +887,8 @@ export const eventTurnResult = eventBase.extend({
   permissionDenials: z.number().int().nonnegative().optional(),
   /** ход кончился ошибкой API (SDK is_error): текст ошибки — в result; иначе ход прошёл (пусть и без ответа — /compact) */
   isError: z.boolean().optional(),
+  /** ход остановил человек (Esc): SDK описывает это как ошибку, для UI — тихий стоп без «повторить/сменить модель» */
+  interrupted: z.boolean().optional(),
   /** HTTP-статус ошибки API; null — без ответа */
   apiErrorStatus: z.number().int().nullable().optional(),
 });
@@ -1169,7 +1177,7 @@ export const cmdMcpSharedRemove = cmdBase.extend({ type: z.literal('cmd:mcp.shar
 
 export const CmdSchema = z.discriminatedUnion('type', [
   cmdHello, cmdSessionList, cmdSessionNew, cmdSessionOpen,
-  cmdMessageSend, cmdSessionUnqueue, cmdPermissionRespond, cmdInterrupt, cmdSessionFork, cmdTranscriptGet, cmdSessionStop, cmdSessionWake, cmdKeysList, cmdKeysCreate, cmdKeysCheck, cmdMigrateInventory, cmdMigrateExport, cmdMigrateRead, cmdMigrateUpload, cmdMigratePreview, cmdMigrateImport, cmdMigrateDrop, cmdEnvProbe, cmdSessionsSearch, cmdSessionsAdopt,
+  cmdMessageSend, cmdSessionUnqueue, cmdPermissionRespond, cmdInterrupt, cmdSessionFork, cmdTranscriptGet, cmdTranscriptImage, cmdSessionStop, cmdSessionWake, cmdKeysList, cmdKeysCreate, cmdKeysCheck, cmdMigrateInventory, cmdMigrateExport, cmdMigrateRead, cmdMigrateUpload, cmdMigratePreview, cmdMigrateImport, cmdMigrateDrop, cmdEnvProbe, cmdSessionsSearch, cmdSessionsAdopt,
   cmdSessionSettings, cmdSessionContext, cmdSessionRuntime, cmdProfileModels, cmdProfileUsage, cmdProfileUpdate,
   cmdProfileAdd, cmdProfileRemove, cmdProfileCheck, cmdProfileLoginStart, cmdProfileLoginCode, cmdProfileLoginCancel,
   cmdProfileTokenStart, cmdProfileTokenTake,
@@ -1211,7 +1219,7 @@ export const KNOWN_EVENT_TYPES: readonly string[] = [
 
 export const KNOWN_CMD_TYPES: readonly string[] = [
   'cmd:hello', 'cmd:session.list', 'cmd:session.new', 'cmd:session.open',
-  'cmd:message.send', 'cmd:session.unqueue', 'cmd:permission.respond', 'cmd:interrupt', 'cmd:session.fork', 'cmd:transcript.get',
+  'cmd:message.send', 'cmd:session.unqueue', 'cmd:permission.respond', 'cmd:interrupt', 'cmd:session.fork', 'cmd:transcript.get', 'cmd:transcript.image',
   'cmd:session.stop', 'cmd:session.wake', 'cmd:keys.list', 'cmd:keys.create', 'cmd:keys.check', 'cmd:migrate.inventory', 'cmd:migrate.export', 'cmd:migrate.read', 'cmd:migrate.upload', 'cmd:migrate.preview', 'cmd:migrate.import', 'cmd:migrate.drop', 'cmd:env.probe', 'cmd:sessions.search', 'cmd:sessions.adopt', 'cmd:session.settings', 'cmd:session.context', 'cmd:session.runtime', 'cmd:profile.models', 'cmd:profile.usage', 'cmd:profile.update',
   'cmd:profile.add', 'cmd:profile.remove', 'cmd:profile.check', 'cmd:profile.login.start', 'cmd:profile.login.code', 'cmd:profile.login.cancel',
   'cmd:profile.token.start', 'cmd:profile.token.take',

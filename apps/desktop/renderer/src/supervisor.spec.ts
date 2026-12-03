@@ -30,7 +30,7 @@ vi.stubGlobal('WebSocket', FakeWS);
 vi.stubGlobal('requestAnimationFrame', () => 0);
 
 const { SupervisorClient, computeSyncSuggestions } = await import('./supervisor');
-const { retryPrompt } = await import('./lib/feedModel');
+const { retryPrompt, turnFailed } = await import('./lib/feedModel');
 
 const S1 = '11111111-1111-4111-8111-111111111111';
 const S2 = '22222222-2222-4222-8222-222222222222';
@@ -82,6 +82,21 @@ describe('SupervisorClient', () => {
     ws.recv(hello([{ id: S1, name: 'новая', state: 'idle' }]));
     expect([...c.sessions.keys()]).toEqual([S1]);
     expect(c.activeId).toBe(S1);
+  });
+
+  it('transcriptImage: cmd:transcript.image → data URL картинки результата; пустой ack — null, без тоста', async () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'idle' }]));
+    ws.recv(ack(ws.last('cmd:transcript.get')!['id'], { items: [], lastSeq: 0 }));
+    const p1 = c.transcriptImage(S1, 'toolu_1');
+    expect(ws.last('cmd:transcript.image')).toMatchObject({ sessionId: S1, toolUseId: 'toolu_1' });
+    ws.recv(ack(ws.last('cmd:transcript.image')!['id'], { src: 'data:image/png;base64,QUJD' }));
+    expect(await p1).toBe('data:image/png;base64,QUJD');
+    const p2 = c.transcriptImage(S1, 'toolu_nope');
+    ws.recv(ack(ws.last('cmd:transcript.image')!['id'], {}));
+    expect(await p2).toBeNull();
+    await vi.runAllTimersAsync();
+    expect(c.lastError).toBe('');
   });
 
   it('hello не запрашивает ресинк повторно, пока идёт первый; ошибка транскрипта не даёт тоста', async () => {
@@ -266,6 +281,26 @@ describe('SupervisorClient', () => {
     expect(it.data['queued']).toBeUndefined();
     expect(v.items.indexOf(it)).toBe(v.items.findIndex((i) => i.kind === 'turn') + 1);
     expect(v.items.at(-1)).toBe(it);
+  });
+
+  it('Esc посреди печати: недописанный текст остаётся в ленте, итог — тихий (state(idle) приходит раньше turn.result)', () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'working' }]));
+    const v = c.sessions.get(S1)!;
+    ws.recv({ type: 'event:stream.delta', sessionId: S1, seq: 1, kind: 'text', delta: 'Это длинный от' });
+    expect(v.printing).toBe('Это длинный от');
+    c.interrupt(S1);
+    // сервер выводит состояние до выдачи кадра: idle приходит раньше итога — печать не теряем
+    ws.recv({ type: 'event:session.state', sessionId: S1, seq: 2, state: 'idle' });
+    expect(v.printing).toBe('Это длинный от');
+    ws.recv({ type: 'event:turn.result', sessionId: S1, seq: 3, subtype: 'error_during_execution', isError: true, interrupted: true });
+    expect(v.printing).toBeNull();
+    expect(v.items.map((i) => [i.kind, i.data['text'] ?? i.data['interrupted']])).toEqual([['text', 'Это длинный от'], ['turn', true]]);
+    expect(turnFailed(v.items.at(-1)!)).toBe(false);
+    // без Esc печать гаснет как раньше
+    ws.recv({ type: 'event:stream.delta', sessionId: S1, seq: 4, kind: 'text', delta: 'хвост' });
+    ws.recv({ type: 'event:session.state', sessionId: S1, seq: 5, state: 'idle' });
+    expect(v.printing).toBeNull();
   });
 
   it('клиент считал ход идущим, а на сервере он уже кончился: ответ без очереди снимает «в очереди» на месте', async () => {
@@ -612,6 +647,45 @@ describe('SupervisorClient', () => {
     it('сопоставление по имени без учёта регистра и пробелов', () => {
       expect(computeSyncSuggestions([P('Perimeter ', 'x')], [P('perimeter', '/opt/perimeter')], 'vps')).toEqual([]);
     });
+  });
+});
+
+describe('Esc — тихий стоп, а не «ход упал»', () => {
+  const ready = () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'working' }]));
+    ws.recv(ack(ws.last('cmd:transcript.get')!['id'], { items: [{ kind: 'user', data: { text: 'задача' } }], lastSeq: 0 }));
+    return { c, ws };
+  };
+  it('старый supervisor: свой interrupt → ошибочный итог SDK помечен interrupted, «повторить» не предлагается', async () => {
+    const { c, ws } = ready();
+    await vi.advanceTimersByTimeAsync(0);
+    c.interrupt(S1);
+    expect(ws.last('cmd:interrupt')).toMatchObject({ sessionId: S1 });
+    ws.recv({ type: 'event:turn.result', sessionId: S1, seq: 1, subtype: 'error_during_execution', isError: true });
+    await vi.advanceTimersByTimeAsync(0);
+    const v = c.sessions.get(S1)!;
+    const turn = v.items.at(-1)!;
+    expect(turn.kind).toBe('turn');
+    expect(turn.data['interrupted']).toBe(true);
+    expect(turnFailed(turn)).toBe(false);
+    expect(retryPrompt(v)).toBeNull();
+    // настоящий сбой после новой реплики — как раньше «ход упал»
+    c.sendText(S1, 'ещё');
+    await vi.advanceTimersByTimeAsync(0);
+    ws.recv(ack(ws.last('cmd:message.send')!['id'], {}));
+    await vi.advanceTimersByTimeAsync(0);
+    ws.recv({ type: 'event:turn.result', sessionId: S1, seq: 3, subtype: 'error', isError: true, apiErrorStatus: 500 });
+    expect(retryPrompt(c.sessions.get(S1)!)).toBe('ещё');
+  });
+  it('новый supervisor помечает сам: interrupted в кадре — без нашего interrupt', async () => {
+    const { c, ws } = ready();
+    await vi.advanceTimersByTimeAsync(0);
+    ws.recv({ type: 'event:turn.result', sessionId: S1, seq: 1, subtype: 'error_during_execution', isError: true, interrupted: true });
+    await vi.advanceTimersByTimeAsync(0);
+    const v = c.sessions.get(S1)!;
+    expect(turnFailed(v.items.at(-1)!)).toBe(false);
+    expect(retryPrompt(v)).toBeNull();
   });
 });
 

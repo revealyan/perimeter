@@ -18,6 +18,7 @@ const cmdSamples = [
   { v: PROTOCOL_VERSION, ts, id: 'c7', sessionId: sid, type: 'cmd:interrupt' },
   { v: PROTOCOL_VERSION, ts, id: 'c10', sessionId: sid, type: 'cmd:session.fork' },
   { v: PROTOCOL_VERSION, ts, id: 'c8', type: 'cmd:transcript.get', afterUuid: 'u-1' },
+  { v: PROTOCOL_VERSION, ts, id: 'c8i', sessionId: sid, type: 'cmd:transcript.image', toolUseId: 'toolu_1' },
   { v: PROTOCOL_VERSION, ts, id: 'c9', sessionId: sid, type: 'cmd:session.stop' },
   { v: PROTOCOL_VERSION, ts, id: 'c9w', sessionId: sid, type: 'cmd:session.wake' },
   { v: PROTOCOL_VERSION, ts, id: 'k1', type: 'cmd:keys.list' },

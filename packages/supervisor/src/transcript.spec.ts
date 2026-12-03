@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { carryTranscript, projectSlug, readTranscriptItems, retargetTranscript, stripImages, transcriptPath, writeTranscript } from './transcript.js';
+import { carryTranscript, findToolResultImage, projectSlug, readTranscriptItems, retargetTranscript, stripImages, transcriptPath, writeTranscript } from './transcript.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -163,6 +163,46 @@ describe('картинки в результатах инструментов н
     const v = { stdout: 'ok', nested: [{ a: 1 }], s: 'x' };
     expect(stripImages(v)).toEqual(v);
     expect(stripImages('строка')).toBe('строка');
+  });
+});
+
+describe('вырезанная картинка достаётся из транскрипта по требованию (findToolResultImage)', () => {
+  const dir = () => { const d = mkdtempSync(join(tmpdir(), 'cc-img-')); dirs.push(d); return d; };
+  const file = (lines: unknown[]) => { const f = join(dir(), 't.jsonl'); writeFileSync(f, lines.map((l) => `${JSON.stringify(l)}\n`).join(''), 'utf8'); return f; };
+  const call = { type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: '/a.png' } }] } };
+  const block = (toolUseId: string, data: string, media = 'image/png') => ({ type: 'image', source: { type: 'base64', media_type: media, data } });
+  it('Read картинки: как пишет CLI — блок в tool_result.content и дубль в toolUseResult; берётся data URL', async () => {
+    const f = file([
+      { type: 'user', message: { role: 'user', content: 'покажи' } },
+      call,
+      { type: 'user', toolUseResult: { type: 'image', file: { base64: 'QUJD', type: 'image/png', originalSize: 3 } }, message: { role: 'user', content: [{ tool_use_id: 'toolu_1', type: 'tool_result', content: [block('toolu_1', 'QUJD', 'image/jpeg')] }] } },
+    ]);
+    expect(await findToolResultImage(f, 'toolu_1')).toBe('data:image/jpeg;base64,QUJD');
+  });
+  it('блока в content нет (только toolUseResult.file) — берётся оттуда', async () => {
+    const f = file([
+      call,
+      { type: 'user', toolUseResult: { type: 'image', file: { base64: 'QUJD', type: 'image/webp' } }, message: { role: 'user', content: [{ tool_use_id: 'toolu_1', type: 'tool_result', content: [{ type: 'text', text: 'картинка' }] }] } },
+    ]);
+    expect(await findToolResultImage(f, 'toolu_1')).toBe('data:image/webp;base64,QUJD');
+  });
+  it('нет такого вызова, нет файла, картинки в результате нет — null', async () => {
+    const f = file([
+      call,
+      { type: 'user', toolUseResult: { stdout: 'ok' }, message: { role: 'user', content: [{ tool_use_id: 'toolu_2', type: 'tool_result', content: [{ type: 'text', text: 'ок' }] }] } },
+    ]);
+    expect(await findToolResultImage(f, 'toolu_2')).toBeNull(); // вызов есть, картинки нет
+    expect(await findToolResultImage(f, 'toolu_nope')).toBeNull();
+    expect(await findToolResultImage(join(dir(), 'нет.jsonl'), 'toolu_1')).toBeNull();
+  });
+  it('после ресинка у одинокого результата есть toolUseId — по нему карточка подтянет картинку', () => {
+    const f = file([
+      { type: 'user', message: { role: 'user', content: [{ tool_use_id: 'toolu_x', type: 'tool_result', content: [block('toolu_x', 'QUJD')] }] } },
+    ]);
+    const it = readTranscriptItems(f)!.items[0]!;
+    expect(it.kind).toBe('tool-result');
+    expect(it.data['toolUseId']).toBe('toolu_x');
+    expect((it.data['result'] as Array<Record<string, unknown>>)[0]).toMatchObject({ omitted: true, bytes: 3 });
   });
 });
 

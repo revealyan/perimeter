@@ -11,8 +11,14 @@ function UpdateRow() {
   const u = useUpdate();
   const ipcU = window.perimeterIPC;
   const [autoSrv, setAutoSrv] = useState<boolean | null>(null);
+  // main не прислал состояние обновления за 2 с (02.12, у пользователя «Общие» без версии): версию показываем всё равно
+  const [late, setLate] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setLate(true), 2000); return () => clearTimeout(t); }, []);
   useEffect(() => { void ipcU?.appSettings?.().then((x) => setAutoSrv(x.autoServerUpdate)).catch(() => undefined); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!u) return null;
+  if (!u) {
+    const v = late ? ipcU?.appVersion?.() : undefined;
+    return v ? <div className="field update-row"><span>Версия <b className="mono">{v}</b></span><span className="field-inline dim">обновление недоступно — main не ответил</span></div> : null;
+  }
   return (
     <>
     <div className="field update-row">

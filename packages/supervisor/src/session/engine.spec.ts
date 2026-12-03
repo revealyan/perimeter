@@ -205,6 +205,35 @@ describe('engine+manager: маппинг SDK → протокол', () => {
   });
 });
 
+describe('Esc: ход остановил человек', () => {
+  it('итог error_during_execution после interrupt помечен interrupted — UI не считает ход упавшим; без Esc или в новом ходе — не помечен', async () => {
+    const { m, events, factory } = managerWith(async function* (_h, fake) {
+      yield { type: 'system', subtype: 'init', tools: [], mcp_servers: [], model: 'm', permissionMode: 'default' };
+      yield { type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'работаю' }] } } as SdkMsg;
+      for (let i = 0; i < 100 && fake.interrupted === 0; i++) await sleep(20);
+      yield { type: 'result', subtype: 'error_during_execution', is_error: true, result: '[Request interrupted by user]', duration_ms: 100 } as SdkMsg;
+      // второй ход — обычная ошибка без Esc: не «остановлено»
+      for (let i = 0; i < 100 && fake.received.length < 2; i++) await sleep(20);
+      yield { type: 'result', subtype: 'error_during_execution', is_error: true, result: 'упало', duration_ms: 50 } as SdkMsg;
+      await sleep(2000); // держим процесс живым
+    });
+    const id = m.create({ factory });
+    await sleep(30);
+    m.send(id, 'поехали');
+    await sleep(50);
+    await m.interrupt(id);
+    await sleep(100);
+    m.send(id, 'ещё раз');
+    await sleep(100);
+    const results = events.filter((e) => e.type === 'event:turn.result');
+    expect(results).toHaveLength(2);
+    expect(results[0]).toMatchObject({ subtype: 'error_during_execution', isError: true, interrupted: true });
+    expect(results[1]).toMatchObject({ subtype: 'error_during_execution', isError: true });
+    expect('interrupted' in results[1]!).toBe(false);
+    await m.stop(id);
+  });
+});
+
 describe('сжатие контекста (event:context.compact)', () => {
   const summaryLead = 'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.';
   const compactEvents = (events: Event[]) => events.filter((e): e is Extract<Event, { type: 'event:context.compact' }> => e.type === 'event:context.compact');

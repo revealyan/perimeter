@@ -2,7 +2,8 @@
 // Схема записей внутренняя и меняется между версиями CLI (recon §5) — поэтому
 // парсер терпимый: незнакомые строки пропускаем, не падаем.
 
-import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, createReadStream, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { dirname, join } from 'node:path';
 import { cleanCompactSummary, userContentText } from './compactSummary.js';
 
@@ -337,7 +338,8 @@ export function readTranscriptItems(
             target.data['result'] = stripImages(obj['toolUseResult'] ?? b['content']);
             target.data['isError'] = b['is_error'] === true;
           } else {
-            items.push({ kind: 'tool-result', data: { isError: b['is_error'] === true, result: stripImages(obj['toolUseResult'] ?? b['content']) } });
+            // toolUseId — чтобы картинку, вырезанную stripImages, можно было подтянуть по кнопке (cmd:transcript.image)
+            items.push({ kind: 'tool-result', data: { isError: b['is_error'] === true, result: stripImages(obj['toolUseResult'] ?? b['content']), toolUseId: b['tool_use_id'] } });
           }
         }
       }
@@ -366,4 +368,51 @@ export function stripImages(v: unknown, depth = 0): unknown {
     return { ...o, file: { ...rest, omitted: true, bytes: Math.round((base64 as string).length * 0.75) } };
   }
   return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, stripImages(x, depth + 1)]));
+}
+
+/**
+ * Картинка из результата инструмента в транскрипте (её stripImages вырезает из transcript.get — она весит больше
+ * всего остального): потоково до первой записи с tool_use_id, без загрузки файла целиком (транскрипты бывают по 100+ МБ).
+ * Резолвится data URL или null — не нашлась.
+ */
+export function findToolResultImage(path: string, toolUseId: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    if (!existsSync(path)) { resolve(null); return; }
+    const dataUrl = (mediaType: unknown, data: unknown): string | null =>
+      typeof data === 'string' && data !== '' ? `data:${typeof mediaType === 'string' ? mediaType : 'image/png'};base64,${data}` : null;
+    const input = createReadStream(path, 'utf8');
+    const rl = createInterface({ input, crlfDelay: Infinity });
+    let done = false;
+    const finish = (r: string | null) => { if (done) return; done = true; rl.close(); resolve(r); };
+    rl.on('line', (line) => {
+      // id встречается и в строке вызова (assistant/tool_use) — там нет картинки, отсеем разбором
+      if (done || !line.includes(toolUseId)) return;
+      try {
+        const rec = JSON.parse(line) as { toolUseResult?: unknown; message?: { content?: unknown } };
+        const content = rec.message?.content;
+        if (!Array.isArray(content)) return;
+        for (const b of content as Array<Record<string, unknown>>) {
+          if (b['type'] !== 'tool_result' || b['tool_use_id'] !== toolUseId) continue;
+          // содержимое блока: [{ type: 'image', source: { type: 'base64', data, media_type } }]
+          const inner = Array.isArray(b['content']) ? (b['content'] as Array<Record<string, unknown>>) : [];
+          for (const c of inner) {
+            const src = c['source'] as Record<string, unknown> | undefined;
+            if (c['type'] === 'image' && src && src['type'] === 'base64') {
+              const url = dataUrl(src['media_type'], src['data']);
+              if (url) { finish(url); return; }
+            }
+          }
+          // Read картинки: CLI дублирует её в toolUseResult { type: 'image', file: { base64, type } }
+          const tur = rec.toolUseResult as Record<string, unknown> | undefined;
+          const file = tur && typeof tur === 'object' ? (tur['file'] as Record<string, unknown> | undefined) : undefined;
+          if (tur?.['type'] === 'image' && file) {
+            const url = dataUrl(file['type'] ?? file['media_type'], file['base64']);
+            if (url) { finish(url); return; }
+          }
+        }
+      } catch { /* битая строка — мимо */ }
+    });
+    rl.on('close', () => finish(null));
+    input.on('error', () => finish(null));
+  });
 }

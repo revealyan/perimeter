@@ -475,7 +475,15 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .tone-bad .glyph.diamond { color: var(--err); }
 .user-text { font-size: var(--fs-text); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg-imgs { display: flex; flex-wrap: wrap; gap: 6px; }
-.msg-imgs img { max-width: 260px; max-height: 180px; border-radius: var(--radius); border: 1px solid var(--line); }
+.msg-imgs img { max-width: 260px; max-height: 180px; border-radius: var(--radius); border: 1px solid var(--line); display: block; }
+/* картинка-вложение/результат — кнопка «открыть»: без рамки кнопки, наведение — чуть светлее */
+.msg-img { display: block; padding: 0; border: none; background: none; cursor: zoom-in; border-radius: var(--radius); line-height: 0; transition: filter .12s; }
+.msg-img:hover { filter: brightness(1.12); }
+.msg-img .result-img { cursor: zoom-in; }
+/* просмотр на весь экран */
+.lightbox { position: fixed; inset: 0; z-index: 120; background: rgba(0, 0, 0, 0.88); display: flex; align-items: center; justify-content: center; cursor: zoom-out; overflow: auto; }
+.lightbox img { max-width: 96vw; max-height: 92vh; object-fit: contain; border-radius: var(--radius); box-shadow: 0 8px 40px rgba(0, 0, 0, .6); transition: transform .08s; user-select: none; }
+.lightbox-bar { position: fixed; top: 12px; right: 12px; display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); font-size: var(--fs-sm); cursor: default; }
 .agent-text { font-size: var(--fs-text); line-height: 1.6; }
 .agent-text.printing .md > :last-child { display: inline; }
 .caret { animation: pulse 1s infinite; color: var(--accent); }
@@ -484,6 +492,8 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .thinking-body { border-left: 2px solid var(--line); padding-left: 12px; margin-top: 6px; }
 .event-line { font-size: var(--fs-sm); color: var(--dim); }
 .event-line.bad, .event-line.perm-deny { color: var(--err); }
+/* ход остановлен человеком (Esc): не ошибка — приглушённая строка */
+.event-line.quiet { color: var(--dim); }
 .event-line.perm-allow { color: var(--ok); }
 .feed-error { background: var(--err-soft); border-left: 2px solid var(--err); border-radius: 0 var(--radius) var(--radius) 0; padding: 8px 12px; font-size: var(--fs); }
 
@@ -531,6 +541,8 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .tool-empty { font-size: var(--fs-sm); color: var(--dim); }
 .file-list { list-style: none; margin: 0; padding: 6px 10px; background: var(--code); border: 1px solid var(--line); border-radius: var(--radius); font-family: var(--mono); font-size: var(--fs-sm); max-height: 260px; overflow: auto; }
 .result-img { max-width: 100%; max-height: 360px; border-radius: var(--radius); border: 1px solid var(--line); align-self: flex-start; }
+/* «показать картинку» и картинка в теле карточки — прижаты влево, не тянутся на всю ширину колонки */
+.tool-body > .btn, .tool-body > .msg-img { align-self: flex-start; }
 .answer { font-size: var(--fs); }
 .todo-list { list-style: none; margin: 0; padding: 0; font-size: var(--fs); }
 .todo-completed { color: var(--dim); text-decoration: line-through; }

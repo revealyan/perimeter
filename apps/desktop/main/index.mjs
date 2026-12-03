@@ -380,6 +380,8 @@ const appUpdater = new AppUpdater({
   openUrl: (url) => void shell.openExternal(url),
   onState: (s) => send('perimeter:update', s),
 });
+// версия — синхронно (пока main не ответил состоянием обновления, «Общие» всё равно показывает версию)
+ipcMain.on('perimeter:app-version', (e) => { e.returnValue = app.getVersion(); });
 ipcMain.handle('perimeter:update-state', () => appUpdater.state);
 ipcMain.handle('perimeter:update-check', () => appUpdater.check());
 ipcMain.handle('perimeter:update-install', () => appUpdater.install());

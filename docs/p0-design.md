@@ -57,6 +57,7 @@ perimeter/
 | `cmd:permission.respond` | `{requestId, behavior: allow\|deny, updatedInput?}` |
 | `cmd:interrupt` | `{sessionId}` |
 | `cmd:transcript.get` | `{sessionId, afterUuid?}` (ресинк глубже ринг-буфера) |
+| `cmd:transcript.image` | `{sessionId, toolUseId}` → `{src?}` — картинка результата инструмента, вырезанная из `transcript.get` (вес); по кнопке в карточке (03.12) |
 | `cmd:session.stop` | `{sessionId}` |
 
 **supervisor → UI**

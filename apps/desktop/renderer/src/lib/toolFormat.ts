@@ -186,6 +186,8 @@ export type ResultView =
   | { type: 'patch'; patch: Patch }
   | { type: 'files'; files: string[]; total: number; truncated: boolean }
   | { type: 'image'; src: string; caption?: string }
+  /** картинка в транскрипте есть, но supervisor не прислал её с историей (вес; stripImages) — по кнопке тянем cmd:transcript.image */
+  | { type: 'image-omitted'; bytes?: number; text?: string; toolUseId?: string }
   | { type: 'answers'; pairs: Array<{ q: string; a: string }> }
   | { type: 'todos'; items: Array<{ text: string; status: string }> };
 
@@ -199,43 +201,52 @@ export function langOf(path: string): string | undefined {
   return m ? EXT_LANG[m[1]!.toLowerCase()] : undefined;
 }
 
-/** Блоки content tool_result (после ресинка): текст + картинки. */
-/** Картинка из результата, которую supervisor не передал в подгруженной истории (экономия туннеля). */
-export function omittedImage(bytes: unknown): string {
-  const kb = typeof bytes === 'number' && bytes > 0 ? ` · ${Math.max(1, Math.round(bytes / 1024))} КБ` : '';
-  return `картинка${kb} — в подгруженной истории не передаётся (в живой ленте видна)`;
-}
-
-function fromContentBlocks(blocks: unknown[]): ResultView | null {
+/** Блоки content tool_result (после ресинка): текст + картинки; вырезанные картинки — как «показать» по toolUseId. */
+function fromContentBlocks(blocks: unknown[], toolUseId?: string): ResultView | null {
   const texts: string[] = [];
   let image: string | null = null;
+  let omitted: { bytes?: number } | null = null;
   for (const raw of blocks) {
     const b = asObj(raw);
     if (!b) continue;
     if (b['type'] === 'text') texts.push(str(b['text']));
     const src = asObj(b['source']);
     if (b['type'] === 'image' && src && src['type'] === 'base64') image ??= `data:${str(src['media_type']) || 'image/png'};base64,${str(src['data'])}`;
-    if (b['type'] === 'image' && b['omitted'] === true) texts.push(omittedImage(b['bytes']));
+    if (b['type'] === 'image' && b['omitted'] === true) omitted ??= { ...(typeof b['bytes'] === 'number' ? { bytes: b['bytes'] } : {}) };
   }
   if (image) return { type: 'image', src: image, ...(texts.length ? { caption: texts.join('\n') } : {}) };
+  if (omitted) return omittedImage(omitted.bytes, texts.join('\n'), toolUseId);
   if (texts.length) return { type: 'text', text: texts.join('\n') };
   return null;
 }
 
-/** Представление результата инструмента для карточки. */
-export function resultView(name: string, input: unknown, result: unknown, isError = false): ResultView {
+/** Картинка, которую supervisor вырезал из подгруженной истории (экономия туннеля): карта с кнопкой «показать». */
+function omittedImage(bytes: number | undefined, text: string, toolUseId?: string): ResultView {
+  return {
+    type: 'image-omitted',
+    ...(bytes !== undefined ? { bytes } : {}),
+    ...(text !== '' ? { text } : {}),
+    ...(toolUseId ? { toolUseId } : {}),
+  };
+}
+
+/**
+ * Представление результата инструмента для карточки. toolUseId — id вызова: по нему подтягивается
+ * картинка, вырезанная из истории (без него кнопки не будет — картинки в этой истории не достать).
+ */
+export function resultView(name: string, input: unknown, result: unknown, isError = false, toolUseId?: string): ResultView {
   if (result === undefined || result === null || result === '') return { type: 'none' };
   if (typeof result === 'string') {
     const img = /data:(image\/[a-z+]+);base64,([A-Za-z0-9+/=]+)/.exec(result);
     if (img) return { type: 'image', src: img[0] };
     return { type: 'text', text: result, error: isError };
   }
-  if (Array.isArray(result)) return fromContentBlocks(result) ?? { type: 'text', text: compactJson(result), error: isError };
+  if (Array.isArray(result)) return fromContentBlocks(result, toolUseId) ?? { type: 'text', text: compactJson(result), error: isError };
   const r = asObj(result)!;
 
   // делегирование: итог воркера — content-блоки CallToolResult, показываем как текст агента
   if (name === 'mcp__perimeter__delegate_to_agent' && Array.isArray(r['content'])) {
-    return fromContentBlocks(r['content']) ?? { type: 'text', text: compactJson(r['content']), error: isError };
+    return fromContentBlocks(r['content'], toolUseId) ?? { type: 'text', text: compactJson(r['content']), error: isError };
   }
 
   // Bash и подобные: stdout/stderr
@@ -246,7 +257,7 @@ export function resultView(name: string, input: unknown, result: unknown, isErro
     case 'Read': {
       const f = asObj(r['file']);
       if (r['type'] === 'image' && f && str(f['base64'])) return { type: 'image', src: `data:${str(f['type']) || 'image/png'};base64,${str(f['base64'])}` };
-      if (r['type'] === 'image' && f && f['omitted'] === true) return { type: 'text', text: omittedImage(f['bytes']) };
+      if (r['type'] === 'image' && f && f['omitted'] === true) return omittedImage(typeof f['bytes'] === 'number' ? f['bytes'] : undefined, '', toolUseId);
       if (f && typeof f['content'] === 'string') {
         const path = str(f['filePath']);
         const lang = langOf(path);
@@ -278,7 +289,7 @@ export function resultView(name: string, input: unknown, result: unknown, isErro
     case 'Task':
     case 'Agent':
       if (Array.isArray(r['content'])) {
-        const v = fromContentBlocks(r['content'] as unknown[]);
+        const v = fromContentBlocks(r['content'] as unknown[], toolUseId);
         if (v && v.type === 'text') return { ...v, markdown: true };
         if (v) return v;
       }

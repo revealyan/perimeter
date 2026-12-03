@@ -563,6 +563,47 @@ describe('аудит WSS: транскрипты и профили', () => {
     c.close();
   });
 
+  it('transcript.image: вырезанная из transcript.get картинка результата приходит по требованию — одной командой', async () => {
+    const cfg = mkdtempSync(join(tmpdir(), 'cc-cfg-')); tmpDirs.push(cfg);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const manager = new SessionManager();
+    const server = new WssServer(manager, {
+      port: 0,
+      profiles: new ProfileRegistry([{ name: 'acc2', configDir: cfg }]),
+      sessionFactory: () => queryLike(async function* () { await gate; yield auditInit(); await sleep(800); }),
+    });
+    const port = await server.start();
+    running.push(() => server.stop());
+    const c = await connect(port);
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'h', type: 'cmd:hello', lastSeq: {} });
+    await waitReply(c, 'h');
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'n', type: 'cmd:session.new', profile: 'acc2', cwd: '/opt/x' });
+    const sid = String((await waitReply(c, 'n')).data?.['sessionId']);
+    release();
+    await c.wait('event:session.init');
+    writeTranscript(cfg, '/opt/x', [
+      { type: 'assistant', message: { id: 'm', content: [{ type: 'tool_use', id: 'toolu_img', name: 'Read', input: { file_path: '/a.png' } }] } },
+      { type: 'user', toolUseResult: { type: 'image', file: { base64: 'QUJD', type: 'image/png' } }, message: { role: 'user', content: [{ tool_use_id: 'toolu_img', type: 'tool_result', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } }] }] } },
+    ]);
+    // в transcript.get картинки нет (вес) — она приходит отдельно
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), sessionId: sid, id: 'i1', type: 'cmd:transcript.image', toolUseId: 'toolu_img' });
+    const i1 = await waitReply(c, 'i1');
+    expect(i1.ok).toBe(true);
+    expect(i1.data?.['src']).toBe('data:image/png;base64,QUJD');
+    // нет такого вызова — не ошибка, просто пусто
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), sessionId: sid, id: 'i2', type: 'cmd:transcript.image', toolUseId: 'toolu_nope' });
+    const i2 = await waitReply(c, 'i2');
+    expect(i2.ok).toBe(true);
+    expect(i2.data?.['src']).toBeUndefined();
+    // чужой id сессии — отказ
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), sessionId: '00000000-0000-4000-8000-000000000000', id: 'i3', type: 'cmd:transcript.image', toolUseId: 'toolu_img' });
+    const i3 = await waitReply(c, 'i3');
+    expect(i3.ok).toBe(false);
+    expect((i3 as { code?: string }).code).toBe('SESSION_NOT_FOUND');
+    c.close();
+  });
+
   it('смена аккаунта: транскрипт переезжает в каталог нового профиля, модель уходит в respawn, а не в старый процесс', async () => {
     const cfgA = mkdtempSync(join(tmpdir(), 'cc-cfgA-')); tmpDirs.push(cfgA);
     const cfgB = mkdtempSync(join(tmpdir(), 'cc-cfgB-')); tmpDirs.push(cfgB);

@@ -1,11 +1,12 @@
 // Лента в терминальной манере (BD2): блоки «› ты» и «◆ агент» с полосой статуса слева,
 // шаги — однострочниками колонками (✓ глагол · цель · итог), правка — с дифом, запросы — промптом Y/N/A.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FeedItem, SessionView, SupervisorClient } from '../supervisor';
 import { Markdown, CodeBlock } from './Markdown';
 import { DiffView } from './DiffView';
 import { AskPrompt } from './Ask';
 import { Icon } from './Icon';
+import { Lightbox } from './Lightbox';
 import { FullText } from './ui';
 import { compactJson, fmtCost, fmtDuration, resultView, shortPath, toolHead, type ResultView } from '../lib/toolFormat';
 import { bindDelegateWorkers, changedRange, feedBlocks, isRunning, lastAction, retryPrompt, segments, stepResult, stepsSummary, type FeedBlock } from '../lib/feedModel';
@@ -20,6 +21,10 @@ import { isQueued } from '../lib/queued';
 
 /** Уже этой ширины «Рядом» в дифе не влезает — построчно. */
 const COMPACT_W = 760;
+
+/** Подтянуть картинку результата инструмента из транскрипта (в подгруженной истории она вырезана — вес). null — не нашлась. */
+type ImageLoader = (toolUseId: string) => Promise<string | null>;
+const ImageLoaderCtx = createContext<ImageLoader | null>(null);
 
 /** Связь карточек делегирования с воркерами + действия блока (открыть ленту, остановить). */
 export interface DelegateTools {
@@ -96,8 +101,10 @@ export function Feed({ session, client, onOpenChange, onOpenSession }: {
   const last = head[head.length - 1];
   // ответ печатается в открытый блок агента; если его нет (только что спросили) — в новый
   const printInLast = last?.kind === 'agent' && !last.turn;
+  const loadImage = useCallback<ImageLoader>((toolUseId) => client.transcriptImage(session.id, toolUseId), [client, session.id]);
 
   return (
+    <ImageLoaderCtx.Provider value={loadImage}>
     <div className="feed-wrap">
       <div className="feed" ref={scroller} onScroll={onScroll}>
         <div className="feed-col">
@@ -171,6 +178,7 @@ export function Feed({ session, client, onOpenChange, onOpenSession }: {
         <button className="to-bottom" onClick={() => { stick.current = true; toBottom(true); }}><Icon name="arrowDown" size={14} /> к последнему</button>
       )}
     </div>
+    </ImageLoaderCtx.Provider>
   );
 }
 
@@ -198,6 +206,8 @@ function useNow(on: boolean): number {
 function UserBlock({ item, removable = false, onRemove }: { item: FeedItem; removable?: boolean; onRemove?: () => void }) {
   const imgs = Array.isArray(item.data['images']) ? (item.data['images'] as string[]) : [];
   const text = String(item.data['text'] ?? '').trim();
+  /** открытая на весь экран картинка-вложение */
+  const [zoom, setZoom] = useState<{ src: string; alt: string } | null>(null);
   return (
     <div className="block user">
       <div className="block-head">
@@ -217,9 +227,14 @@ function UserBlock({ item, removable = false, onRemove }: { item: FeedItem; remo
       </div>
       {imgs.length > 0 && (
         <div className="msg-imgs">
-          {imgs.map((b64, i) => <img key={i} src={imgSrc(b64)} alt={`вложение ${i + 1}`} />)}
+          {imgs.map((b64, i) => (
+            <button key={i} type="button" className="msg-img" data-tip="Открыть" aria-label={`Вложение ${i + 1}: открыть`} onClick={() => setZoom({ src: imgSrc(b64), alt: `вложение ${i + 1}` })}>
+              <img src={imgSrc(b64)} alt={`вложение ${i + 1}`} />
+            </button>
+          ))}
         </div>
       )}
+      {zoom && <Lightbox src={zoom.src} alt={zoom.alt} onClose={() => setZoom(null)} />}
       {text !== '' && <div className="user-text">{text}</div>}
     </div>
   );
@@ -237,8 +252,10 @@ function AgentBlock({ block, model, live, printing, compact, waiting, onOpenChan
 }) {
   const now = useNow(live && block.startTs !== undefined);
   const turn = block.turn;
-  const ok = !turn || turn.data['subtype'] === undefined || turn.data['subtype'] === 'success';
-  const tone = live ? 'run' : !ok ? 'bad' : turn ? 'ok' : 'idle';
+  // ход остановил человек (Esc): тихая строка вместо красного «ход прерван» (как в Claude Code CLI — просто стоп)
+  const stopped = turn?.data['interrupted'] === true;
+  const ok = !turn || stopped || turn.data['subtype'] === undefined || turn.data['subtype'] === 'success';
+  const tone = live ? 'run' : !ok ? 'bad' : stopped ? 'idle' : turn ? 'ok' : 'idle';
   const meta: string[] = [];
   if (model) meta.push(model);
   if (live) meta.push(block.startTs !== undefined ? `работает ${clock(now - block.startTs)}` : 'работает');
@@ -259,6 +276,7 @@ function AgentBlock({ block, model, live, printing, compact, waiting, onOpenChan
         : <AgentItem key={seg.key} item={seg.item} />))}
       {printing && <div className="agent-text printing"><Markdown text={printing} /><span className="caret">▍</span></div>}
       {!ok && <div className="event-line bad">ход прерван</div>}
+      {stopped && <div className="event-line quiet">остановлено</div>}
     </div>
   );
 }
@@ -479,7 +497,7 @@ function StepRow({ item, compact, asking, onOpenChange, delegateTools }: { item:
   const isError = item.data['isError'] === true;
   const head = toolHead(name, input);
   const res = asking ? { text: 'ждёт разрешения', tone: 'warn' as const } : stepResult(name, input, item.data['result'], isError, done);
-  const view = resultView(name, input, item.data['result'], isError);
+  const view = resultView(name, input, item.data['result'], isError, toolUseIdOf(item));
   const isPath = head.kind === 'read' || head.kind === 'edit' || head.kind === 'write';
   const target = lineSummary(isPath ? shortPath(head.target) : head.target);
   // правка и ошибка раскрыты сразу; остальное — по клику
@@ -578,7 +596,7 @@ function OrphanResult({ item }: { item: FeedItem }) {
         <span className="step-target mono">{name}</span>
         <span className="step-res" />
       </div>
-      {open && <div className="step-body"><ResultBody view={resultView(name, undefined, item.data['result'], isError)} /></div>}
+      {open && <div className="step-body"><ResultBody view={resultView(name, undefined, item.data['result'], isError, toolUseIdOf(item))} /></div>}
     </div>
   );
 }
@@ -597,7 +615,55 @@ function Collapsible({ text, className }: { text: string; className: string }) {
   );
 }
 
+/** id вызова у карточки шага (tool-use) или одинокого результата (после ресинка): по нему тянется вырезанная картинка. */
+function toolUseIdOf(item: FeedItem): string | undefined {
+  const v = item.data[item.kind === 'tool-result' ? 'toolUseId' : 'id'];
+  return typeof v === 'string' && v !== '' ? v : undefined;
+}
+
+/**
+ * Картинка, которую supervisor вырезал из подгруженной истории: кнопка «показать» → cmd:transcript.image →
+ * картинка на месте (клик — на весь экран). Без toolUseId (старый кэш без id) картинки не достать — говорим как есть.
+ */
+function OmittedImage({ bytes, text, toolUseId }: { bytes?: number; text?: string; toolUseId?: string }) {
+  const load = useContext(ImageLoaderCtx);
+  const [st, setSt] = useState<{ status: 'idle' | 'loading' | 'failed' } | { status: 'done'; src: string }>({ status: 'idle' });
+  const [zoom, setZoom] = useState<{ src: string; alt: string } | null>(null);
+  const can = toolUseId !== undefined && load !== null;
+  const kb = bytes !== undefined && bytes > 0 ? ` · ${Math.max(1, Math.round(bytes / 1024))} КБ` : '';
+  const run = () => {
+    if (!can) return;
+    setSt({ status: 'loading' });
+    load(toolUseId!).then((src) => setSt(src ? { status: 'done', src } : { status: 'failed' }), () => setSt({ status: 'failed' }));
+  };
+  return (
+    <div className="tool-body">
+      {text && <Collapsible text={text} className="console" />}
+      {st.status === 'done' ? (
+        <>
+          <button type="button" className="msg-img" data-tip="Открыть" aria-label="Картинка: открыть" onClick={() => setZoom({ src: st.src, alt: 'результат' })}>
+            <img className="result-img" src={st.src} alt="результат" />
+          </button>
+          {zoom && <Lightbox src={zoom.src} alt={zoom.alt} onClose={() => setZoom(null)} />}
+        </>
+      ) : (
+        <button
+          type="button"
+          className={`btn sm ${st.status === 'failed' ? 'ghost' : 'tint'}`}
+          disabled={!can || st.status === 'loading'}
+          data-tip={can ? undefined : 'в этой истории картинка не сохранилась'}
+          onClick={run}
+        >
+          <Icon name="image" size={14} />
+          {st.status === 'loading' ? 'загружаю картинку…' : st.status === 'failed' ? 'картинка не загрузилась — ещё раз' : `показать картинку${kb}`}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function ResultBody({ view }: { view: ResultView }) {
+  const [zoom, setZoom] = useState<{ src: string; alt: string } | null>(null);
   switch (view.type) {
     case 'none':
       return null;
@@ -629,10 +695,15 @@ function ResultBody({ view }: { view: ResultView }) {
     case 'image':
       return (
         <div className="tool-body">
-          <img className="result-img" src={view.src} alt="результат" />
+          <button type="button" className="msg-img" data-tip="Открыть" aria-label="Картинка: открыть" onClick={() => setZoom({ src: view.src, alt: 'результат' })}>
+            <img className="result-img" src={view.src} alt="результат" />
+          </button>
+          {zoom && <Lightbox src={zoom.src} alt={zoom.alt} onClose={() => setZoom(null)} />}
           {view.caption && <div className="tool-empty">{view.caption}</div>}
         </div>
       );
+    case 'image-omitted':
+      return <OmittedImage bytes={view.bytes} text={view.text} toolUseId={view.toolUseId} />;
     case 'answers':
       return (
         <div className="tool-body">

@@ -31,6 +31,11 @@ describe('resultView', () => {
     const v = resultView('Read', {}, [{ type: 'text', text: 'скрин' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'BBBB' } }]);
     expect(v).toEqual({ type: 'image', src: 'data:image/png;base64,BBBB', caption: 'скрин' });
   });
+  it('после ресинка supervisor вырезал base64 — карта «показать» с id вызова (без id, старый кэш, — кнопки не будет)', () => {
+    expect(resultView('Read', {}, { type: 'image', file: { type: 'image/png', omitted: true, bytes: 3000 } }, false, 'toolu_1')).toEqual({ type: 'image-omitted', bytes: 3000, toolUseId: 'toolu_1' });
+    expect(resultView('Read', {}, { type: 'image', file: { omitted: true } })).toEqual({ type: 'image-omitted' });
+    expect(resultView('Foo', {}, [{ type: 'text', text: 'скрин' }, { type: 'image', omitted: true, bytes: 12 }], false, 'toolu_2')).toEqual({ type: 'image-omitted', bytes: 12, text: 'скрин', toolUseId: 'toolu_2' });
+  });
   it('Glob → список файлов', () => {
     const v = resultView('Glob', {}, { filenames: ['a.ts', 'b.ts'], numFiles: 2, truncated: false, durationMs: 1 });
     expect(v).toEqual({ type: 'files', files: ['a.ts', 'b.ts'], total: 2, truncated: false });

@@ -84,6 +84,8 @@ contextBridge.exposeInMainWorld('perimeterIPC', {
   },
   /** обновление приложения: состояние, подписка, проверить сейчас, перезапустить и поставить */
   updateState() { return ipcRenderer.invoke('perimeter:update-state'); },
+  /** версия приложения синхронно — для «Общие», если состояние обновления от main не пришло */
+  appVersion() { return ipcRenderer.sendSync('perimeter:app-version'); },
   updateCheck() { return ipcRenderer.invoke('perimeter:update-check'); },
   updateInstall() { return ipcRenderer.invoke('perimeter:update-install'); },
   onUpdate(cb) {
