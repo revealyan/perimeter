@@ -120,6 +120,7 @@ class FakeTunnel {
   sendFrame(data) { if (!this.up) return false; this.sent.push(data); return true; }
   start() { this.started = true; this.onStatus('connecting'); }
   stop() { this.stopped = true; this.onStatus('down'); }
+  reconnect() { this.reconnects = (this.reconnects ?? 0) + 1; }
   async forwardPort(p) { const url = `http://127.0.0.1:${p}`; this.fw.set(p, url); this.onForwards(); return url; }
   unforwardPort(p) { const had = this.fw.delete(p); if (had) this.onForwards(); return had; }
   listForwards() { return [...this.fw.entries()].map(([remotePort, url]) => ({ remotePort, localPort: remotePort, url })); }
@@ -146,6 +147,19 @@ describe('менеджер подключений', () => {
     expect(m.list().map((c) => [c.id, c.status, c.wsUrl])).toEqual([['vps', 'подключаюсь…', 'ws://127.0.0.1:8790'], ['c-1', 'выключен', 'ws://127.0.0.1:8800']]);
     FakeTunnel.all[0].onStatus('up');
     expect(m.list()[0].status).toBe('подключён');
+  });
+
+  it('сброс туннеля по просьбе окна (соединение молчит — сеть пропадала): туннель переподнимается; после сна — все VPS', () => {
+    const { m } = setup([
+      { id: 'vps', name: 'VPS', host: 'h', user: 'u', localPort: 8790 },
+      { id: 'c-1', name: 'второй', host: 'h2', user: 'u', localPort: 8800, enabled: false },
+    ]);
+    expect(m.resetTransport('vps')).toEqual({ ok: true });
+    expect(FakeTunnel.all[0].reconnects).toBe(1);
+    expect(m.resetTransport('c-1')).toEqual({ ok: false }); // выключен — туннеля нет
+    expect(m.resetTransport('нет-такого')).toEqual({ ok: false });
+    m.resetRemote();
+    expect(FakeTunnel.all[0].reconnects).toBe(2);
   });
 
   it('добавление: id c-…, порт с 8800, сохранено, туннель поднят', async () => {

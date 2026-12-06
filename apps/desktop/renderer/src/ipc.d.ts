@@ -82,6 +82,8 @@ declare global {
       testConnection?(c: PerimeterConnInput): Promise<{ ok: boolean; message: string }>;
       /** stdio-транспорт: открыть поток кадров подключения (id VPS или 'local'); ok — кадры можно слать */
       transportOpen?(connId: string): Promise<{ ok: boolean; status: string }>;
+      /** туннель подключения пересобрать (ssh в зомби — окно рвёт соединение само и просит main начать заново) */
+      transportReset?(connId: string): Promise<{ ok: boolean }>;
       /** кадр (строка JSON) в main, без ответа */
       transportSend?(connId: string, data: string): void;
       /** кадры из main по подключению; возвращает отписку */

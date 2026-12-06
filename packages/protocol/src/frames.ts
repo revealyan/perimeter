@@ -281,6 +281,12 @@ export const cmdHello = cmdBase.extend({
 });
 
 export const cmdSessionList = cmdBase.extend({ type: z.literal('cmd:session.list') });
+/**
+ * Пульс соединения (06.12: «был инет — пропал — появился, supervisor перестаёт отвечать»): ssh-канал может умереть
+ * молча, сокет окна при этом «открыт». Клиент шлёт ping каждые 15 с, два подряд без ack — рвёт и подключается заново.
+ * ack {}. Старый supervisor отвечает пустым ack и на незнакомую команду — совместимо.
+ */
+export const cmdPing = cmdBase.extend({ type: z.literal('cmd:ping') });
 
 export const cmdSessionNew = cmdBase.extend({
   type: z.literal('cmd:session.new'),
@@ -1176,7 +1182,7 @@ export const cmdMcpSharedRemove = cmdBase.extend({ type: z.literal('cmd:mcp.shar
 // ─── Объединение ───────────────────────────────────────────────────────────
 
 export const CmdSchema = z.discriminatedUnion('type', [
-  cmdHello, cmdSessionList, cmdSessionNew, cmdSessionOpen,
+  cmdHello, cmdPing, cmdSessionList, cmdSessionNew, cmdSessionOpen,
   cmdMessageSend, cmdSessionUnqueue, cmdPermissionRespond, cmdInterrupt, cmdSessionFork, cmdTranscriptGet, cmdTranscriptImage, cmdSessionStop, cmdSessionWake, cmdKeysList, cmdKeysCreate, cmdKeysCheck, cmdMigrateInventory, cmdMigrateExport, cmdMigrateRead, cmdMigrateUpload, cmdMigratePreview, cmdMigrateImport, cmdMigrateDrop, cmdEnvProbe, cmdSessionsSearch, cmdSessionsAdopt,
   cmdSessionSettings, cmdSessionContext, cmdSessionRuntime, cmdProfileModels, cmdProfileUsage, cmdProfileUpdate,
   cmdProfileAdd, cmdProfileRemove, cmdProfileCheck, cmdProfileLoginStart, cmdProfileLoginCode, cmdProfileLoginCancel,
@@ -1218,7 +1224,7 @@ export const KNOWN_EVENT_TYPES: readonly string[] = [
 ] as const;
 
 export const KNOWN_CMD_TYPES: readonly string[] = [
-  'cmd:hello', 'cmd:session.list', 'cmd:session.new', 'cmd:session.open',
+  'cmd:hello', 'cmd:ping', 'cmd:session.list', 'cmd:session.new', 'cmd:session.open',
   'cmd:message.send', 'cmd:session.unqueue', 'cmd:permission.respond', 'cmd:interrupt', 'cmd:session.fork', 'cmd:transcript.get', 'cmd:transcript.image',
   'cmd:session.stop', 'cmd:session.wake', 'cmd:keys.list', 'cmd:keys.create', 'cmd:keys.check', 'cmd:migrate.inventory', 'cmd:migrate.export', 'cmd:migrate.read', 'cmd:migrate.upload', 'cmd:migrate.preview', 'cmd:migrate.import', 'cmd:migrate.drop', 'cmd:env.probe', 'cmd:sessions.search', 'cmd:sessions.adopt', 'cmd:session.settings', 'cmd:session.context', 'cmd:session.runtime', 'cmd:profile.models', 'cmd:profile.usage', 'cmd:profile.update',
   'cmd:profile.add', 'cmd:profile.remove', 'cmd:profile.check', 'cmd:profile.login.start', 'cmd:profile.login.code', 'cmd:profile.login.cancel',

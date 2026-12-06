@@ -68,6 +68,8 @@ interface ConnIPC {
   /** transport: 'stdio' (по умолчанию) — процесс без порта; 'tcp' — websocket на :8791 */
   startLocalSupervisor?(transport?: 'stdio' | 'tcp'): Promise<string>;
   transportOpen?(connId: string): Promise<{ ok: boolean; status: string }>;
+  /** туннель VPS пересобрать (окно рвёт молчащее соединение и просит main начать ssh заново) */
+  transportReset?(connId: string): Promise<{ ok: boolean }>;
   transportSend?(connId: string, data: string): void;
   onTransportFrame?(cb: (connId: string, data: string) => void): () => void;
   onTransportClose?(cb: (connId: string) => void): () => void;

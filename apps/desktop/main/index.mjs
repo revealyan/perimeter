@@ -1,6 +1,6 @@
 // Electron-оболочка: окно + подключения VPS (у каждого свой встроенный SSH-туннель) + локальный supervisor.
 // Логика — в рендерере (React); supervisor-соединение рендерер тянет сам на 127.0.0.1:<localPort подключения>.
-import { app, BrowserWindow, Notification, clipboard, dialog, ipcMain, powerSaveBlocker, shell } from 'electron';
+import { app, BrowserWindow, Notification, clipboard, dialog, ipcMain, powerMonitor, powerSaveBlocker, shell } from 'electron';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
@@ -207,6 +207,8 @@ ipcMain.handle('perimeter:transport-open', async (_e, arg) => {
     onFrameClose: () => send('perimeter:transport-close', { connId }),
   });
 });
+// окно решило, что туннель мёртв (hello/пинг не доходят, сеть пропадала): ssh и локальный порт заново
+ipcMain.handle('perimeter:transport-reset', (_e, arg) => conns.resetTransport(String(arg?.connId ?? '')));
 ipcMain.on('perimeter:transport-send', (_e, arg) => {
   const data = typeof arg?.data === 'string' ? arg.data : '';
   if (!data) return;
@@ -386,7 +388,13 @@ ipcMain.handle('perimeter:update-state', () => appUpdater.state);
 ipcMain.handle('perimeter:update-check', () => appUpdater.check());
 ipcMain.handle('perimeter:update-install', () => appUpdater.install());
 
-app.whenReady().then(() => { createWindow(); appUpdater.start(); });
+app.whenReady().then(() => {
+  createWindow();
+  appUpdater.start();
+  // после сна ноутбука сеть другая, а ssh-сессии этого не знают (могут висеть зомби до таймаута keepalive):
+  // туннели VPS пересобираем сразу, окно переподключится обычным порядком
+  powerMonitor.on('resume', () => { try { conns.resetRemote(); } catch { /* туннелей нет */ } });
+});
 app.on('before-quit', () => stopLocalSupervisor());
 app.on('window-all-closed', () => {
   conns.stopAll();

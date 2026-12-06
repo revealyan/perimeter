@@ -459,6 +459,9 @@ export class WssServer {
       case 'cmd:hello':
         this.handleHello(ws, f);
         return;
+      case 'cmd:ping': // пульс: клиент проверяет, что соединение живое (сеть пропадала — канал мог умереть молча)
+        this.sendReply(ws, this.ack(f.id));
+        return;
       case 'cmd:sys.stats': {
         // нагрузка машины: средняя за минуту, память, свободное место на диске хранилища/рабочей папки
         const diskRoot = this.projects?.root() ?? process.cwd();

@@ -563,6 +563,26 @@ describe('аудит WSS: транскрипты и профили', () => {
     c.close();
   });
 
+  it('cmd:ping → пустой ack (пульс соединения: окно проверяет, что канал живой)', async () => {
+    const cfg = mkdtempSync(join(tmpdir(), 'cc-cfg-')); tmpDirs.push(cfg);
+    const manager = new SessionManager();
+    const server = new WssServer(manager, {
+      port: 0,
+      profiles: new ProfileRegistry([{ name: 'acc2', configDir: cfg }]),
+      sessionFactory: () => { throw new Error('сессии не заводятся'); },
+    });
+    const port = await server.start();
+    running.push(() => server.stop());
+    const c = await connect(port);
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'h', type: 'cmd:hello', lastSeq: {} });
+    await waitReply(c, 'h');
+    c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'p1', type: 'cmd:ping' });
+    const p = await waitReply(c, 'p1');
+    expect(p.ok).toBe(true);
+    expect(p.data).toBeUndefined();
+    c.close();
+  });
+
   it('transcript.image: вырезанная из transcript.get картинка результата приходит по требованию — одной командой', async () => {
     const cfg = mkdtempSync(join(tmpdir(), 'cc-cfg-')); tmpDirs.push(cfg);
     let release!: () => void;

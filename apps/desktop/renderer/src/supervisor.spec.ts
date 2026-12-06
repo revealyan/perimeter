@@ -39,8 +39,9 @@ const GHOST = '99999999-9999-4999-8999-999999999999';
 const hello = (sessions: Array<Record<string, unknown>>) => ({ type: 'event:hello', seq: 0, server: { version: 't', uptimeMs: 1 }, sessions });
 const ack = (id: unknown, data?: unknown) => ({ id, ok: true, ...(data !== undefined ? { data } : {}) });
 
+/** клиент локальной среды (без пульса: его таймеры конечны, runAllTimersAsync доходит до конца); VPS — явно */
 function connected() {
-  const c = new SupervisorClient();
+  const c = new SupervisorClient('local');
   c.connect();
   const ws = FakeWS.all.at(-1)!;
   ws.open();
@@ -97,6 +98,126 @@ describe('SupervisorClient', () => {
     expect(await p2).toBeNull();
     await vi.runAllTimersAsync();
     expect(c.lastError).toBe('');
+  });
+
+  it('пульс: cmd:ping каждые 10 с, ответ сбрасывает счётчик; два подряд без ответа — рвёт и просит main пересобрать туннель VPS', async () => {
+    const resets: string[] = [];
+    vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {}, perimeterIPC: { transportReset: async (id: string) => { resets.push(id); return { ok: true }; } } });
+    const c = new SupervisorClient('vps', 'ws://127.0.0.1:8790');
+    c.connect();
+    const ws = FakeWS.all.at(-1)!;
+    ws.open();
+    ws.recv(hello([]));
+    expect(c.status).toBe('live');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(ws.last('cmd:ping')).toBeTruthy();
+    ws.recv(ack(ws.last('cmd:ping')!['id']));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(ws.sent.filter((f) => f['type'] === 'cmd:ping')).toHaveLength(2);
+    ws.recv(ack(ws.last('cmd:ping')!['id']));
+    // сеть пропала: сокет «открыт», но ответов нет. Один промах — терпим (supervisor мог на секунды уйти в чтение транскрипта),
+    // но переспрашиваем сразу, а не через интервал
+    await vi.advanceTimersByTimeAsync(10_000 + 10_000 + 1);
+    expect(c.status).toBe('live');
+    expect(resets).toEqual([]);
+    expect(ws.sent.filter((f) => f['type'] === 'cmd:ping')).toHaveLength(4); // переспрос ушёл сразу
+    // второй подряд — соединение мертво: рвём, туннель пересобираем
+    await vi.advanceTimersByTimeAsync(10_000 + 1);
+    expect(c.status).toBe('reconnecting');
+    expect(ws.readyState).toBe(3);
+    expect(resets).toEqual(['vps']);
+    expect(c.lastError).toBe(''); // без тоста — это тихий переподключение, не ошибка для человека
+    // подключился заново — жив
+    await vi.advanceTimersByTimeAsync(500);
+    const ws2 = FakeWS.all.at(-1)!;
+    expect(ws2).not.toBe(ws);
+    ws2.open();
+    ws2.recv(hello([]));
+    expect(c.status).toBe('live');
+    vi.stubGlobal('window', undefined);
+  });
+
+  it('команда не дождалась ответа на «живом» линии — пинг уходит сразу (не ждём интервал); два промаха — рвём', async () => {
+    const resets: string[] = [];
+    vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {}, perimeterIPC: { transportReset: async (id: string) => { resets.push(id); return { ok: true }; } } });
+    const c = new SupervisorClient('vps', 'ws://127.0.0.1:8790');
+    c.connect();
+    const ws = FakeWS.all.at(-1)!;
+    ws.open();
+    ws.recv(hello([]));
+    expect(c.status).toBe('live');
+    void c.refreshSessions(); // список сессий: ответа нет (канал-зомби)
+    const cmd = ws.last('cmd:session.list')!;
+    expect(cmd).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(15_000 + 1); // таймаут команды (15 с) — раньше первого пульса
+    expect(ws.sent.filter((f) => f['type'] === 'cmd:ping')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10_000 + 1); // промах → переспрос сразу
+    expect(ws.sent.filter((f) => f['type'] === 'cmd:ping')).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(10_000 + 1); // второй промах → рвём
+    expect(c.status).toBe('reconnecting');
+    expect(resets).toEqual(['vps']);
+    vi.stubGlobal('window', undefined);
+  });
+
+  it('hello не пришёл за 10 с: рвём и подключаемся заново (соединение само не оживает), тост — один за обрыв', async () => {
+    const { c, ws } = connected();
+    expect(ws.last('cmd:hello')).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(c.status).toBe('reconnecting');
+    expect(c.lastError).toContain('не отвечает на приветствие');
+    expect(ws.readyState).toBe(3);
+    await vi.advanceTimersByTimeAsync(500);
+    const ws2 = FakeWS.all.at(-1)!;
+    expect(ws2).not.toBe(ws);
+    ws2.open();
+    await vi.advanceTimersByTimeAsync(10_000); // снова тишина: первый тост уже погас (8 с), второго нет
+    expect(c.status).toBe('reconnecting');
+    expect(c.lastError).toBe('');
+    // ответили — снова жив, счётчик обрывов с нуля
+    await vi.advanceTimersByTimeAsync(500);
+    const ws3 = FakeWS.all.at(-1)!;
+    ws3.open();
+    ws3.recv(hello([]));
+    expect(c.status).toBe('live');
+  });
+
+  it('сеть ушла (offline) — рвём сразу; вернулась (online) — подключаемся без ожидания, даже если сокет выглядел живым; локальной среде сеть не нужна', async () => {
+    const win = { listeners: new Map<string, Set<() => void>>(), perimeterIPC: { transportReset: async () => ({ ok: true }) } } as unknown as { listeners: Map<string, Set<() => void>>; addEventListener: (t: string, fn: () => void) => void; removeEventListener: (t: string, fn: () => void) => void; perimeterIPC: unknown };
+    win.addEventListener = (t, fn) => { win.listeners.set(t, new Set(win.listeners.get(t)).add(fn)); };
+    win.removeEventListener = (t, fn) => { win.listeners.get(t)?.delete(fn); };
+    vi.stubGlobal('window', win);
+    const fire = (t: string) => { for (const fn of [...(win.listeners.get(t) ?? [])]) fn(); };
+    const c = new SupervisorClient('vps', 'ws://127.0.0.1:8790');
+    c.connect();
+    const ws = FakeWS.all.at(-1)!;
+    ws.open();
+    ws.recv(hello([]));
+    expect(c.status).toBe('live');
+    fire('offline');
+    expect(c.status).toBe('reconnecting');
+    expect(ws.readyState).toBe(3);
+    expect(FakeWS.all.length).toBe(1); // рвём сразу, новую попытку — по таймеру backoff
+    fire('online');
+    await vi.advanceTimersByTimeAsync(0);
+    const ws2 = FakeWS.all.at(-1)!;
+    expect(ws2).not.toBe(ws);
+    ws2.open();
+    ws2.recv(hello([]));
+    expect(c.status).toBe('live');
+    fire('online'); // сеть сменилась при «живом» сокете — не жаль, рвём
+    expect(c.status).toBe('reconnecting');
+    // локальная среда (stdio без сети): offline её не касается
+    const l = new SupervisorClient('local', 'ws://127.0.0.1:8791');
+    l.connect();
+    const wl = FakeWS.all.at(-1)!;
+    wl.open();
+    wl.recv(hello([]));
+    fire('offline');
+    expect(l.status).toBe('live');
+    l.close();
+    c.close();
+    expect(win.listeners.get('offline')?.size ?? 0).toBe(0);
+    vi.stubGlobal('window', undefined);
   });
 
   it('hello не запрашивает ресинк повторно, пока идёт первый; ошибка транскрипта не даёт тоста', async () => {
@@ -159,7 +280,7 @@ describe('SupervisorClient', () => {
   });
 
   it('команда без связи не висит вечно', async () => {
-    const c = new SupervisorClient();
+    const c = new SupervisorClient('local');
     await expect(c.request({ type: 'cmd:session.list' })).rejects.toThrow('нет связи');
   });
 
@@ -555,7 +676,7 @@ describe('SupervisorClient', () => {
     });
 
     it('onConnect срабатывает на каждое (пере)подключение', () => {
-      const c = new SupervisorClient();
+      const c = new SupervisorClient('local');
       const fn = vi.fn();
       c.onConnect(fn);
       c.connect();
@@ -618,7 +739,7 @@ describe('SupervisorClient', () => {
     it('после hello проекты другой среды НЕ создаются с чужим путём — только предложения по имени', () => {
       store['perimeter:projects:vps'] = JSON.stringify([P('perimeter', '/opt/perimeter'), P('конвейер', '/opt/pipeline')]);
       store['perimeter:env'] = 'local';
-      const c = new SupervisorClient();
+      const c = new SupervisorClient('local');
       c.connect();
       const ws = FakeWS.all.at(-1)!;
       ws.open();

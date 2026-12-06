@@ -28,6 +28,10 @@ contextBridge.exposeInMainWorld('perimeterIPC', {
   transportOpen(connId) {
     return ipcRenderer.invoke('perimeter:transport-open', { connId });
   },
+  /** туннель VPS пересобрать (окно рвёт соединение само: ssh в зомби) → { ok } */
+  transportReset(connId) {
+    return ipcRenderer.invoke('perimeter:transport-reset', { connId });
+  },
   /** кадр (строка JSON) в main — без ответа */
   transportSend(connId, data) {
     if (typeof data === 'string' && data) ipcRenderer.send('perimeter:transport-send', { connId, data });

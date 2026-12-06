@@ -278,6 +278,24 @@ export class ConnectionManager {
     return { ok, status: ok ? 'подключён' : statusText(e.raw, e.conn.enabled) };
   }
 
+  /**
+   * Туннель пересобрать по просьбе окна (соединение молчит: hello/пинг не доходят — сеть пропадала, ssh в зомби).
+   * Локальной среде не нужен. → { ok }
+   */
+  resetTransport(connId) {
+    const e = this.entries.get(connId);
+    if (!e || !e.tunnel) return { ok: false };
+    e.tunnel.reconnect();
+    return { ok: true };
+  }
+
+  /** Все туннели VPS заново — после сна ноутбука (powerMonitor resume): сеть другая, старые ssh могли умереть молча. */
+  resetRemote() {
+    for (const e of this.entries.values()) {
+      if (e.conn.id !== 'local' && e.tunnel) e.tunnel.reconnect();
+    }
+  }
+
   /** Кадр окна в туннель (stdio-транспорт); false — потока нет. */
   sendFrame(connId, data) {
     const e = this.entries.get(String(connId ?? ''));

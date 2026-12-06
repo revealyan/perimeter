@@ -480,6 +480,16 @@ const REQUEST_TIMEOUT_MS = 15_000;
 /** hello должен прийти сразу после соединения; дольше — supervisor отверг его или не отвечает */
 const HELLO_TIMEOUT_MS = 10_000;
 /**
+ * Пульс соединения (06.12: «был инет — пропал — появился, supervisor перестаёт отвечать»): ssh-канал за Nat'ом/VPN
+ * умирает молча — сокет окна «открыт», данные не идут, и только таймауты команд говорят, что связи нет. Пока живы,
+ * шлём cmd:ping каждые 10 с; промах — сразу переспрашиваем, два подряд без ответа (≥ 20 с тишины: supervisor,
+ * читающий большой транскрипт, блокирует цикл на секунды — один промах не повод) — рвём сами и подключаемся
+ * заново, туннель в main пересобираем. Худший случай обнаружения — 30 с после последнего ответа.
+ */
+const PING_MS = 10_000;
+const PING_TIMEOUT_MS = 10_000;
+const PING_MISSES_MAX = 2;
+/**
  * Правка аккаунта: ответ идёт тем же сокетом, что и истории сессий, — через медленный туннель
  * (~150 КБ/с до VPS) он может стоять в очереди за мегабайтами транскриптов. Ждём дольше.
  */
@@ -721,6 +731,14 @@ export class SupervisorClient {
   private helloWait: { id: string; ws: WebSocket; timer: ReturnType<typeof setTimeout>; retried: boolean } | null = null;
   private retryDelay = 500;
   private closed = false;
+  /** пульс текущего сокета (cmd:ping → ack) и счётчик промахов подряд */
+  private pingTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTick: (() => void) | null = null;
+  private pingMisses = 0;
+  /** hello не пришёл подряд столько раз — тост показываем один за обрыв, а не каждые 10 с */
+  private helloMisses = 0;
+  /** слушатели offline/online окна (сеть ушла/вернулась), снятие в close() */
+  private netOff: (() => void) | null = null;
   private pending = new Map<string, { resolve: (r: Reply) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private errorTimer: ReturnType<typeof setTimeout> | null = null;
   private termListeners = new Map<string, Set<(e: TermEvent) => void>>();
@@ -785,6 +803,16 @@ export class SupervisorClient {
       this.status = 'live';
       this.retryDelay = 500;
       this.sendHello(ws, false);
+      // пульс и события сети — только для сред через сеть (VPS): локальный supervisor живёт в pipe/loopback,
+      // там канал не умирает молча (процесс упал — close придёт сам)
+      if (this.environment !== LOCAL) this.startPings(ws);
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !this.netOff && this.environment !== LOCAL) {
+        const off = () => { if (!this.closed && this.status === 'live') this.drop('нет сети', false); };
+        const on = () => { if (!this.closed && this.status !== 'connecting') this.networkBack(); };
+        window.addEventListener('offline', off);
+        window.addEventListener('online', on);
+        this.netOff = () => { window.removeEventListener('offline', off); window.removeEventListener('online', on); };
+      }
       // подписки по termId на сервере живут в соединении — после реконнекта панели подключаются заново
       for (const fn of [...this.connectListeners]) {
         try { fn(); } catch { /* слушатель не роняет транспорт */ }
@@ -801,6 +829,7 @@ export class SupervisorClient {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.stopPings();
       if (this.helloWait?.ws === ws) this.clearHelloWait();
       this.failPending('нет связи с supervisor');
       if (!this.closed) this.reconnect();
@@ -819,8 +848,11 @@ export class SupervisorClient {
     this.clearHelloWait();
     const timer = setTimeout(() => {
       if (this.helloWait?.id !== id || this.ws !== ws) return;
-      // без hello окно показывает кэш и выглядит как «всё пропало» — говорим вслух
-      this.showError('Supervisor не отвечает на приветствие — показан кэш, живых данных нет');
+      // без hello окно показывает кэш и выглядит как «всё пропало» — говорим вслух (один раз за обрыв) и рвём:
+      // соединение, на котором не пришёл hello, дальше само не оживает (канал умер молча)
+      this.helloMisses += 1;
+      if (this.helloMisses === 1) this.showError('Supervisor не отвечает на приветствие — показан кэш, живых данных нет');
+      this.drop('supervisor не отвечает на приветствие');
     }, HELLO_TIMEOUT_MS);
     this.helloWait = { id, ws, timer, retried };
   }
@@ -848,16 +880,81 @@ export class SupervisorClient {
     this.retryDelay = 500;
     const old = this.ws;
     this.ws = null;
+    this.stopPings();
     old?.close();
     this.connect();
+  }
+
+  /**
+   * Соединение мертво, хотя сокет не закрылся (сеть пропадала: ssh-канал молча умер, hello/пинг не доходят):
+   * рвём сами → обычный цикл переподключения. reset — туннель в main пересобираем (иначе переподключимся
+   * в того же зомби: локальный порт слушает, ssh мёртв); локальной среде туннель не нужен.
+   */
+  private drop(reason: string, reset = true): void {
+    const old = this.ws;
+    this.stopPings();
+    this.clearHelloWait();
+    this.ws = null; // onclose старого сокета теперь no-op
+    this.status = 'reconnecting';
+    this.failPending(reason);
+    if (reset && this.environment !== LOCAL) void ipc()?.transportReset?.(this.environment).catch(() => undefined);
+    old?.close();
+    this.reconnect();
+    this.notify();
+  }
+
+  /** Сеть вернулась: «живое» соединение могло умереть молча — рвём и подключаемся сразу, без backoff. */
+  private networkBack(): void {
+    if (this.status === 'live' || this.status === 'reconnecting') this.drop('сеть вернулась — переподключаюсь');
+    if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
+    this.retryDelay = 500;
+    this.connect();
+  }
+
+  /** Пульс: каждые PING_MS — cmd:ping, после промаха — сразу ещё раз; PING_MISSES_MAX подряд без ack — drop(). Ответ сбрасывает счётчик. */
+  private startPings(ws: WebSocket): void {
+    this.stopPings();
+    this.pingMisses = 0;
+    const again = (delay: number) => { if (this.ws === ws) this.pingTimer = setTimeout(tick, delay); };
+    const tick = () => {
+      if (this.ws !== ws) return;
+      this.pingTimer = null; // пинг в полёте: pingNow() не станет дублировать
+      this.request({ type: 'cmd:ping' }, PING_TIMEOUT_MS).then(
+        () => { this.pingMisses = 0; again(PING_MS); },
+        (e: unknown) => {
+          if (this.ws !== ws || (e instanceof CmdError && e.code === 'OFFLINE')) return; // сокет уже закрыт — им и занимается onclose
+          this.pingMisses += 1;
+          if (this.pingMisses >= PING_MISSES_MAX) { this.drop('supervisor не отвечает'); return; }
+          again(0); // первый промах — не ждём интервал, переспрашиваем сейчас
+        },
+      );
+    };
+    this.pingTimer = setTimeout(tick, PING_MS);
+    this.pingTick = tick;
+  }
+
+  private stopPings(): void {
+    if (this.pingTimer) clearTimeout(this.pingTimer);
+    this.pingTimer = null;
+    this.pingTick = null;
+  }
+
+  /** Команда не дождалась ответа на «живом» соединении — не ждём очередного пульса, проверяем линию сразу */
+  private pingNow(): void {
+    if (!this.pingTimer || !this.pingTick) return; // пинг уже в полёте или пульса нет — не дублируем
+    this.pingTimer = null;
+    this.pingTick();
   }
 
   close(): void {
     this.closed = true;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
+    this.netOff?.();
+    this.netOff = null;
     const ws = this.ws;
     this.ws = null; // onclose старого сокета теперь no-op
+    this.stopPings();
     this.clearHelloWait();
     ws?.close();
     this.failPending('клиент закрыт');
@@ -1021,6 +1118,8 @@ export class SupervisorClient {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new CmdError('TIMEOUT', 'supervisor не ответил вовремя'));
+        // «живое» соединение молчит — возможно, канал умер (сеть пропадала): линию проверяем сразу, а не по расписанию
+        if (frame['type'] !== 'cmd:ping') this.pingNow();
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       this.send({ ...frame, id });
@@ -1945,6 +2044,7 @@ export class SupervisorClient {
 
   private onHello(f: Extract<Event, { type: 'event:hello' }>): void {
     this.clearHelloWait();
+    this.helloMisses = 0;
     this.serverVersion = f.server.version;
     this.fromCache = false;
     this.profiles = f.profiles ?? [];

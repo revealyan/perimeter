@@ -10,6 +10,7 @@ const sid = '4265f11d-e860-47ad-9b54-306e22e68390';
 
 const cmdSamples = [
   { v: PROTOCOL_VERSION, ts, id: 'c1', type: 'cmd:hello', lastSeq: { [sid]: 42 } },
+  { v: PROTOCOL_VERSION, ts, id: 'c1p', type: 'cmd:ping' },
   { v: PROTOCOL_VERSION, ts, id: 'c2', type: 'cmd:session.list' },
   { v: PROTOCOL_VERSION, ts, id: 'c3', type: 'cmd:session.new', name: 'прогон', model: 'glm-5.3[1m]' },
   { v: PROTOCOL_VERSION, ts, id: 'c4', type: 'cmd:session.open', sessionId: sid },
