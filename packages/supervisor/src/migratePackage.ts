@@ -9,9 +9,9 @@ import { homedir, hostname, userInfo } from 'node:os';
 import { join, relative } from 'node:path';
 import { create as tarCreate, extract as tarExtract } from 'tar';
 import type { Profile } from './profiles.js';
-import { profileConfigDir } from './profiles.js';
+import { profileConfigDir, settingsEnv } from './profiles.js';
 import type { SessionInfo } from './session/manager.js';
-import { HEAVY_DIRS, accountKind, gitState, isInside } from './migrate.js';
+import { HEAVY_DIRS, accountKind, gitState, isInside, isSecretKey, settingsWithoutSecrets } from './migrate.js';
 import { transcriptPath } from './transcript.js';
 
 export const PACKAGE_FORMAT = 'perimeter-migration';
@@ -53,9 +53,6 @@ export interface Manifest {
   browser: boolean;
   git: { name: string | null; email: string | null } | null;
 }
-
-/** Ключи окружения с секретом — без них аккаунт поедет «без ключа» (на цели вписать). */
-export const isSecretKey = (k: string): boolean => /TOKEN|KEY|SECRET|PASSWORD/i.test(k);
 
 type Run = (cmd: string, args: string[], opts?: { cwd?: string; input?: string }) => Promise<{ code: number | null; stdout: string; stderr: string }>;
 export const runGit: Run = (cmd, args, opts = {}) => new Promise((resolve) => {
@@ -169,13 +166,21 @@ export async function exportPackage(sel: MigrateSelection, d: ExportDeps): Promi
       const { configDir: _c, name: _n, ...rest } = a.profile;
       const env = Object.fromEntries(Object.entries(rest.env ?? {}).filter(([k]) => k !== 'CLAUDE_CONFIG_DIR' && (sel.secrets || !isSecretKey(k))));
       writeFileSync(join(dir, 'profile.json'), JSON.stringify({ ...rest, env }, null, 2), { mode: 0o600 });
-      for (const f of ['settings.json', 'CLAUDE.md']) if (existsSync(join(cfg, f))) cpSync(join(cfg, f), join(dir, f));
+      // settings.json: в его блоке env ключи живут так же, как в env профиля (z.ai: ANTHROPIC_AUTH_TOKEN) — без галки
+      // через тот же фильтр (07.12, panels-1: файл ехал как есть, манифест обещал «без ключей»); битый — без галки не едет
+      const settingsFile = join(cfg, 'settings.json');
+      if (existsSync(settingsFile)) {
+        const text = sel.secrets ? readFileSync(settingsFile, 'utf8') : settingsWithoutSecrets(settingsFile);
+        if (text !== undefined) writeFileSync(join(dir, 'settings.json'), text, { mode: 0o600 });
+      }
+      if (existsSync(join(cfg, 'CLAUDE.md'))) cpSync(join(cfg, 'CLAUDE.md'), join(dir, 'CLAUDE.md'));
       for (const f of ['skills', 'commands', 'agents']) copyOwnDir(join(cfg, f), join(dir, f));
       try {
         const j = JSON.parse(readFileSync(join(cfg, '.claude.json'), 'utf8')) as { mcpServers?: Record<string, unknown> };
         if (j.mcpServers && Object.keys(j.mcpServers).length > 0) writeFileSync(join(dir, 'mcp.json'), JSON.stringify(sel.secrets ? j.mcpServers : {}, null, 2), { mode: 0o600 });
       } catch { /* нет MCP аккаунта */ }
-      const secretIncluded = sel.secrets && Object.keys(env).some(isSecretKey);
+      // ключ едет и в settings.json — манифест говорит о нём тоже (иначе превью «без ключей», а ключ в пакете)
+      const secretIncluded = sel.secrets && [...Object.keys(rest.env ?? {}), ...Object.keys(settingsEnv(cfg))].some(isSecretKey);
       manifest.accounts.push({ name, kind, needsLogin: kind === 'subscription-login', secretIncluded });
     }
     // ─── общие MCP ───

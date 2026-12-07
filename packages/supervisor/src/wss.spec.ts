@@ -455,7 +455,7 @@ describe('аудит WSS', () => {
     c2.close();
   });
 
-  it('висящая карточка разрешения досылается свежему клиенту (hello без lastSeq); ответ двигает сессию дальше', async () => {
+  it('висящая карточка разрешения досылается на hello — и тому, чей lastSeq её покрывает, и свежему клиенту; ответ двигает сессию дальше', async () => {
     const manager = new SessionManager();
     const server = new WssServer(manager, { port: 0, sessionFactory: () => queryLike(async function* (hooks) {
       yield auditInit();
@@ -475,23 +475,116 @@ describe('аудит WSS', () => {
     c1.close();
     await sleep(50);
 
-    // клиент, который карточку уже видел (lastSeq покрывает её) — дубля не получает
+    // клиент, чей lastSeq покрывает карточку (окно переоткрылось из кэша: карточки в кэше нет) — получает её снова:
+    // новый seq (со старым клиент отбросил бы кадр как дубль догона), тот же requestId — дубль снимается по нему.
+    // 07.12: раньше такому клиенту карточку не досылали — сессия «ждёт разрешения» без карточки
     const c3 = await connect(port);
     c3.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'h3', type: 'cmd:hello', lastSeq: { [sid]: req1.seq } });
+    const again = await c3.wait<{ requestId: string; seq: number }>('event:permission.request');
+    expect(again.requestId).toBe(req1.requestId);
+    expect(again.seq).toBe(req1.seq + 1);
     await waitReply(c3, 'h3');
-    expect(c3.frames.filter((f) => 'type' in f && f.type === 'event:permission.request')).toEqual([]);
+    expect(c3.frames.filter((f) => 'type' in f && f.type === 'event:permission.request')).toHaveLength(1);
 
-    // свежий клиент (перезапуск приложения): lastSeq пустой — карточку получает с исходным seq
+    // свежий клиент (перезапуск приложения): lastSeq пустой — карточка приходит и ему (следующим seq)
     const c2 = await connect(port);
     c2.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'h2', type: 'cmd:hello', lastSeq: {} });
     const req2 = await c2.wait<{ requestId: string; seq: number }>('event:permission.request');
     expect(req2.requestId).toBe(req1.requestId);
-    expect(req2.seq).toBe(req1.seq);
+    expect(req2.seq).toBe(again.seq + 1);
     c2.send({ v: PROTOCOL_VERSION, ts: Date.now(), sessionId: sid, id: 'p1', type: 'cmd:permission.respond', requestId: req2.requestId, behavior: 'allow' });
     const done = await c2.wait<{ result?: string }>('event:turn.result');
     expect(done.result).toBe('allow');
     c2.close();
     c3.close();
+  });
+
+  it('hello с lastSeq = seq карточки → карточка пришла; подключённый клиент получает тот же дубль без дыры в seq; после ответа hello её не шлёт', async () => {
+    const manager = new SessionManager();
+    const server = new WssServer(manager, { port: 0, sessionFactory: () => queryLike(async function* (hooks) {
+      yield auditInit();
+      const r = await hooks.canUseTool('Bash', { command: 'rm -rf dist' });
+      yield { type: 'result', subtype: 'success', result: r.behavior } as SdkMsg;
+      await sleep(1500);
+    }) });
+    const port = await server.start();
+    running.push(() => server.stop());
+
+    const c1 = await connect(port);
+    c1.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'h1', type: 'cmd:hello', lastSeq: {} });
+    await c1.wait('event:hello');
+    c1.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'n1', type: 'cmd:session.new' });
+    const req1 = await c1.wait<{ requestId: string; seq: number; sessionId: string }>('event:permission.request');
+    const sid = req1.sessionId;
+    await waitReply(c1, 'n1');
+    const before = framesOf(c1, sid).map((f) => f.seq);
+
+    // окно переоткрылось из кэша: lastSeq кэша покрывает карточку, а самой карточки в кэше нет
+    const c2 = await connect(port);
+    c2.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'h2', type: 'cmd:hello', lastSeq: { [sid]: req1.seq } });
+    const again = await c2.wait<{ requestId: string; seq: number }>('event:permission.request');
+    expect(again.requestId).toBe(req1.requestId);
+    expect(again.seq).toBe(req1.seq + 1);
+    await waitReply(c2, 'h2');
+    // от сессии не пришло ничего, кроме карточки: догон пуст (клиент ничего не пропустил), дублей нет
+    expect(framesOf(c2, sid).map((f) => [f.seq, f.type])).toEqual([[again.seq, 'event:permission.request']]);
+
+    // первый клиент (всё ещё подключён) получил тот же кадр — поток сессии без дыр и строго восходящий
+    for (let i = 0; i < 100 && framesOf(c1, sid).length <= before.length; i++) await sleep(20);
+    const seqs1 = framesOf(c1, sid).map((f) => f.seq);
+    expect(seqs1).toEqual([...before, again.seq]);
+    for (let i = 1; i < seqs1.length; i++) expect(seqs1[i]).toBe(seqs1[i - 1]! + 1);
+
+    // следующий hello (lastSeq покрывает уже и перевод) — карточка приходит ещё раз, следующим номером
+    const c3 = await connect(port);
+    c3.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'h3', type: 'cmd:hello', lastSeq: { [sid]: again.seq } });
+    const again2 = await c3.wait<{ requestId: string; seq: number }>('event:permission.request');
+    expect(again2.requestId).toBe(req1.requestId);
+    expect(again2.seq).toBe(again.seq + 1);
+
+    // ответили (с третьего клиента) → карточка снята, ход дошёл до итога
+    c3.send({ v: PROTOCOL_VERSION, ts: Date.now(), sessionId: sid, id: 'p1', type: 'cmd:permission.respond', requestId: req1.requestId, behavior: 'allow' });
+    const done = await c3.wait<{ result?: string }>('event:turn.result');
+    expect(done.result).toBe('allow');
+
+    // после ответа hello карточку не досылает
+    const c4 = await connect(port);
+    c4.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'h4', type: 'cmd:hello', lastSeq: { [sid]: Math.max(...framesOf(c3, sid).map((f) => f.seq)) } });
+    await waitReply(c4, 'h4');
+    await sleep(100);
+    expect(framesOf(c4, sid)).toEqual([]);
+    c1.close(); c2.close(); c3.close(); c4.close();
+  });
+
+  it('RESYNC_NEEDED (дыра глубже буфера): висящая карточка всё равно досылается — транскрипт её не содержит', async () => {
+    const manager = new SessionManager();
+    const server = new WssServer(manager, { port: 0, ringCapacity: 4, sessionFactory: () => queryLike(async function* (hooks) {
+      yield auditInit();
+      for (let i = 0; i < 10; i++) {
+        yield { type: 'assistant', message: { id: `m${i}`, content: [{ type: 'text', text: `${i}` }] } } as SdkMsg;
+      }
+      const r = await hooks.canUseTool('Bash', { command: 'rm -rf dist' });
+      yield { type: 'result', subtype: 'success', result: r.behavior } as SdkMsg;
+      await sleep(1500);
+    }) });
+    const port = await server.start();
+    running.push(() => server.stop());
+
+    const c1 = await connect(port);
+    c1.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'h1', type: 'cmd:hello', lastSeq: {} });
+    await c1.wait('event:hello');
+    c1.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'n1', type: 'cmd:session.new' });
+    const req1 = await c1.wait<{ requestId: string; seq: number; sessionId: string }>('event:permission.request');
+    c1.close();
+
+    const c2 = await connect(port);
+    c2.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'h2', type: 'cmd:hello', lastSeq: { [req1.sessionId]: 0 } });
+    const err = await c2.wait<{ code?: string }>('event:error');
+    expect(err.code).toBe('RESYNC_NEEDED');
+    const again = await c2.wait<{ requestId: string; seq: number }>('event:permission.request');
+    expect(again.requestId).toBe(req1.requestId);
+    expect(again.seq).toBeGreaterThan(req1.seq);
+    c2.close();
   });
 
   it('после рестарта клиент «впереди» сервера (персист отстал) → RESYNC_NEEDED; неизвестные сессии игнорируются', async () => {
@@ -563,7 +656,7 @@ describe('аудит WSS: транскрипты и профили', () => {
     c.close();
   });
 
-  it('cmd:ping → пустой ack (пульс соединения: окно проверяет, что канал живой)', async () => {
+  it('ack на hello объявляет возможности (features: ping) — клиент пускает пульс только по нему; cmd:ping → пустой ack', async () => {
     const cfg = mkdtempSync(join(tmpdir(), 'cc-cfg-')); tmpDirs.push(cfg);
     const manager = new SessionManager();
     const server = new WssServer(manager, {
@@ -575,7 +668,13 @@ describe('аудит WSS: транскрипты и профили', () => {
     running.push(() => server.stop());
     const c = await connect(port);
     c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'h', type: 'cmd:hello', lastSeq: {} });
-    await waitReply(c, 'h');
+    // ack на hello — последним кадром рукопожатия: после event:hello, догона и карточек
+    const h = await waitReply(c, 'h');
+    expect(h.ok).toBe(true);
+    expect(h.data).toEqual({ features: ['ping'] });
+    expect(c.frames.at(-1)).toMatchObject({ id: 'h', ok: true });
+    // до этого от сервера пришёл только event:hello
+    expect(c.frames.slice(0, -1).map((f) => ('type' in f ? f.type : f.id))).toEqual(['event:hello']);
     c.send({ v: PROTOCOL_VERSION, ts: Date.now(), id: 'p1', type: 'cmd:ping' });
     const p = await waitReply(c, 'p1');
     expect(p.ok).toBe(true);

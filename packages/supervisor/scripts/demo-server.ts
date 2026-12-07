@@ -448,6 +448,8 @@ process.env['FAKE_SETUP_AUTO'] ??= '1';
 const manager = new DemoSessionManager(0);
 const server = new WssServer(manager, {
   port, host: '127.0.0.1', profiles, projects, git: demoGit,
+  // стенд: страница окна идёт с vite (Origin http://localhost:5173) — в продукте чужие Origin закрываются (1008)
+  devOrigins: true,
   // данные стенда (журнал, переезд) — во временной папке стенда, не в настоящем ~/.perimeter
   dataPaths: { thinkingFile: join(root, 'thinking.log'), rbProfileDir: join(root, 'rb-profile') },
   sessionFactory: (sess, id) => scriptedFactory(sess, id),

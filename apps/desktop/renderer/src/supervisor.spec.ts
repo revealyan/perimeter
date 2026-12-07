@@ -30,6 +30,7 @@ vi.stubGlobal('WebSocket', FakeWS);
 vi.stubGlobal('requestAnimationFrame', () => 0);
 
 const { SupervisorClient, computeSyncSuggestions } = await import('./supervisor');
+const { groupSessions } = await import('./lib/sessionGroups');
 const { retryPrompt, turnFailed } = await import('./lib/feedModel');
 
 const S1 = '11111111-1111-4111-8111-111111111111';
@@ -110,6 +111,10 @@ describe('SupervisorClient', () => {
     ws.recv(hello([]));
     expect(c.status).toBe('live');
     await vi.advanceTimersByTimeAsync(10_000);
+    // ack на hello ещё не пришёл — пульса нет: пустой ack не говорит, что сервер знает cmd:ping
+    expect(ws.sent.filter((f) => f['type'] === 'cmd:ping')).toEqual([]);
+    ws.recv(ack(ws.last('cmd:hello')!['id'], { features: ['ping'] }));
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(ws.last('cmd:ping')).toBeTruthy();
     ws.recv(ack(ws.last('cmd:ping')!['id']));
     await vi.advanceTimersByTimeAsync(10_000);
@@ -137,6 +142,65 @@ describe('SupervisorClient', () => {
     vi.stubGlobal('window', undefined);
   });
 
+  it('старый supervisor (≤ 0.3.16): в ack на hello нет features — пульс не шлётся, соединение живёт, туннель не пересобирается (07.12)', async () => {
+    const resets: string[] = [];
+    vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {}, perimeterIPC: { transportReset: async (id: string) => { resets.push(id); return { ok: true }; } } });
+    const c = new SupervisorClient('vps', 'ws://127.0.0.1:8790');
+    c.connect();
+    const ws = FakeWS.all.at(-1)!;
+    ws.open();
+    ws.recv(hello([]));
+    ws.recv(ack(ws.last('cmd:hello')!['id'])); // пустой ack — как у сервера ≤ 0.3.16 (он же выбрасывает cmd:ping молча)
+    expect(c.status).toBe('live');
+    // сервер молчит минуту: раньше пульс на 30-й секунде рвал соединение — и так бесконечно, пока сервер не обновится
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(ws.sent.filter((f) => f['type'] === 'cmd:ping')).toEqual([]);
+    expect(c.status).toBe('live');
+    expect(FakeWS.all.length).toBe(1);
+    expect(resets).toEqual([]);
+    // команды — как до пульса: таймаут команды не запускает пинг, линии он не трогает
+    void c.refreshSessions();
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(ws.sent.filter((f) => f['type'] === 'cmd:ping')).toEqual([]);
+    expect(c.status).toBe('live');
+    expect(resets).toEqual([]);
+    vi.stubGlobal('window', undefined);
+  });
+
+  it('пульс стартует по ack на hello с features (и по нему же после повторного hello), не по открытию сокета; локальной среде — никогда', async () => {
+    const c = new SupervisorClient('vps', 'ws://127.0.0.1:8790');
+    c.connect();
+    const ws = FakeWS.all.at(-1)!;
+    ws.open();
+    // сервер отверг первый hello (SCHEMA) → повтор без lastSeq; возможности читаются из ack повторного
+    const first = ws.last('cmd:hello')!;
+    ws.recv({ id: first['id'], ok: false, code: 'SCHEMA', message: 'lastSeq: неотрицательное' });
+    const second = ws.last('cmd:hello')!;
+    expect(second).not.toBe(first);
+    ws.recv(hello([]));
+    ws.recv(ack(first['id'], { features: ['ping'] })); // ack отвергнутого hello — не наш
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(ws.sent.filter((f) => f['type'] === 'cmd:ping')).toEqual([]);
+    // ack на hello идёт по туннелю за догоном: пока его нет — пульса нет
+    ws.recv(ack(second['id'], { features: ['ping'] }));
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(ws.sent.filter((f) => f['type'] === 'cmd:ping')).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ws.sent.filter((f) => f['type'] === 'cmd:ping')).toHaveLength(1);
+    c.close();
+    // локальная среда: сервер объявил ping, но pipe/loopback не умирает молча — пульса нет
+    const l = new SupervisorClient('local', 'ws://127.0.0.1:8791');
+    l.connect();
+    const wl = FakeWS.all.at(-1)!;
+    wl.open();
+    wl.recv(hello([]));
+    wl.recv(ack(wl.last('cmd:hello')!['id'], { features: ['ping'] }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(wl.sent.filter((f) => f['type'] === 'cmd:ping')).toEqual([]);
+    expect(l.status).toBe('live');
+    l.close();
+  });
+
   it('команда не дождалась ответа на «живом» линии — пинг уходит сразу (не ждём интервал); два промаха — рвём', async () => {
     const resets: string[] = [];
     vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {}, perimeterIPC: { transportReset: async (id: string) => { resets.push(id); return { ok: true }; } } });
@@ -145,6 +209,7 @@ describe('SupervisorClient', () => {
     const ws = FakeWS.all.at(-1)!;
     ws.open();
     ws.recv(hello([]));
+    ws.recv(ack(ws.last('cmd:hello')!['id'], { features: ['ping'] }));
     expect(c.status).toBe('live');
     void c.refreshSessions(); // список сессий: ответа нет (канал-зомби)
     const cmd = ws.last('cmd:session.list')!;
@@ -514,6 +579,32 @@ describe('SupervisorClient', () => {
     expect(c.sessions.get(S1)!.items.length).toBe(1);
   });
 
+  it('досланная на hello карточка (перевыпуск: новый seq, тот же requestId) — без дубля в карточках и «Ждут тебя», порядок в сайдбаре назад не двигает (07.12)', () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'waiting_permission', needs: 'разрешение: Bash' }]));
+    const v = c.sessions.get(S1)!;
+    const card = (seq: number) => ({ type: 'event:permission.request', sessionId: S1, seq, requestId: 'r1', toolName: 'Bash', input: { command: 'rm -rf dist' }, ts: 1000 });
+    ws.recv(card(3));
+    expect(v.permissions.map((p) => p.requestId)).toEqual(['r1']);
+    // окно переоткрылось из кэша: lastSeq покрывает карточку, а её нет — сервер переводит её новым seq;
+    // следующий hello (обрыв сети) — ещё раз: дубль по requestId снимается, время «ждёт» — исходного запроса
+    ws.recv(card(4));
+    ws.recv(card(5));
+    expect(v.permissions.map((p) => [p.requestId, p.at])).toEqual([['r1', 1000]]);
+    expect(v.items).toEqual([]); // карточка — не строка ленты, дублей там нет
+    expect(groupSessions(c.sessions.values()).groups.filter((g) => g.id === 'waiting').flatMap((g) => g.sessions.map((s) => s.id))).toEqual([S1]);
+    // после карточки сессию трогали позже (параллельную карточку ответили с другого окна) — перевод старой не уводит её вниз
+    ws.recv({ type: 'event:permission.result', sessionId: S1, seq: 6, requestId: 'r2', behavior: 'deny', ts: 5000 });
+    expect(v.lastActivity).toBe(5000);
+    ws.recv(card(7));
+    expect(v.lastActivity).toBe(5000);
+    expect(v.sortAt).toBe(5000);
+    // впервые пришедшая карточка — как любое событие: сессия поднимается
+    ws.recv({ type: 'event:permission.request', sessionId: S1, seq: 8, requestId: 'r3', toolName: 'Edit', input: {}, ts: 9000 });
+    expect(v.lastActivity).toBe(9000);
+    expect(v.permissions.map((p) => p.requestId)).toEqual(['r1', 'r3']);
+  });
+
   it('«Всегда» — правило в формате SDK PermissionUpdate[]', () => {
     const { c, ws } = connected();
     ws.recv(hello([{ id: S1, name: 'a', state: 'waiting_permission' }]));
@@ -544,6 +635,34 @@ describe('SupervisorClient', () => {
     ws.onclose?.();
     vi.advanceTimersByTime(20_000);
     expect(FakeWS.all.length).toBe(1);
+  });
+
+  it('сервер закрыл соединение кодом 1008 (чужой Origin): тост один на серию отказов, повтор — не чаще раза в 10 с', async () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'idle' }]));
+    const bye = (w: FakeWS) => { w.readyState = 3; (w.onclose as (ev: { code: number }) => void)({ code: 1008 }); };
+    bye(ws);
+    expect(c.status).toBe('reconnecting');
+    expect(c.lastError).toContain('1008');
+    // каждый open сбрасывал паузу на 500 мс — отвергнутое окно переспрашивало дважды в секунду
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(FakeWS.all.length).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FakeWS.all.length).toBe(2);
+    const ws2 = FakeWS.all.at(-1)!;
+    ws2.open();
+    await vi.advanceTimersByTimeAsync(1000);
+    bye(ws2);
+    expect(c.lastError).toBe(''); // первый тост погас (8 с), второй за ту же серию не показываем
+    // сервер принял — статус «без отказов» с нуля: новый отказ снова вслух
+    await vi.advanceTimersByTimeAsync(10_000);
+    const ws3 = FakeWS.all.at(-1)!;
+    expect(FakeWS.all.length).toBe(3);
+    ws3.open();
+    ws3.recv(hello([]));
+    expect(c.status).toBe('live');
+    bye(ws3);
+    expect(c.lastError).toContain('1008');
   });
 
   it('обрыв → reconnecting → новый сокет с lastSeq', () => {

@@ -15,6 +15,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnProcAuto, type TermBackendPref, type TermProc } from './panels/terminal.js';
 import type { RbSubscriber } from './panels/rbrowser.js';
+import { ACCOUNT_CRED_ENV } from './profiles.js';
 
 /** Что из базовой папки Claude Code делим с новым аккаунтом симлинками (тяжёлое общее). settings.json — НЕТ: там может быть шлюз. */
 export const SHARED_ITEMS = ['plugins', 'skills', 'commands', 'agents'] as const;
@@ -177,7 +178,7 @@ function planLabel(s: string): string {
 export function loginEnv(configDir: string | undefined, base: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) if (v !== undefined) env[k] = v;
-  for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_OAUTH_TOKEN']) delete env[k];
+  for (const k of ACCOUNT_CRED_ENV) delete env[k];
   if (configDir) env['CLAUDE_CONFIG_DIR'] = configDir;
   else delete env['CLAUDE_CONFIG_DIR'];
   // браузер Claude Code не открывает: страница входа откроется во вкладке браузера на сервере

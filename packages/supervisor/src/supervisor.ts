@@ -207,6 +207,8 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
     rbrowser,
     port: opts.port,
     ...(opts.host !== undefined ? { host: opts.host } : {}),
+    // окно из исходников грузится с vite (Origin http://localhost:5173): его пускает только явный флаг запуска
+    devOrigins: process.env['PERIMETER_DEV_ORIGINS'] === '1',
     ...(opts.ringCapacity !== undefined ? { ringCapacity: opts.ringCapacity } : {}),
     thinking,
     profiles,

@@ -1,7 +1,7 @@
 // Клиент supervisor'а в рендерере: WSS, реконнект с догоном по lastSeq,
 // дедупликация по seq, живые карточки разрешений, запросы с ответом (ack/err по id).
 
-import { PROTOCOL_VERSION, parseFrame, sanitizeLastSeq, type CustomModel, type EffortLevel, type Event, type ModelInfoFrame, type SessionRuntime, type StorageInfoFrame, type UsageInfo, type Inventory, type EnvProbe } from '@perimeter/protocol';
+import { PROTOCOL_VERSION, helloFeatures, parseFrame, sanitizeLastSeq, type CustomModel, type EffortLevel, type Event, type ModelInfoFrame, type SessionRuntime, type StorageInfoFrame, type UsageInfo, type Inventory, type EnvProbe } from '@perimeter/protocol';
 export type { UsageInfo, UsageWindow } from '@perimeter/protocol';
 import {
   parseFsList, parseFsRead, parseGitStatus, parseNetPorts, parseTermInfo, parseTermList,
@@ -485,10 +485,17 @@ const HELLO_TIMEOUT_MS = 10_000;
  * шлём cmd:ping каждые 10 с; промах — сразу переспрашиваем, два подряд без ответа (≥ 20 с тишины: supervisor,
  * читающий большой транскрипт, блокирует цикл на секунды — один промах не повод) — рвём сами и подключаемся
  * заново, туннель в main пересобираем. Худший случай обнаружения — 30 с после последнего ответа.
+ * Пускаем пульс только серверу, который объявил 'ping' в ack на hello (07.12): supervisor ≤ 0.3.16 выбрасывал
+ * незнакомую команду молча — окно, обновившееся раньше сервера, рвало соединение каждые 30 с.
  */
 const PING_MS = 10_000;
 const PING_TIMEOUT_MS = 10_000;
 const PING_MISSES_MAX = 2;
+/**
+ * Сервер закрыл соединение кодом 1008 (чужой Origin — окно из исходников против сервера в продукте, сборки не
+ * сходятся): пауза перед повтором вместо обычных 500 мс.
+ */
+const ORIGIN_REFUSED_RETRY_MS = 10_000;
 /**
  * Правка аккаунта: ответ идёт тем же сокетом, что и истории сессий, — через медленный туннель
  * (~150 КБ/с до VPS) он может стоять в очереди за мегабайтами транскриптов. Ждём дольше.
@@ -729,6 +736,10 @@ export class SupervisorClient {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   /** рукопожатие в полёте: id команды и будильник «supervisor не отвечает на hello» (по сокету) */
   private helloWait: { id: string; ws: WebSocket; timer: ReturnType<typeof setTimeout>; retried: boolean } | null = null;
+  /** id последнего отправленного hello: его ack (приходит после event:hello и догона) объявляет возможности сервера */
+  private helloId: string | null = null;
+  /** сервер закрыл соединение по политике (1008 — чужой Origin): тост уже показан, пока hello не пройдёт заново */
+  private originRefused = false;
   private retryDelay = 500;
   private closed = false;
   /** пульс текущего сокета (cmd:ping → ack) и счётчик промахов подряд */
@@ -803,9 +814,9 @@ export class SupervisorClient {
       this.status = 'live';
       this.retryDelay = 500;
       this.sendHello(ws, false);
-      // пульс и события сети — только для сред через сеть (VPS): локальный supervisor живёт в pipe/loopback,
-      // там канал не умирает молча (процесс упал — close придёт сам)
-      if (this.environment !== LOCAL) this.startPings(ws);
+      // пульс — по ack на hello (onHelloAck): пустой ack старого supervisor'а ещё не значит, что он знает cmd:ping.
+      // События сети — только для сред через сеть (VPS): локальный supervisor живёт в pipe/loopback, там канал
+      // не умирает молча (процесс упал — close придёт сам)
       if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !this.netOff && this.environment !== LOCAL) {
         const off = () => { if (!this.closed && this.status === 'live') this.drop('нет сети', false); };
         const on = () => { if (!this.closed && this.status !== 'connecting') this.networkBack(); };
@@ -826,12 +837,22 @@ export class SupervisorClient {
       else hello();
     };
     ws.onmessage = (ev) => { if (this.ws === ws) this.handle(String(ev.data)); };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (this.ws !== ws) return;
       this.ws = null;
       this.stopPings();
       if (this.helloWait?.ws === ws) this.clearHelloWait();
       this.failPending('нет связи с supervisor');
+      // сервер закрыл по политике (1008: Origin этого окна для него чужой — сборки окна и supervisor не сходятся):
+      // каждый open сбрасывает паузу на 500 мс — без этой правки переспрашивали бы дважды в секунду и заполняли
+      // журнал сервера; вслух — один раз, пока hello не пройдёт
+      if ((ev as { code?: number } | undefined)?.code === 1008) {
+        this.retryDelay = ORIGIN_REFUSED_RETRY_MS;
+        if (!this.originRefused) {
+          this.originRefused = true;
+          this.showError(`Supervisor отклоняет подключение (код 1008): Origin ${typeof location !== 'undefined' ? location.origin : '?'} для него чужой — сборки окна и supervisor не сходятся`);
+        }
+      }
       if (!this.closed) this.reconnect();
     };
     ws.onerror = () => { /* close последует */ };
@@ -845,6 +866,7 @@ export class SupervisorClient {
   private sendHello(ws: WebSocket, retried: boolean): void {
     const lastSeq = retried ? {} : sanitizeLastSeq(Object.fromEntries(this.lastSeq));
     const id = this.send({ type: 'cmd:hello', lastSeq });
+    this.helloId = id;
     this.clearHelloWait();
     const timer = setTimeout(() => {
       if (this.helloWait?.id !== id || this.ws !== ws) return;
@@ -860,6 +882,17 @@ export class SupervisorClient {
   private clearHelloWait(): void {
     if (this.helloWait) clearTimeout(this.helloWait.timer);
     this.helloWait = null;
+  }
+
+  /**
+   * Пульс — только серверу, который объявил 'ping' в ack на hello (features): supervisor ≤ 0.3.16 отвечает на
+   * незнакомую команду молчанием, и пульс против него два промаха считал линией мёртвой — рвал соединение каждые
+   * 30 с и пересобирал туннель (07.12: окно обновилось, сервер ждал конца ходов). Нет features — как до пульса.
+   */
+  private onHelloAck(data: unknown): void {
+    if (this.environment === LOCAL) return; // pipe/loopback: канал не умирает молча
+    if (helloFeatures(data).includes('ping') && this.ws?.readyState === WebSocket.OPEN) this.startPings(this.ws);
+    else this.stopPings();
   }
 
   private reconnect(): void {
@@ -956,6 +989,7 @@ export class SupervisorClient {
     this.ws = null; // onclose старого сокета теперь no-op
     this.stopPings();
     this.clearHelloWait();
+    this.helloId = null;
     ws?.close();
     this.failPending('клиент закрыт');
     // иначе выключенное подключение так и числилось бы «на связи»
@@ -1959,6 +1993,11 @@ export class SupervisorClient {
         if (!w.retried) this.sendHello(w.ws, true);
         return;
       }
+      // ack на hello (идёт после event:hello и догона): сервер объявляет, что умеет; нет features — старый сервер
+      if (f.ok && f.id === this.helloId) {
+        this.helloId = null;
+        this.onHelloAck(f.data);
+      }
       const p = this.pending.get(f.id);
       if (p) {
         this.pending.delete(f.id);
@@ -2045,6 +2084,7 @@ export class SupervisorClient {
   private onHello(f: Extract<Event, { type: 'event:hello' }>): void {
     this.clearHelloWait();
     this.helloMisses = 0;
+    this.originRefused = false;
     this.serverVersion = f.server.version;
     this.fromCache = false;
     this.profiles = f.profiles ?? [];
@@ -2139,8 +2179,12 @@ export class SupervisorClient {
       if ((e.type !== 'event:error' || e.seq > 0) && e.seq >= 0) this.lastSeq.set(sid, Math.max(e.seq, this.lastSeq.get(sid) ?? 0));
     }
     const s = this.ensure(sid, sid.slice(0, 8));
-    // сон и пробуждение без хода — не активность: иначе остывшая/разбуженная сессия прыгает наверх списка
-    if (e.type !== 'event:session.state' || !isQuietState(s.state, e.state)) s.lastActivity = e.ts || Date.now();
+    // сон и пробуждение без хода — не активность: иначе остывшая/разбуженная сессия прыгает наверх списка;
+    // карточка разрешения, досланная на hello (перевыпуск старого запроса: новый seq, тот же requestId), несёт
+    // время того запроса — назад порядок в сайдбаре не двигает
+    if (e.type !== 'event:session.state' || !isQuietState(s.state, e.state)) {
+      s.lastActivity = e.type === 'event:permission.request' ? Math.max(s.lastActivity, e.ts || Date.now()) : e.ts || Date.now();
+    }
 
     switch (e.type) {
       case 'event:session.state':

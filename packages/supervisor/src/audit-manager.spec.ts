@@ -248,6 +248,38 @@ describe('аудит: pending-разрешения', () => {
     expect(m.get(id)?.state).not.toBe('waiting_permission');
     expect(m.pendingPermissionFrames(id)).toEqual([]);
   });
+
+  it('перевыпуск висящей карточки: следующий seq без дыры, тот же requestId и время, всем подписчикам; после ответа перевыпускать нечего', async () => {
+    const m = new SessionManager();
+    const events: Event[] = [];
+    m.subscribe((e) => events.push(e));
+    const id = m.create({
+      factory: mock(async function* (hooks) {
+        yield initMsg();
+        void hooks.canUseTool('Bash', { command: 'x' });
+        await sleep(400);
+      }),
+    });
+    await sleep(30);
+    expect(m.get(id)?.state).toBe('waiting_permission');
+    const req = events.find((e): e is Extract<Event, { type: 'event:permission.request' }> => e.type === 'event:permission.request')!;
+    const last = m.seqLast(id)!;
+
+    expect(m.reissuePendingPermissions(id)).toBe(1);
+    const again = events.at(-1)!;
+    expect(again).toMatchObject({ type: 'event:permission.request', sessionId: id, requestId: req.requestId, ts: req.ts });
+    expect(again.seq).toBe(last + 1);
+    expect(m.seqLast(id)).toBe(last + 1);
+    expect(m.get(id)?.state).toBe('waiting_permission');
+    expect(m.reissuePendingPermissions('00000000-0000-4000-8000-000000000000')).toBe(0);
+
+    m.respondPermission(id, req.requestId, 'allow');
+    expect(m.pendingPermissionFrames(id)).toEqual([]);
+    expect(m.reissuePendingPermissions(id)).toBe(0);
+    await sleep(50);
+    // в потоке две карточки — исходная и перевод; после ответа переводов больше нет
+    expect(events.filter((e) => e.type === 'event:permission.request').map((e) => e.seq)).toEqual([req.seq, again.seq]);
+  });
 });
 
 describe('аудит: рестарт supervisor\'а', () => {

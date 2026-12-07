@@ -2,8 +2,8 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { applyProfile, ProfileRegistry } from './profiles.js';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { applyProfile, ProfileRegistry, profileFromTemplate } from './profiles.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -146,6 +146,39 @@ describe('applyProfile', () => {
 
   it('без профиля — база как есть', () => {
     expect(applyProfile(undefined, { model: 'sonnet' })).toEqual({ model: 'sonnet' });
+  });
+});
+
+describe('applyProfile: креды службы — только её аккаунту (07.12, engine-1)', () => {
+  // у службы креды заданы окружением процесса (Environment= в юните, ANTHROPIC_API_KEY из shell); значения фиктивные
+  const SERVICE: Record<string, string> = { ANTHROPIC_API_KEY: 'service-key', ANTHROPIC_BASE_URL: 'https://service-gateway.example', ANTHROPIC_CUSTOM_HEADERS: 'x-service: 1' };
+  const KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN'];
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    for (const k of KEYS) { saved[k] = process.env[k]; if (SERVICE[k] === undefined) delete process.env[k]; else process.env[k] = SERVICE[k]!; }
+  });
+  afterEach(() => {
+    for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  });
+
+  it('профиль-шлюз: в env процесса только токен профиля — ключ, адрес и заголовки службы не наследуются', () => {
+    const r = applyProfile(profileFromTemplate({ name: 'gw', template: 'custom', baseUrl: 'https://gw.example/api', apiKey: 'profile-token' }), {});
+    expect(r.env).toMatchObject({ ANTHROPIC_AUTH_TOKEN: 'profile-token', ANTHROPIC_BASE_URL: 'https://gw.example/api' });
+    expect(r.env).not.toHaveProperty('ANTHROPIC_API_KEY'); // иначе CLI шлёт оба заголовка: x-api-key службы на чужой шлюз
+    expect(r.env).not.toHaveProperty('ANTHROPIC_CUSTOM_HEADERS');
+    expect(Object.keys(r.env ?? {}).map((k) => k.toUpperCase())).toContain('PATH'); // остальное окружение процесса — как раньше
+  });
+
+  it('профиль «ключ Anthropic» без своего адреса — без чужого ANTHROPIC_BASE_URL: ключ уходит в Anthropic, не на шлюз службы', () => {
+    const r = applyProfile(profileFromTemplate({ name: 'anth', template: 'anthropic', apiKey: 'profile-key' }), {});
+    expect(r.env).toMatchObject({ ANTHROPIC_API_KEY: 'profile-key' });
+    expect(r.env).not.toHaveProperty('ANTHROPIC_BASE_URL');
+    expect(r.env).not.toHaveProperty('ANTHROPIC_CUSTOM_HEADERS');
+  });
+
+  it('сессия без профиля и аккаунт supervisor’а (default без своего env) наследуют окружение целиком, как раньше', () => {
+    expect(applyProfile(undefined, {})).toEqual({}); // SDK сам мёржит с process.env
+    expect(applyProfile(new ProfileRegistry([]).get('default'), {}).env).toMatchObject(SERVICE);
   });
 });
 

@@ -90,6 +90,31 @@ describe('кэш подключения', () => {
     expect(c.sessions.get(S1)!.items.map((i) => i.id)).toEqual(['t0', 'i5', 'i6']);
   });
 
+  it('окно переоткрылось из кэша: сессия ждёт разрешения, карточки в кэше нет — досланная сервером карточка (новый seq) встаёт на место, лента не тронута (07.12)', async () => {
+    meta = {
+      savedAt: 1, activeId: S1, profiles: [], projects: [], storage: null,
+      sessions: [{ id: S1, name: 'ждёт', state: 'waiting_permission', needs: 'разрешение: Bash', lastActivity: 1000 }],
+    };
+    const c = new SupervisorClient('vps', 'ws://x');
+    c.connect();
+    const ws = FakeWS.all.at(-1)!;
+    ws.open();
+    await flush();
+    // hello уносит seq кэша — он покрывает и карточку (карточки в кэше не хранятся)
+    expect(ws.all('cmd:hello')[0]!['lastSeq']).toEqual({ [S1]: 5 });
+    expect(c.sessions.get(S1)!.permissions).toEqual([]);
+    ws.recv(hello([{ id: S1, name: 'ждёт', state: 'waiting_permission', needs: 'разрешение: Bash' }]));
+    const card = { type: 'event:permission.request', sessionId: S1, seq: 6, requestId: 'r1', toolName: 'Bash', input: { command: 'rm -rf dist' }, ts: 900 };
+    ws.recv(card);
+    ws.recv({ ...card, seq: 7 }); // следующий hello (обрыв сети) — сервер переводит карточку снова: дубль снимается
+    await flush();
+    const v = c.sessions.get(S1)!;
+    expect(v.permissions.map((p) => [p.requestId, p.at])).toEqual([['r1', 900]]);
+    expect(v.state).toBe('waiting_permission');
+    expect(v.items.map((i) => i.id)).toEqual(['t0', 'i5']);
+    expect(ws.all('cmd:transcript.get')).toHaveLength(0);
+  });
+
   it('догон пришёл раньше, чем прочиталась лента из кэша, — склейка без дублей', () => {
     const merged = mergeCachedFeed({ lastSeq: 5, savedAt: 1, items: [{ id: 'i4' }, { id: 'i5' }] }, [{ id: 'i5' }, { id: 'i6' }, { id: 'u1' }]);
     expect(merged.map((i) => i.id)).toEqual(['i4', 'i5', 'i6', 'u1']);

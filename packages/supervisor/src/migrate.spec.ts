@@ -77,6 +77,17 @@ describe('переезд: опись', () => {
     writeFileSync(join(own, '.credentials.json'), '{}');
     expect(accountInventory({ name: 'c', configDir: own }, 'c', base).kind).toBe('subscription-login');
     expect(accountInventory({ name: 't', env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat' }, configDir: own }, 't', base).kind).toBe('subscription-token');
+    // ключ только в env файла settings.json (z.ai настраивается так) и свои заголовки шлюза — опись видит их (07.12);
+    // значения наружу не идут
+    writeFileSync(join(own, 'settings.json'), JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: 'sk-from-settings-777' } }));
+    const glm = accountInventory({ name: 'glm', configDir: own }, 'glm', base);
+    expect(glm).toMatchObject({ hasSecret: true, settings: true });
+    expect(JSON.stringify(glm)).not.toContain('sk-from-settings-777');
+    writeFileSync(join(own, 'settings.json'), JSON.stringify({ env: { ANTHROPIC_CUSTOM_HEADERS: 'Authorization: Bearer hdr-777' } }));
+    expect(accountInventory({ name: 'hdr', configDir: own }, 'hdr', base).hasSecret).toBe(true);
+    writeFileSync(join(own, 'settings.json'), JSON.stringify({ env: { ANTHROPIC_MODEL: 'glm' }, permissions: {} }));
+    expect(accountInventory({ name: 'plain', configDir: own }, 'plain', base).hasSecret).toBe(false);
+    expect(accountInventory({ name: 'hdr2', env: { ANTHROPIC_CUSTOM_HEADERS: 'x: 1' }, configDir: own }, 'hdr2', base).hasSecret).toBe(true);
   });
 
   it('сводка: сессии по аккаунтам, без проекта, без транскрипта, архив; общие MCP; журнал размышлений', async () => {

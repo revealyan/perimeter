@@ -14,6 +14,7 @@ import { LocalSupervisor } from './local-sup.mjs';
 import { AppUpdater } from './updater.mjs';
 import { ServerAutoUpdate } from './server-autoupdate.mjs';
 import { npmChannel } from './npm-channel.mjs';
+import { preloadPath } from './paths.mjs';
 import electronUpdater from 'electron-updater';
 
 // имя приложения (профиль %APPDATA%/Perimeter вместо scoped-имени пакета «@perimeter/desktop»)
@@ -103,6 +104,8 @@ async function prepareLocal(onStatus, transport = 'stdio') {
       // хранилище проектов этого компьютера: по умолчанию — папка рядом с репозиторием (у владельца это C:/devs/revealyan)
       PERIMETER_PROJECTS_ROOT: process.env.PERIMETER_PROJECTS_ROOT ?? dirname(repoRoot),
       PERIMETER_TRANSPORT: transport,
+      // dev-окно грузится с vite (Origin http://localhost:5173): локальный supervisor в режиме «порт» пускает его
+      PERIMETER_DEV_ORIGINS: '1',
     },
   };
 }
@@ -160,7 +163,7 @@ function createWindow() {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
-      preload: new URL('./preload.mjs', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'),
+      preload: preloadPath(import.meta.url),
     },
   });
   // новые окна (ссылки с target=_blank, всплывающие окна превью) — во внешний браузер, не окном Electron без защиты

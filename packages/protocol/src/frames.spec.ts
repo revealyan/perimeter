@@ -1,8 +1,8 @@
 // Инварианты протокола (docs/p0-design.md §5: п.5 — схема и прямая совместимость)
 import { describe, expect, it } from 'vitest';
 import {
-  CmdSchema, EventSchema, KNOWN_CMD_TYPES, KNOWN_EVENT_TYPES,
-  PROTOCOL_VERSION, isCmd, isEvent, makeAck, makeErr, parseFrame, sanitizeLastSeq,
+  CmdSchema, EventSchema, HELLO_FEATURES, KNOWN_CMD_TYPES, KNOWN_EVENT_TYPES,
+  PROTOCOL_VERSION, helloAckSchema, helloFeatures, isCmd, isEvent, makeAck, makeErr, parseFrame, sanitizeLastSeq,
 } from './frames.js';
 
 const ts = 1794200000000;
@@ -124,6 +124,23 @@ describe('протокол v1', () => {
     expect(lastOf(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'c2', type: 'cmd:hello' }))).toEqual({});
     expect(lastOf(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'c3', type: 'cmd:hello', lastSeq: 'oops' }))).toEqual({});
     expect(sanitizeLastSeq({ [sid]: 0, x: 3 })).toEqual({ [sid]: 0, x: 3 });
+  });
+
+  it('ack на hello: features — аддитивно (без смены версии); пустой, битый или без поля ack — старый сервер, возможностей нет (07.12)', () => {
+    expect(HELLO_FEATURES).toEqual(['ping']);
+    expect(helloAckSchema.parse({ features: ['ping'] })).toEqual({ features: ['ping'] });
+    expect(helloFeatures({ features: ['ping'] })).toEqual(['ping']);
+    expect(helloFeatures({ features: ['ping', 'из-будущего'] })).toEqual(['ping', 'из-будущего']); // незнакомые не роняют
+    // supervisor ≤ 0.3.16: ack на hello пустой
+    expect(helloFeatures(undefined)).toEqual([]);
+    expect(helloFeatures({})).toEqual([]);
+    expect(helloFeatures({ features: [] })).toEqual([]);
+    // битый ack — как старый сервер: пульса не будет, соединение не рвётся
+    expect(helloFeatures(null)).toEqual([]);
+    expect(helloFeatures({ features: 'ping' })).toEqual([]);
+    expect(helloFeatures({ features: [1] })).toEqual([]);
+    // ответ как кадр проходит общий парсер
+    expect(parseFrame(makeAck('c1', { features: ['ping'] })).ok).toBe(true);
   });
 
   it('KNOWN-списки совпадают с дискриминантами союзов (схема не разъехалась)', () => {

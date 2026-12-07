@@ -1,11 +1,12 @@
 // Переезд пакетом: источник собирает выбранное (аккаунты, MCP, проекты git/не git, сессии, журнал), цель с уже
 // своим содержимым показывает превью и импортирует, ничего своего не трогая. Настоящие git и tar, временные HOME.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { appendChunk, exportPackage, readChunk, readManifest, sha256File, type MigrateSelection } from './migratePackage.js';
+import { extract as tarExtract } from 'tar';
+import { appendChunk, exportPackage, readChunk, readManifest, sha256File, type Manifest, type MigrateSelection } from './migratePackage.js';
 import { importPackage, previewImport, type ImportDeps } from './migrateImport.js';
 import { projectSlug } from './transcript.js';
 import type { SavedSession, SessionInfo } from './session/manager.js';
@@ -15,6 +16,12 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'mpk-')); dirs.push(d); return d; };
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-C', cwd, ...a], { encoding: 'utf8', env });
+/** Все файлы папки (рекурсивно). */
+function allFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? allFiles(join(dir, e.name)) : [join(dir, e.name)]));
+}
+/** Значения ключей источника (маркеры): без галки их не должно быть ни в одном файле пакета. */
+const SECRET_MARKERS = ['sk-zai-PROFILE-777', 'sk-glm-SETTINGS-777', 'hdr-PROFILE-777', 'hdr-SETTINGS-777'];
 
 /** Источник: аккаунт-шлюз (своя папка Claude Code), проект git с недопушенным и правками, проект не git, сессии. */
 function source() {
@@ -22,9 +29,13 @@ function source() {
   const cfg = join(home, '.perimeter', 'accounts', 'zai', '.claude');
   mkdirSync(join(cfg, 'skills', 'review'), { recursive: true });
   writeFileSync(join(cfg, 'skills', 'review', 'SKILL.md'), '# review');
-  writeFileSync(join(cfg, 'settings.json'), '{"model":"glm"}');
+  writeFileSync(join(cfg, 'settings.json'), JSON.stringify({ model: 'glm', env: { ANTHROPIC_CUSTOM_HEADERS: 'x-svc: hdr-SETTINGS-777', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } }));
   writeFileSync(join(cfg, 'CLAUDE.md'), 'память');
   writeFileSync(join(cfg, '.claude.json'), JSON.stringify({ mcpServers: { db: { command: 'db-mcp' } }, numStartups: 9 }));
+  // аккаунт, у которого ключ живёт только в env файла settings.json (так настраивается z.ai: ANTHROPIC_AUTH_TOKEN)
+  const glmCfg = join(home, '.perimeter', 'accounts', 'glm', '.claude');
+  mkdirSync(glmCfg, { recursive: true });
+  writeFileSync(join(glmCfg, 'settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'sk-glm-SETTINGS-777' } }));
   const root = join(home, 'projects');
   const app = join(root, 'app');
   mkdirSync(app, { recursive: true });
@@ -57,9 +68,12 @@ function source() {
     { id: 's-2', name: 'без истории', state: 'dead', needs: null, claudeSessionId: '99999999-2222-4333-8444-555555555555', cwd: app, profile: 'zai' },
   ];
   return {
-    home, cfg, app, notes, csid,
+    home, cfg, glmCfg, app, notes, csid,
     deps: {
-      profiles: [{ profile: { name: 'zai', configDir: cfg, env: { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'sk-zai', CLAUDE_CONFIG_DIR: cfg }, model: 'glm-5.4' }, external: 'zai' }],
+      profiles: [
+        { profile: { name: 'zai', configDir: cfg, env: { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'sk-zai-PROFILE-777', ANTHROPIC_CUSTOM_HEADERS: 'x-svc: hdr-PROFILE-777', CLAUDE_CONFIG_DIR: cfg }, model: 'glm-5.4' }, external: 'zai' },
+        { profile: { name: 'glm', configDir: glmCfg }, external: 'glm' },
+      ],
       projects: [{ name: 'app', path: app, profile: 'zai' }, { name: 'notes', path: notes }],
       storageRoot: root, sessions, externalOf: (p: string | undefined) => p ?? 'default',
       mcpShared: { figma: { config: { url: 'https://figma', headers: { Authorization: 'Bearer f' } } }, zread: { config: { url: 'https://z' } } },
@@ -196,7 +210,9 @@ describe('переезд пакетом', () => {
     expect(lines.filter((l) => !l.ok)).toEqual([]);
     // аккаунт: заведён с ключом, без CLAUDE_CONFIG_DIR источника; файлы — в его папку
     const acc = t.accounts.get('zai')! as { configDir: string; profile: { env: Record<string, string> } };
-    expect(acc.profile.env).toEqual({ ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'sk-zai' });
+    expect(acc.profile.env).toEqual({ ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'sk-zai-PROFILE-777', ANTHROPIC_CUSTOM_HEADERS: 'x-svc: hdr-PROFILE-777' });
+    // settings.json с галкой — как есть, с ключами из его env
+    expect(readFileSync(join(acc.configDir, 'settings.json'), 'utf8')).toBe(readFileSync(join(s.cfg, 'settings.json'), 'utf8'));
     expect(readFileSync(join(acc.configDir, 'CLAUDE.md'), 'utf8')).toBe('память');
     expect(existsSync(join(acc.configDir, 'skills', 'review', 'SKILL.md'))).toBe(true);
     expect(JSON.parse(readFileSync(join(acc.configDir, '.claude.json'), 'utf8')).mcpServers).toEqual({ db: { command: 'db-mcp' } });
@@ -232,5 +248,80 @@ describe('переезд пакетом', () => {
     const again = await importPackage(r.file, r.manifest, chosen, t.deps);
     expect(t.sessions).toHaveLength(1);
     expect(again.filter((l) => l.id.startsWith('ses:') || l.id.startsWith('acc:'))).toEqual([]);
+  }, 30_000);
+});
+
+describe('переезд пакетом: ключи — только с галкой (07.12, panels-1)', () => {
+  const unpack = async (file: string) => { const x = join(tmp(), 'x'); mkdirSync(x, { recursive: true }); await tarExtract({ file, cwd: x, strict: true }); return x; };
+  const NO_SECRETS: MigrateSelection = { ...ALL, accounts: ['zai', 'glm'], secrets: false };
+  const readJson = (f: string) => JSON.parse(readFileSync(f, 'utf8')) as Record<string, unknown>;
+
+  it('без галки ключа нет ни в одном файле пакета: ни в env профиля, ни в settings.json, ни в ANTHROPIC_CUSTOM_HEADERS; манифест — без ключей', async () => {
+    const s = source();
+    const r = await exportPackage(NO_SECRETS, s.deps);
+    expect(r.manifest.secretsIncluded).toBe(false);
+    expect(r.manifest.accounts).toEqual([
+      { name: 'zai', kind: 'gateway', needsLogin: false, secretIncluded: false },
+      { name: 'glm', kind: 'none', needsLogin: false, secretIncluded: false },
+    ]);
+    const x = await unpack(r.file);
+    const files = allFiles(x);
+    expect(files.length).toBeGreaterThan(10);
+    for (const f of files) {
+      const text = readFileSync(f, 'utf8');
+      for (const marker of SECRET_MARKERS) expect(text, relative(x, f)).not.toContain(marker);
+    }
+    // settings.json едет — без секретов из env, остальное на месте
+    expect(readJson(join(x, 'accounts', 'zai', 'settings.json'))).toEqual({ model: 'glm', env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } });
+    expect(readJson(join(x, 'accounts', 'glm', 'settings.json'))).toEqual({ env: { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic' } });
+    expect(readJson(join(x, 'accounts', 'zai', 'profile.json'))).toMatchObject({ model: 'glm-5.4', env: { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic' } });
+    expect(readFileSync(join(x, 'accounts', 'zai', 'CLAUDE.md'), 'utf8')).toBe('память');
+  });
+
+  it('с галкой — как раньше: settings.json и env профиля с ключами; ключ только в settings.json — манифест это говорит', async () => {
+    const s = source();
+    const r = await exportPackage({ ...ALL, accounts: ['glm'] }, s.deps);
+    expect(r.manifest.accounts).toEqual([{ name: 'glm', kind: 'none', needsLogin: false, secretIncluded: true }]);
+    const x = await unpack(r.file);
+    expect(readFileSync(join(x, 'accounts', 'glm', 'settings.json'), 'utf8')).toBe(readFileSync(join(s.glmCfg, 'settings.json'), 'utf8'));
+  });
+
+  it('битый settings.json без галки не едет (проверить нельзя); с галкой — как раньше', async () => {
+    const s = source();
+    writeFileSync(join(s.glmCfg, 'settings.json'), '{"env":{');
+    const no = await exportPackage(NO_SECRETS, s.deps);
+    expect(existsSync(join(await unpack(no.file), 'accounts', 'glm', 'settings.json'))).toBe(false);
+    const yes = await exportPackage({ ...ALL, accounts: ['glm'] }, s.deps);
+    expect(readFileSync(join(await unpack(yes.file), 'accounts', 'glm', 'settings.json'), 'utf8')).toBe('{"env":{');
+  });
+
+  it('импорт «без ключей»: на цели settings.json без ключа, аккаунт — «впишите ключ» — даже если пакет собран старой версией с ключом внутри', async () => {
+    const s = source();
+    // «старый» пакет: собран с ключами (settings.json как есть), а манифест обещает «без ключей»
+    const full = await exportPackage({ ...ALL, accounts: ['zai', 'glm'] }, s.deps);
+    const lying: Manifest = { ...full.manifest, secretsIncluded: false, accounts: full.manifest.accounts.map((a) => ({ ...a, secretIncluded: false })) };
+    const t = target();
+    const plan = previewImport(lying, t.deps);
+    expect(plan.find((p) => p.id === 'acc:zai')).toMatchObject({ action: 'nokey', on: true }); // «пакет без ключей — заведу аккаунт, ключ впишете здесь»
+    const lines = await importPackage(full.file, lying, new Set(plan.filter((p) => p.on).map((p) => p.id)), t.deps);
+    expect(lines.filter((l) => l.id.startsWith('acc:') && !l.ok)).toEqual([]);
+    for (const name of ['zai', 'glm']) {
+      const acc = t.accounts.get(name)! as { configDir: string; profile?: { env?: Record<string, string> } };
+      expect(lines.find((l) => l.id === `acc:${name}`)!.text).toContain('впишите ключ');
+      const onDisk = allFiles(acc.configDir);
+      expect(onDisk.map((f) => relative(acc.configDir, f))).toContain('settings.json'); // файл приехал
+      for (const f of onDisk) for (const marker of SECRET_MARKERS) expect(readFileSync(f, 'utf8'), relative(acc.configDir, f)).not.toContain(marker);
+      for (const marker of SECRET_MARKERS) expect(JSON.stringify(acc.profile ?? {})).not.toContain(marker);
+    }
+    expect(readJson(join((t.accounts.get('glm') as { configDir: string }).configDir, 'settings.json'))).toEqual({ env: { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic' } });
+    // честный пакет без галки — то же самое на цели
+    const t2 = target();
+    const no = await exportPackage(NO_SECRETS, s.deps);
+    const chosen = new Set(previewImport(no.manifest, t2.deps).filter((p) => p.on).map((p) => p.id));
+    expect((await importPackage(no.file, no.manifest, chosen, t2.deps)).filter((l) => !l.ok)).toEqual([]);
+    for (const name of ['zai', 'glm']) {
+      const acc = t2.accounts.get(name)! as { configDir: string };
+      for (const f of allFiles(acc.configDir)) for (const marker of SECRET_MARKERS) expect(readFileSync(f, 'utf8')).not.toContain(marker);
+    }
   }, 30_000);
 });

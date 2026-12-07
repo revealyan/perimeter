@@ -1,5 +1,6 @@
 // WSS-сервер supervisor'а (АДР 003): один сокет, JSON-кадры, догон по lastSeq.
 // Слушает ТОЛЬКО 127.0.0.1 — транспорт извне через SSH-туннель (инвариант 6).
+// Чужой Origin (страница из браузера этой машины) закрывается кодом 1008 — originAllowed ниже (07.12).
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { checkGithub, createKey, listKeys } from './serverKeys.js';
@@ -32,7 +33,7 @@ import type { PoolLike } from './pool.js';
 import { PanelError, PanelService, type ListenPort, type PanelCmd, type TermSubscriber, type TerminalManager } from './panels/index.js';
 import { RemoteBrowserManager, type RbSubscriber } from './panels/rbrowser.js';
 import {
-  EventSchema, PROTOCOL_VERSION, parseFrame,
+  EventSchema, HELLO_FEATURES, PROTOCOL_VERSION, parseFrame,
   type Cmd, type EffortLevel, type Event, type Frame, type ModelInfoFrame, type Reply, type SessionRuntime, type UsageInfo,
 } from '@perimeter/protocol';
 import type { SessionManager, SessionCreateOptions, SessionInfo } from './session/manager.js';
@@ -51,6 +52,12 @@ export interface WssOptions {
   /** настоящий supervisor: проверять, что папка сессии есть (иначе понятная ошибка), и создавать папку нового проекта. В тестах/демо — выкл. */
   ensureDirs?: boolean;
   host?: string; // по умолчанию 127.0.0.1; переопределяется только для тестов/локальной отладки
+  /**
+   * стенд/разработка: пускать страницы окна с vite-сервера — Origin `http://localhost:*`, `http://127.0.0.1:*`
+   * (демо-сервер стенда; PERIMETER_DEV_ORIGINS=1 у supervisor'а из исходников). В продукте выключено: чужой
+   * Origin — соединение закрывается кодом 1008 (originAllowed)
+   */
+  devOrigins?: boolean;
   ringCapacity?: number;
   /** журнал текста размышлений: транскрипт хранит thinking без текста — подставляем при transcript.get */
   thinking?: ThinkingStore;
@@ -161,6 +168,30 @@ export function isDir(path: string): boolean {
 }
 
 /**
+ * Чей Origin пускать на сокет (07.12: у WebSocket нет same-origin — страница в браузере машины открывала
+ * ws://127.0.0.1:<порт> и получала терминал от имени службы). Проверяется на рукопожатии, до первой команды.
+ * - без заголовка — не-браузерный клиент (окно через ssh-туннель с ретранслятором на Node, тесты) — пускать;
+ * - `null` — окно приложения: страница из loadFile; Chromium шлёт в рукопожатии именно его, а не `file://`
+ *   (проверено на Chromium 156). `file://` — та же страница, если сборка браузера сериализует иначе;
+ *   `app://…` — свой протокол, если окно переедет на него;
+ * - devOrigins (стенд, разработка): страница окна с vite-сервера — `http://localhost:*`, `http://127.0.0.1:*`.
+ * `null` пришлёт и любая страница интернета (iframe с sandbox) — фильтр закрывает лобовую страницу, а не
+ * браузер; настоящее закрытие — секрет подключения (бэклог).
+ */
+export function originAllowed(origin: string | undefined, devOrigins: boolean): boolean {
+  if (origin === undefined || origin === '') return true;
+  if (origin === 'null' || origin === 'file://') return true;
+  if (/^app:\/\/[a-z0-9.-]+$/i.test(origin)) return true;
+  return devOrigins && /^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(origin);
+}
+
+/**
+ * Строка в журнал об отвергнутом Origin — не чаще раза в столько: отвергнутое соединение переспрашивает снова,
+ * и страница в браузере машины заполняет журнал (стенд против строгого supervisor'а: 95 строк за 20 с).
+ */
+const ORIGIN_REFUSAL_LOG_MS = 10_000;
+
+/**
  * Сокет «как WebSocket» поверх потока строк (stdio-транспорт: локальный supervisor читает кадры JSON из stdin,
  * отвечает в stdout). Ровно то, что WssServer ждёт от сокета: send / close / readyState / on / once.
  */
@@ -217,6 +248,9 @@ export class WssServer {
   /** удалённые браузеры и адресаты их кадров по сокетам */
   private readonly rbrowser: RemoteBrowserManager;
   private rbSinks = new Map<WebSocket, RbSubscriber>();
+  /** журнал отвергнутых Origin: когда ушла последняя строка и сколько закрытий с тех пор прошло без строки */
+  private refusalLoggedAt = 0;
+  private refusalSkipped = 0;
   private readonly compress: boolean;
   /** входы в подписку Claude (cmd:profile.login.*) */
   private readonly logins: LoginManager;
@@ -230,6 +264,7 @@ export class WssServer {
   private mcpRekeyQueue: Promise<void> = Promise.resolve();
   readonly port: number;
   private readonly host: string;
+  private readonly devOrigins: boolean;
   private readonly ringCapacity: number;
 
   constructor(
@@ -238,6 +273,7 @@ export class WssServer {
   ) {
     this.port = opts.port;
     this.host = opts.host ?? '127.0.0.1';
+    this.devOrigins = opts.devOrigins === true;
     this.ringCapacity = opts.ringCapacity ?? 2000;
     this.sessionFactory = opts.sessionFactory;
     this.ensureDirs = opts.ensureDirs === true;
@@ -312,13 +348,32 @@ export class WssServer {
   start(): Promise<number> {
     return new Promise((resolve) => {
       this.wss = new WebSocketServer({ host: this.host, port: this.port, perMessageDeflate: this.compress ? DEFLATE_OPTIONS : false });
-      this.wss.on('connection', (ws) => this.onConnection(ws));
+      this.wss.on('connection', (ws, req) => {
+        // чужая страница в браузере машины: команды не принимаем ни одной — закрываем сразу (1008 «политика»);
+        // строка в журнал — чтобы «окно не подключается» находилось по journalctl, а не отладчиком
+        const origin = req.headers.origin;
+        if (!originAllowed(origin, this.devOrigins)) {
+          this.logRefusedOrigin(origin ?? '');
+          ws.close(1008, 'origin not allowed');
+          return;
+        }
+        this.onConnection(ws);
+      });
       this.wss.on('listening', () => {
         const addr = this.wss!.address();
         resolve(typeof addr === 'object' && addr !== null ? addr.port : this.port);
       });
       this.attachManager();
     });
+  }
+
+  /** Отвергнутый Origin — строкой в журнал, но не чаще раза в ORIGIN_REFUSAL_LOG_MS (лишние закрытия — счётчиком). */
+  private logRefusedOrigin(origin: string): void {
+    if (Date.now() - this.refusalLoggedAt < ORIGIN_REFUSAL_LOG_MS) { this.refusalSkipped += 1; return; }
+    const skipped = this.refusalSkipped > 0 ? ` (+${this.refusalSkipped} закрытий без строки — чаще раза в ${ORIGIN_REFUSAL_LOG_MS / 1000} с)` : '';
+    console.warn(`[ws] соединение с чужим Origin закрыто (1008): ${JSON.stringify(origin)}${skipped}`);
+    this.refusalLoggedAt = Date.now();
+    this.refusalSkipped = 0;
   }
 
   /** Подписка на менеджер сессий — общая для TCP и stdio (иначе в stdio-режиме клиенты не видели бы события). */
@@ -1823,21 +1878,24 @@ export class WssServer {
           type: 'event:error', code: 'RESYNC_NEEDED',
           message: `события ${lastSeq + 1}..${currentLast} недоступны из ринг-буфера — нужен ресинк из транскрипта`,
         } satisfies Event));
-        // транскрипт не содержит висящих карточек — их досылаем отдельно;
-        // если клиент «впереди», номера переиспользованы — шлём все
-        this.sendPendingPermissions(ws, sid, lastSeq > currentLast ? -1 : lastSeq);
+        // транскрипт не содержит висящих карточек — их досылает общий проход ниже (перевыпуск новым seq)
         continue;
       }
       for (const e of missed) ws.send(JSON.stringify(e));
     }
-    // висящие карточки разрешений по сессиям, которых клиент не знает (свежий клиент / перезагрузка окна):
-    // без них сессия в waiting_permission висит вечно — ответить нечем
-    for (const s of this.manager.list()) {
-      if (known[s.id] === undefined) this.sendPendingPermissions(ws, s.id, -1);
-    }
     // с этого момента клиент получает живой поток (handleHello синхронный — ничего не вклинится)
     this.ready.add(ws);
-    this.sendReply(ws, this.ack(f.id));
+    // висящие карточки разрешений — по каждой сессии, что на них стоит, независимо от lastSeq (07.12: окно
+    // переоткрылось из кэша — lastSeq покрывает карточку, а самой карточки в кэше нет, сессия «ждёт разрешения»
+    // без карточки; ответ «разрешить» по мёртвому сокету снял её оптимистично — без досылки агент стоит до Esc).
+    // Свежему клиенту (сессии нет в lastSeq) карточка приходит тоже отсюда. Кадр перевыпускается новым seq —
+    // со старым клиент отбросил бы его как дубль догона; уходит всем подключённым — дубль снимается по requestId
+    for (const s of this.manager.list()) {
+      if (s.state === 'waiting_permission') this.manager.reissuePendingPermissions(s.id);
+    }
+    // ack на hello — после догона и карточек: по нему клиент понимает, что рукопожатие закончено; features — что
+    // сервер умеет (клиент шлёт cmd:ping только тому, кто объявил 'ping': старый выбрасывал его молча, 07.12)
+    this.sendReply(ws, this.ack(f.id, { features: [...HELLO_FEATURES] }));
   }
 
   /** Команда панели: PanelError → err с её кодом; прочие исключения уходят в INTERNAL (handleFrame). */
@@ -1929,13 +1987,6 @@ export class WssServer {
       if (ws.readyState === ws.OPEN) this.termSinks.set(ws, sink);
     }
     return sink;
-  }
-
-  /** Досылка неотвеченных карточек (исходные кадры с исходным seq), которых клиент ещё не видел. */
-  private sendPendingPermissions(ws: WebSocket, sid: string, seenSeq: number): void {
-    for (const e of this.manager.pendingPermissionFrames(sid)) {
-      if (e.seq > seenSeq) ws.send(JSON.stringify(e));
-    }
   }
 
   // ─── модели и профили ─────────────────────────────────────────────────────

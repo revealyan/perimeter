@@ -223,10 +223,29 @@ export class SessionManager {
     return s ? { ...s.info } : undefined;
   }
 
-  /** Неотвеченные карточки разрешений сессии (исходные кадры) — досылаются клиенту при hello. */
+  /** Неотвеченные карточки разрешений сессии (кадры, что пришли последними) — досылаются клиенту при hello. */
   pendingPermissionFrames(sessionId: string): Event[] {
     const s = this.sessions.get(sessionId);
     return s ? [...s.pending.values()] : [];
+  }
+
+  /**
+   * Перевыпустить неотвеченные карточки разрешений сессии: новый seq (следующий в потоке), тот же requestId и время
+   * запроса — дубль клиент снимает по requestId. Зачем: «клиент видел этот seq» не значит «видел карточку» — в кэше
+   * окна карточек нет (переоткрытие окна), а ответ «разрешить» по мёртвому сокету снимает карточку оптимистично (07.12);
+   * со старым seq клиент отбросил бы кадр как дубль догона. Кадры идут как живые события — всем подписчикам, без дыр
+   * в seq. Возвращает число перевыпущенных карточек.
+   */
+  reissuePendingPermissions(sessionId: string): number {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.pending.size === 0) return 0;
+    for (const [requestId, frame] of [...s.pending]) {
+      const again = { ...frame, seq: s.seq.take() };
+      s.pending.set(requestId, again);
+      this.broadcast(again);
+    }
+    this.persistHook?.();
+    return s.pending.size;
   }
 
   create(opts: SessionCreateOptions): string {

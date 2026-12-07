@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { extract as tarExtract } from 'tar';
 import type { Manifest, ManifestSession } from './migratePackage.js';
 import { runGit } from './migratePackage.js';
+import { settingsWithoutSecrets, withoutSecrets } from './migrate.js';
 import type { Profile } from './profiles.js';
 import type { SavedSession } from './session/manager.js';
 import { retargetTranscript, writeTranscript } from './transcript.js';
@@ -106,11 +107,24 @@ export interface ImportDeps extends ImportTarget {
 
 export interface ImportLine { id: string; ok: boolean; text: string }
 
-/** Карточку аккаунта дополнить недостающим: settings/CLAUDE.md/skills/commands/agents и MCP аккаунта. */
-function fillAccountFiles(src: string, cfg: string, lines: string[]): void {
+/**
+ * Карточку аккаунта дополнить недостающим: settings/CLAUDE.md/skills/commands/agents и MCP аккаунта.
+ * secrets=false — манифест обещал «без ключей»: из settings.json env с секретами убираем и здесь (пакет мог собрать
+ * supervisor старой версии, который вез settings.json как есть).
+ */
+function fillAccountFiles(src: string, cfg: string, lines: string[], secrets: boolean): void {
   mkdirSync(cfg, { recursive: true });
   for (const f of ['settings.json', 'CLAUDE.md']) {
-    if (existsSync(join(src, f)) && !existsSync(join(cfg, f))) { cpSync(join(src, f), join(cfg, f)); lines.push(f); }
+    const from = join(src, f);
+    if (!existsSync(from) || existsSync(join(cfg, f))) continue;
+    if (f === 'settings.json' && !secrets) {
+      const text = settingsWithoutSecrets(from);
+      if (text === undefined) continue;
+      writeFileSync(join(cfg, f), text);
+    } else {
+      cpSync(from, join(cfg, f));
+    }
+    lines.push(f);
   }
   for (const d of ['skills', 'commands', 'agents']) {
     if (!existsSync(join(src, d))) continue;
@@ -155,10 +169,11 @@ export async function importPackage(file: string, m: Manifest, chosen: Set<strin
       if (!chosen.has(id)) continue;
       try {
         const prof = JSON.parse(readFileSync(join(src, 'profile.json'), 'utf8')) as Omit<Profile, 'name' | 'configDir'>;
-        const made = d.createAccount(a.name, prof);
+        // «без ключей» — обещание превью: env профиля и settings.json чистим независимо от того, кто собирал пакет
+        const made = d.createAccount(a.name, a.secretIncluded || !prof.env ? prof : { ...prof, env: withoutSecrets(prof.env) as Record<string, string> });
         accMap.set(a.name, made);
         const extra: string[] = [];
-        fillAccountFiles(src, made.configDir, extra);
+        fillAccountFiles(src, made.configDir, extra, a.secretIncluded);
         say(id, true, `аккаунт «${a.name}» заведён${extra.length ? ` (${extra.join(', ')})` : ''}${a.needsLogin ? ' — войдите в подписку здесь' : !a.secretIncluded ? ' — впишите ключ' : ''}`);
       } catch (e) { say(id, false, `аккаунт «${a.name}»: ${(e as Error).message}`); }
     }

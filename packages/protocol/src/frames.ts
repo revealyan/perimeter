@@ -280,11 +280,30 @@ export const cmdHello = cmdBase.extend({
   lastSeq: z.preprocess(sanitizeLastSeq, z.record(z.string(), z.number().int().nonnegative())),
 });
 
+/**
+ * ack на cmd:hello: что умеет этот supervisor — аддитивно, без смены PROTOCOL_VERSION. Нет поля (пустой ack или
+ * битый) — старый supervisor, возможностей нет. ping — отвечает на cmd:ping: клиент пускает пульс только по этой
+ * отметке (supervisor ≤ 0.3.16 выбрасывал незнакомую команду молча — пульс против него рвал соединение каждые 30 с).
+ */
+export const helloAckSchema = z.object({
+  features: z.array(z.string()).optional(),
+});
+export type HelloAck = z.infer<typeof helloAckSchema>;
+/** Возможности сервера, которые он объявляет в ack на hello. */
+export const HELLO_FEATURES = ['ping'] as const;
+/** Возможности из ack на hello: пустой или битый ack — старый сервер — ни одной. */
+export function helloFeatures(data: unknown): string[] {
+  const parsed = helloAckSchema.safeParse(data);
+  return parsed.success ? (parsed.data.features ?? []) : [];
+}
+
 export const cmdSessionList = cmdBase.extend({ type: z.literal('cmd:session.list') });
 /**
  * Пульс соединения (06.12: «был инет — пропал — появился, supervisor перестаёт отвечать»): ssh-канал может умереть
- * молча, сокет окна при этом «открыт». Клиент шлёт ping каждые 15 с, два подряд без ack — рвёт и подключается заново.
- * ack {}. Старый supervisor отвечает пустым ack и на незнакомую команду — совместимо.
+ * молча, сокет окна при этом «открыт». Клиент шлёт ping каждые 10 с, промах — переспрос сразу, два подряд без ack —
+ * рвёт и подключается заново. ack {}.
+ * Только серверу с 'ping' в ack на hello (helloAckSchema): supervisor ≤ 0.3.16 незнакомую команду не отвергает,
+ * а молча выбрасывает — пульс против него считал линию мёртвой каждые 30 с (07.12).
  */
 export const cmdPing = cmdBase.extend({ type: z.literal('cmd:ping') });
 

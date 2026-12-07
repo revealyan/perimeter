@@ -85,6 +85,10 @@ describe('папка Claude Code аккаунта по умолчанию', () =
   it('без явной папки CLAUDE_CONFIG_DIR детям не ставится, MCP читаются из ~/.claude.json', () => {
     expect(loginEnv(undefined, { CLAUDE_CONFIG_DIR: '/x', PATH: '/bin' })).not.toHaveProperty('CLAUDE_CONFIG_DIR');
     expect(loginEnv('/acc/.claude', { PATH: '/bin' })['CLAUDE_CONFIG_DIR']).toBe('/acc/.claude');
+    // креды и адрес службы (тот же список, что applyProfile не отдаёт чужому аккаунту) — не доходят до входа
+    const login = loginEnv('/acc/.claude', { PATH: '/bin', ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 't', ANTHROPIC_BASE_URL: 'https://gw.example', ANTHROPIC_CUSTOM_HEADERS: 'x: 1', CLAUDE_CODE_OAUTH_TOKEN: 'o' });
+    expect(login).toMatchObject({ PATH: '/bin', CLAUDE_CONFIG_DIR: '/acc/.claude', TERM: 'xterm-256color' });
+    for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN']) expect(login).not.toHaveProperty(k);
     expect(globalConfigFile(undefined, '/home/yan')).toBe(join('/home/yan', '.claude.json'));
     expect(globalConfigFile('/acc/.claude')).toBe(join('/acc/.claude', '.claude.json'));
   });

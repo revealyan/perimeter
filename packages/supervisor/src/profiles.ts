@@ -841,19 +841,38 @@ function inheritedEnv(): Record<string, string> {
 }
 
 /**
+ * Переменные окружения с кредами и адресом аккаунта: ключ/токен, адрес API, свои заголовки. Ими окружение процесса
+ * supervisor'а описывает ЕГО аккаунт (Environment= в юните, ANTHROPIC_API_KEY из shell) — другой аккаунт их не наследует
+ * (applyProfile), как и вход в подписку (loginEnv). Один список на оба места.
+ */
+export const ACCOUNT_CRED_ENV: readonly string[] = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN'];
+
+/** То же окружение без кредов и адреса аккаунта supervisor'а (ACCOUNT_CRED_ENV). */
+function inheritedEnvWithoutCreds(): Record<string, string> {
+  const env = inheritedEnv();
+  for (const k of ACCOUNT_CRED_ENV) delete env[k];
+  return env;
+}
+
+/**
  * Слить профиль в параметры фабрики SDK: env + configDir + модель по умолчанию.
  * ВАЖНО: Options.env SDK ЗАМЕНЯЕТ окружение субпроцесса целиком (не мёржит с process.env) —
  * поэтому наследуем окружение supervisor'а (PATH, HOME, …) и кладём профиль поверх.
+ * Креды и адрес из окружения процесса — только аккаунту supervisor'а (запись `default` без своего env): другой
+ * аккаунт получает окружение без них (ACCOUNT_CRED_ENV), иначе Claude Code кладёт в запрос ОБА заголовка
+ * (x-api-key от службы и Authorization от профиля) и шлёт на адрес службы из ANTHROPIC_BASE_URL
+ * (проверено настоящим CLI 2.1.319 на подставном шлюзе, 07.12).
  */
 export function applyProfile(
   p: Profile | undefined,
   base: { model?: string; env?: Record<string, string> },
 ): { model?: string; env?: Record<string, string> } {
   if (!p) return base;
+  const baseAccount = p.name === BASE_PROFILE && isBaseLike(p);
   return {
     ...(base.model !== undefined || p.model !== undefined ? { model: base.model ?? p.model } : {}),
     env: {
-      ...inheritedEnv(),
+      ...(baseAccount ? inheritedEnv() : inheritedEnvWithoutCreds()),
       ...(base.env ?? {}),
       ...(p.env ?? {}),
       ...(p.configDir !== undefined ? { CLAUDE_CONFIG_DIR: p.configDir } : {}),

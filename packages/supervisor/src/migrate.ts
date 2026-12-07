@@ -6,7 +6,7 @@ import { homedir, hostname, userInfo } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import type { AccountKind, Inventory, InventoryAccount, InventoryGit, InventoryProject } from '@perimeter/protocol';
 import type { Profile } from './profiles.js';
-import { profileConfigDir } from './profiles.js';
+import { profileConfigDir, settingsEnv } from './profiles.js';
 import type { SessionInfo } from './session/manager.js';
 import { listKeys } from './serverKeys.js';
 
@@ -111,6 +111,26 @@ export function accountKind(p: Profile, configDir: string): AccountKind {
   return 'none';
 }
 
+/**
+ * Ключ окружения с секретом: без галки «с ключами» не едет (env профиля и блок env в settings.json — один фильтр).
+ * HEADERS — ANTHROPIC_CUSTOM_HEADERS несёт авторизацию шлюза.
+ */
+export const isSecretKey = (k: string): boolean => /TOKEN|KEY|SECRET|PASSWORD|HEADERS/i.test(k);
+
+/** Env без секретов (isSecretKey). */
+export const withoutSecrets = (env: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(env).filter(([k]) => !isSecretKey(k)));
+
+/** settings.json без секретов из блока env; файл не JSON — undefined (без галки не едет: проверить нельзя). */
+export function settingsWithoutSecrets(file: string): string | undefined {
+  try {
+    const j = JSON.parse(readFileSync(file, 'utf8')) as { env?: unknown } & Record<string, unknown>;
+    const env = j.env;
+    return JSON.stringify(typeof env === 'object' && env !== null && !Array.isArray(env) ? { ...j, env: withoutSecrets(env as Record<string, unknown>) } : j, null, 2);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Своих элементов в папке (не симлинк на общее). */
 function ownCount(dir: string): number {
   try {
@@ -139,6 +159,8 @@ function transcriptsOf(configDir: string): { files: number; bytes: number } {
 export function accountInventory(p: Profile, external: string, base: string): InventoryAccount {
   const dir = profileConfigDir(p);
   const env = p.env ?? {};
+  // ключ бывает только в settings.json (так настраивается z.ai: ANTHROPIC_AUTH_TOKEN) — опись должна его видеть
+  const settings = settingsEnv(dir);
   let mcpServers: string[] = [];
   try {
     const j = JSON.parse(readFileSync(join(dir, '.claude.json'), 'utf8')) as { mcpServers?: Record<string, unknown> };
@@ -153,7 +175,7 @@ export function accountInventory(p: Profile, external: string, base: string): In
     name: external,
     kind: accountKind(p, dir),
     ...(env['ANTHROPIC_BASE_URL'] ? { baseUrl: env['ANTHROPIC_BASE_URL'] } : {}),
-    hasSecret: Object.keys(env).some((k) => /TOKEN|KEY|SECRET/i.test(k) && (env[k] ?? '') !== ''),
+    hasSecret: [...Object.keys(env), ...Object.keys(settings)].some((k) => isSecretKey(k) && ((env[k] ?? settings[k]) ?? '') !== ''),
     ownConfigDir: dir !== base,
     settings: existsSync(join(dir, 'settings.json')),
     claudeMd: existsSync(join(dir, 'CLAUDE.md')),
