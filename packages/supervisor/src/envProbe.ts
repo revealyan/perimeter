@@ -25,6 +25,22 @@ import type { EnvProbe, EnvTool } from '@perimeter/protocol';
 /** Первая строка вывода (версии печатают и в stdout, и в stderr — ssh -V). */
 const first = (r: { stdout: string; stderr: string }) => (r.stdout.trim() || r.stderr.trim()).split(/\r?\n/)[0]?.trim() ?? '';
 const ver = (s: string) => /(\d+\.\d+(?:\.\d+)?)/.exec(s)?.[1];
+/** Версия из ответа `<bin> --version` (число x.y.z в первой строке); нет — undefined. Реестр харнесов считает той же формулой. */
+export function versionOfOutput(r: { stdout: string; stderr: string }): string | undefined {
+  return ver(first(r));
+}
+
+/** Версия Agent SDK (ставится вместе с supervisor'ом); нет пакета — undefined. */
+export function agentSdkVersion(): string | undefined {
+  try {
+    // package.json пакета не в его exports — от точки входа вверх
+    let dir = dirname(createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk'));
+    for (let i = 0; i < 4 && !existsSync(join(dir, 'package.json')); i++) dir = dirname(dir);
+    return (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version?: string }).version;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Есть ли программа в PATH (без shell: which/where не везде). */
 export function inPath(name: string, env: NodeJS.ProcessEnv = process.env, platform = process.platform): string | null {
@@ -59,13 +75,7 @@ export async function probeEnv(d: ProbeDeps = {}): Promise<EnvProbe> {
   const T = 6000;
 
   const claudeBin = resolveClaudeBin();
-  let sdk: string | undefined;
-  try {
-    // package.json пакета не в его exports — от точки входа вверх
-    let dir = dirname(createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk'));
-    for (let i = 0; i < 4 && !existsSync(join(dir, 'package.json')); i++) dir = dirname(dir);
-    sdk = (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version?: string }).version;
-  } catch { /* нет пакета */ }
+  const sdk = agentSdkVersion();
   const py = win ? (has('python') ? 'python' : 'py') : 'python3';
   const [claude, git, ssh, python, gcc, make, docker] = await Promise.all([
     run(claudeBin[0]!, [...claudeBin.slice(1), '--version'], 15_000),

@@ -1,0 +1,922 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Как устроен Perimeter — карта программы</title>
+<style>
+:root { color-scheme: light;
+  --plane:#f9f9f7; --surface:#fcfcfb; --ink:#0b0b0b; --ink2:#52514e; --muted:#898781; --hair:#e1e0d9; --axis:#c3c2b7;
+  --border:rgba(11,11,11,.10); --hover:rgba(11,11,11,.045); --s1:#2a78d6; --s2:#eb6834;
+}
+@media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) { color-scheme: dark;
+  --plane:#0d0d0d; --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7; --muted:#898781; --hair:#2c2c2a; --axis:#383835;
+  --border:rgba(255,255,255,.10); --hover:rgba(255,255,255,.06); --s1:#3987e5; --s2:#d95926; } }
+:root[data-theme="dark"] { color-scheme: dark;
+  --plane:#0d0d0d; --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7; --muted:#898781; --hair:#2c2c2a; --axis:#383835;
+  --border:rgba(255,255,255,.10); --hover:rgba(255,255,255,.06); --s1:#3987e5; --s2:#d95926; }
+* { box-sizing:border-box; }
+html { scroll-behavior:smooth; }
+body { margin:0; background:var(--plane); color:var(--ink); font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; }
+a { color:inherit; }
+.mono, code { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:.92em; }
+.wrap { max-width:1180px; margin:0 auto; padding:0 28px 72px; }
+nav.top { position:sticky; top:0; z-index:5; background:var(--plane); border-bottom:1px solid var(--hair); }
+nav.top .in { max-width:1180px; margin:0 auto; padding:10px 28px; display:flex; gap:4px; align-items:center; flex-wrap:wrap; }
+nav.top a { text-decoration:none; color:var(--ink2); font-size:13.5px; padding:5px 9px; border-radius:6px; }
+nav.top a:hover { background:var(--hover); color:var(--ink); }
+nav.top .sp { flex:1; }
+button.theme { font:inherit; font-size:13px; color:var(--ink2); background:none; border:1px solid var(--hair); border-radius:6px; padding:4px 10px; cursor:pointer; }
+header.hero { padding:44px 0 18px; }
+header.hero h1 { font-size:30px; line-height:1.2; margin:0 0 8px; font-weight:650; }
+header.hero p { margin:0; color:var(--ink2); max-width:76ch; }
+header.hero .meta { margin-top:14px; color:var(--muted); font-size:12.5px; }
+section.sec { padding-top:40px; scroll-margin-top:56px; }
+section.sec > h2 { font-size:21px; margin:0 0 6px; font-weight:650; }
+section.sec > .lead { margin:0 0 18px; color:var(--ink2); max-width:80ch; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(176px,1fr)); gap:12px; }
+.tile { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px 16px; }
+.tile .l { color:var(--muted); font-size:13px; }
+.tile .v { font-size:28px; font-weight:600; line-height:1.25; }
+.tile .s { color:var(--ink2); font-size:12.5px; overflow-wrap:anywhere; }
+.layers { display:flex; flex-direction:column; }
+.layer { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:14px 18px 12px; }
+.lh { display:flex; gap:12px; align-items:baseline; flex-wrap:wrap; margin-bottom:10px; }
+.lt { font-weight:600; }
+.ls { color:var(--muted); font-size:12.5px; }
+.la { margin-left:auto; font-size:12.5px; color:var(--ink2); }
+.lb { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); gap:10px 22px; }
+.lbox .bt { font-weight:600; font-size:14px; }
+.lbox ul { margin:2px 0 0; padding-left:16px; color:var(--ink2); font-size:13px; font-weight:400; }
+.li { margin-top:8px; color:var(--muted); font-size:12.5px; text-align:center; }
+.link { display:flex; align-items:center; gap:14px; color:var(--ink2); font-size:13px; padding:4px 6px 4px 14px; }
+.flows { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr)); gap:14px; }
+.flow { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:16px 18px; }
+.flow h3 { margin:0 0 10px; font-size:16px; display:flex; flex-direction:column; }
+.flow h3 small { font-weight:400; color:var(--muted); font-size:12.5px; margin-top:2px; }
+.flow ol { list-style:none; margin:0; padding:0; }
+.flow li { display:grid; grid-template-columns:24px 1fr; gap:10px; padding:7px 0; border-top:1px solid var(--hair); }
+.flow li:first-child { border-top:0; }
+.flow .n { width:22px; height:22px; border-radius:50%; background:var(--s1); color:#fff; font-size:12px; font-weight:600; display:grid; place-items:center; margin-top:2px; }
+.flow b { font-weight:600; font-size:14px; }
+.flow p { margin:1px 0 0; color:var(--ink2); font-size:13.5px; }
+figure.chart { margin:0 0 18px; background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:16px 18px; }
+figure.chart figcaption { font-weight:600; margin-bottom:12px; }
+.seg { display:flex; gap:2px; height:28px; }
+.seg i { display:block; height:28px; border-radius:4px; background:var(--c1); position:relative; min-width:3px; cursor:default; }
+.seg i:hover, .seg i:focus { filter:brightness(1.08); outline:none; }
+.seg i span { position:absolute; left:8px; top:4px; color:var(--t); font-size:12.5px; font-weight:600; white-space:nowrap; }
+.figs { display:grid; grid-template-columns:1fr; margin-top:12px; }
+ul.legend { list-style:none; margin:0; padding:0; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr)); gap:6px 18px; }
+ul.legend li { display:grid; grid-template-columns:12px 1fr auto auto; gap:8px; align-items:center; font-size:13.5px; }
+ul.legend .m { color:var(--muted); font-size:12.5px; min-width:38px; }
+.sw { display:inline-block; width:10px; height:10px; border-radius:3px; background:var(--c1); }
+:root[data-theme="dark"] .seg i, :root[data-theme="dark"] .sw[style] { background:var(--c2); }
+@media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .seg i, :root:where(:not([data-theme="light"])) .sw[style] { background:var(--c2); } }
+.sw.on { background:var(--s1); }
+.sw.off { background:var(--hair); box-shadow:inset 0 0 0 1px var(--border); }
+details { margin-top:10px; font-size:13.5px; }
+summary { cursor:pointer; color:var(--ink2); }
+summary:hover { color:var(--ink); }
+table { border-collapse:collapse; width:100%; font-size:13.5px; margin-top:8px; }
+th { text-align:left; font-weight:600; color:var(--ink2); }
+th, td { padding:6px 8px; border-bottom:1px solid var(--hair); vertical-align:top; overflow-wrap:anywhere; }
+.scroll { overflow-x:auto; }
+.r { text-align:right; font-variant-numeric:tabular-nums; }
+.c { text-align:center; }
+.nw { white-space:nowrap; }
+.small { font-size:12.5px; }
+.cap { color:var(--ink2); font-size:13px; margin:12px 0 0; }
+.cap.warn { color:var(--ink); }
+.zero { color:var(--muted); }
+.pkgs { display:flex; flex-direction:column; gap:22px; }
+.pkg > h3 { margin:0 0 10px; font-size:15px; color:var(--ink2); font-weight:600; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(460px,100%),1fr)); gap:14px; }
+.area { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:14px 16px 10px; }
+.area header { margin-bottom:8px; }
+.area h3 { margin:0; font-size:15.5px; }
+.area .meta { color:var(--muted); font-size:12.5px; display:block; margin-top:2px; }
+.area p { margin:6px 0 0; color:var(--ink2); font-size:13px; }
+.row { display:grid; grid-template-columns:minmax(0,46%) minmax(0,1fr) 52px; align-items:center; gap:12px; padding:3px 6px; border-radius:6px; text-decoration:none; color:inherit; }
+.row:hover, .row:focus { background:var(--hover); outline:none; }
+.name { min-width:0; }
+.name .mono { display:block; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.name .d { display:block; color:var(--ink2); font-size:12px; line-height:1.35; }
+.track { display:block; }
+.bar { display:block; height:14px; background:var(--s1); border-radius:0 4px 4px 0; min-width:2px; }
+.val { text-align:right; font-variant-numeric:tabular-nums; color:var(--ink2); font-size:13px; }
+.two { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr)); gap:14px; align-items:start; }
+svg.st { width:100%; height:auto; display:block; min-width:720px; }
+svg.st .node rect { fill:var(--surface); stroke:var(--axis); stroke-width:1.5; }
+svg.st .node.hot rect { stroke:var(--s1); stroke-width:2; }
+svg.st .node.ghost rect { stroke-dasharray:5 4; fill:none; }
+svg.st .node text { font:600 14px system-ui,-apple-system,"Segoe UI",sans-serif; fill:var(--ink); }
+svg.st .node .s { font:400 10.5px system-ui,-apple-system,"Segoe UI",sans-serif; fill:var(--muted); }
+svg.st path { fill:none; stroke:var(--ink2); stroke-width:1.5; marker-end:url(#ah); }
+svg.st path.thin { stroke:var(--axis); stroke-width:1.25; stroke-dasharray:4 3; }
+svg.st marker path { fill:var(--ink2); }
+svg.st .el { font:400 11.5px system-ui,-apple-system,"Segoe UI",sans-serif; fill:var(--ink2); paint-order:stroke; stroke:var(--surface); stroke-width:4px; stroke-linejoin:round; }
+svg.st .note { font:400 12px system-ui,-apple-system,"Segoe UI",sans-serif; fill:var(--muted); }
+table.mx { width:max-content; border-collapse:separate; border-spacing:2px; margin-top:16px; }
+table.mx th { font-weight:400; font-size:11.5px; font-family:ui-monospace,Menlo,Consolas,monospace; color:var(--ink2); border:0; padding:0; text-align:left; white-space:nowrap; }
+table.mx th.c { position:relative; width:26px; height:118px; vertical-align:bottom; }
+.vh { position:absolute; left:13px; bottom:8px; transform-origin:0 100%; transform:rotate(-60deg); white-space:nowrap; }
+table.mx td { border:0; padding:0; width:26px; height:26px; border-radius:3px; }
+table.mx td.on { background:var(--s1); }
+table.mx td.off { background:var(--hair); }
+table.mx tr > th:first-child { padding-right:10px; vertical-align:middle; }
+.sr { display:inline-block; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); vertical-align:middle; }
+.prow { display:grid; grid-template-columns:minmax(0,220px) minmax(0,1fr) 56px; align-items:center; gap:12px; padding:3px 6px; border-radius:6px; }
+.prow:hover, .prow:focus { background:var(--hover); outline:none; }
+.ptrack { display:flex; gap:2px; height:10px; }
+.pseg { display:block; height:10px; border-radius:3px; min-width:0; }
+.pseg.c { background:var(--s1); }
+.pseg.e { background:var(--s2); }
+.pval { display:grid; grid-template-columns:1fr 1fr; text-align:right; font-variant-numeric:tabular-nums; color:var(--ink2); font-size:13px; }
+.prow.th { padding-bottom:2px; }
+.prow.th .ptrack { height:auto; display:flex; gap:18px; }
+.lg { display:flex; align-items:center; gap:6px; color:var(--ink2); font-size:12.5px; }
+.sw.c { background:var(--s1); } .sw.e { background:var(--s2); }
+table.ds td { vertical-align:top; }
+.bugs .row .name { font-size:14px; }
+details.inc { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:10px 14px; margin:8px 0; }
+details.inc summary { font-weight:600; font-size:14.5px; color:var(--ink); display:flex; }
+details.inc .cnt { margin-left:auto; color:var(--muted); font-weight:400; font-variant-numeric:tabular-nums; }
+ol.pats { margin:0 0 28px; padding-left:22px; display:grid; gap:10px; }
+ol.pats b { font-weight:600; }
+ol.pats p { margin:2px 0 0; color:var(--ink2); font-size:14px; }
+.hz { margin-bottom:14px; }
+.hcol { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:14px 18px; }
+.hcol h4 { margin:0 0 8px; }
+.hcol ul { margin:0; padding-left:18px; color:var(--ink2); font-size:14px; }
+#tip { position:fixed; z-index:9; display:none; max-width:360px; background:var(--ink); color:var(--plane); padding:8px 10px; border-radius:8px; font-size:12.5px; line-height:1.45; white-space:pre-line; pointer-events:none; }
+footer { margin-top:48px; padding-top:16px; border-top:1px solid var(--hair); color:var(--muted); font-size:12.5px; }
+@media (max-width:760px) { .row { grid-template-columns:minmax(0,44%) minmax(0,1fr) 44px; } .prow { grid-template-columns:minmax(0,40%) minmax(0,1fr) 52px; } .name .d { display:none; } }
+@media (forced-colors: active) { .seg i, .bar, .pseg, td.on, .sw { forced-color-adjust:none; } }
+@media print { nav.top, button.theme { display:none; } :root { color-scheme:light; } }
+</style>
+</head>
+<body>
+<nav class="top"><div class="in"><a href="#top"><b>Карта программы</b></a><a href="#layers">Слои</a><a href="#flows">Дорога сообщения</a><a href="#code">Карта кода</a><a href="#states">Состояния сессии</a><a href="#protocol">Кадры</a><a href="#disk">На диске</a><a href="#bugs">Где ломалось</a><a href="#next">Что дальше</a><span class="sp"></span><button class="theme" id="theme" type="button">Тема</button></div></nav>
+<div class="wrap" id="top">
+<header class="hero">
+  <h1>Как устроен Perimeter</h1>
+  <p>Десктоп-пульт к Claude Code: сессии живут на серверах, переживают обрывы и ждут владельца. Здесь — из каких частей
+  собрана программа, как проходит сообщение, где что лежит на диске и где уже ломалось. Числа и списки собраны из кода,
+  а не написаны руками.</p>
+  <div class="meta">Собрано 2026-12-06 · коммит <span class="mono">a700f2a</span> · пересобрать: <span class="mono">node docs/architecture/build.mjs</span></div>
+</header>
+<div class="tiles"><div class="tile"><div class="l">Пакета</div><div class="v">3</div><div class="s">protocol · supervisor · apps/desktop</div></div><div class="tile"><div class="l">Строк кода</div><div class="v">39,4K</div><div class="s">194 файлов без тестов, с комментариями</div></div><div class="tile"><div class="l">Строк тестов</div><div class="v">13,8K</div><div class="s">107 spec-файлов · 896 объявлений it/test</div></div><div class="tile"><div class="l">Кадров протокола</div><div class="v">109</div><div class="s">84 команд · 25 событий</div></div><div class="tile"><div class="l">Состояний сессии</div><div class="v">9</div><div class="s">код ставит 7; waiting_input, error — только в таблице</div></div><div class="tile"><div class="l">Самый большой файл</div><div class="v">2339</div><div class="s">renderer/supervisor.ts — Клиент supervisor&#39;а</div></div></div>
+
+<section class="sec" id="layers"><h2>Слои</h2>
+  <p class="lead">Четыре процесса и два хранилища. Окно никогда не говорит с движком напрямую — только кадрами через supervisor.</p>
+  <div class="layers">
+    <div class="layer">
+      <div class="lh"><span class="lt">Окно (Electron)</span><span class="ls mono">apps/desktop</span></div>
+      <div class="lb"><div class="lbox"><div class="bt">main-процесс<ul><li>ssh-туннель до сервера, мост IPC, локальный supervisor</li><li>установщик сервера, обновления приложения и supervisor&#39;ов</li></ul></div></div><div class="lbox"><div class="bt">рендерер (React)<ul><li>клиент supervisor&#39;а, лента, панели, страницы настроек</li><li>кэш в IndexedDB — окно открывается мгновенно</li></ul></div></div>
+    </div>
+    <div class="li">IPC (preload)</div>
+    </div>
+    <div class="link"><svg class="arrows" width="26" height="40" viewBox="0 0 26 40" aria-hidden="true"><path d="M8 2v34M18 38V4" stroke="var(--ink2)" stroke-width="1.5" fill="none"/><path d="M4 31l4 6 4-6zM14 9l4-6 4 6z" fill="var(--ink2)"/></svg><span>JSON-кадры: websocket по ssh-туннелю, stdio-relay без портов или IPC (локальная среда)</span></div>
+    <div class="layer">
+      <div class="lh"><span class="lt">Кадры</span><span class="ls mono">packages/protocol</span><a class="la" href="#code" data-area="proto">в карте кода ↓</a></div>
+      <div class="lb"><div class="lbox"><div class="bt">zod-схемы команд и событий<ul><li>один источник типов для окна и сервера</li><li>неизвестное поле отбрасывается, неизвестный кадр игнорируется</li></ul></div></div>
+    </div>
+    
+    </div>
+    <div class="link"><svg class="arrows" width="26" height="40" viewBox="0 0 26 40" aria-hidden="true"><path d="M8 2v34M18 38V4" stroke="var(--ink2)" stroke-width="1.5" fill="none"/><path d="M4 31l4 6 4-6zM14 9l4-6 4 6z" fill="var(--ink2)"/></svg><span>кадры уходят в supervisor и возвращаются событиями с seq</span></div>
+    <div class="layer">
+      <div class="lh"><span class="lt">Supervisor (Node)</span><span class="ls mono">packages/supervisor · systemd на VPS или локально</span><a class="la" href="#code" data-area="server">в карте кода ↓</a></div>
+      <div class="lb"><div class="lbox"><div class="bt">wss.ts — сервер<ul><li>сокет на клиента или stdio, разбор команд</li><li>догон по lastSeq, ринг 2000 кадров на сессию</li></ul></div></div><div class="lbox"><div class="bt">manager.ts — реестр<ul><li>состояния из событий, очередь реплик, сон и лимит живых</li></ul></div></div><div class="lbox"><div class="bt">engine.ts → sdk.ts<ul><li>сообщения Agent SDK → кадры</li><li>карточки разрешений, interrupt</li></ul></div></div><div class="lbox"><div class="bt">вокруг ядра<ul><li>профили и аккаунты, проекты, панели, переезд, MCP</li></ul></div></div>
+    </div>
+    
+    </div>
+    <div class="link"><svg class="arrows" width="26" height="40" viewBox="0 0 26 40" aria-hidden="true"><path d="M8 2v34M18 38V4" stroke="var(--ink2)" stroke-width="1.5" fill="none"/><path d="M4 31l4 6 4-6zM14 9l4-6 4 6z" fill="var(--ink2)"/></svg><span>Agent SDK: stream-json по stdin/stdout</span></div>
+    <div class="layer">
+      <div class="lh"><span class="lt">Движок</span><span class="ls mono">внешний по отношению к коду</span></div>
+      <div class="lb"><div class="lbox"><div class="bt">процесс Claude Code<ul><li>один процесс на сессию, stream-json по stdio</li><li>транскрипт пишет сам: ~/.claude/projects/**/*.jsonl</li></ul></div></div>
+    </div>
+    
+    </div>
+    <div class="link"><svg class="arrows" width="26" height="40" viewBox="0 0 26 40" aria-hidden="true"><path d="M8 2v34M18 38V4" stroke="var(--ink2)" stroke-width="1.5" fill="none"/><path d="M4 31l4 6 4-6zM14 9l4-6 4 6z" fill="var(--ink2)"/></svg><span>файлы: реестр и транскрипты</span></div>
+    <div class="layer">
+      <div class="lh"><span class="lt">Данные на диске</span><span class="ls mono">~/.perimeter · ~/.claude · ~/.perimeter-client</span></div>
+      <div class="lb"><div class="lbox"><div class="bt">реестр, профили, проекты, журнал размышлений<ul><li>переживают kill -9: сессия возрождается по transcript + session id</li></ul></div></div>
+    </div>
+    
+    </div>
+    </div>
+  <figure class="chart" style="margin-top:18px"><figure class="chart"><figcaption>Кто кого импортирует (число импортов между частями, без тестов)</figcaption>
+    <div class="scroll"><table class="mx2"><tr><th>зовёт ↓ / зовётся →</th><th class="c">protocol</th><th class="c">supervisor</th><th class="c">scripts</th><th class="c">main</th><th class="c">renderer</th></tr>
+    <tr><th>protocol</th><td class="c"><span class="zero">0</span></td><td class="c"><span class="zero">0</span></td><td class="c"><span class="zero">0</span></td><td class="c"><span class="zero">0</span></td></tr><tr><th>supervisor</th><td class="c">17</td><td class="c"><span class="zero">0</span></td><td class="c"><span class="zero">0</span></td><td class="c"><span class="zero">0</span></td></tr><tr><th>scripts</th><td class="c">5</td><td class="c">28</td><td class="c"><span class="zero">0</span></td><td class="c"><span class="zero">0</span></td></tr><tr><th>main</th><td class="c"><span class="zero">0</span></td><td class="c"><span class="zero">0</span></td><td class="c"><span class="zero">0</span></td><td class="c"><span class="zero">0</span></td></tr><tr><th>renderer</th><td class="c">6</td><td class="c"><span class="zero">0</span></td><td class="c"><span class="zero">0</span></td><td class="c"><span class="zero">0</span></td></tr></table</div>
+    <p class="cap">protocol никого не зовёт; окно не импортирует supervisor — они говорят только кадрами.</p>
+    </figure></figure>
+</section>
+
+<section class="sec" id="flows"><h2>Дорога сообщения</h2>
+  <p class="lead">Три пути, на которых случается большинство багов «окно показывает не то»: реплика туда, события обратно, восстановление после обрыва.</p>
+  <div class="flows">
+    <div class="flow"><h3>Реплика туда<small>От поля ввода до процесса Claude Code.</small></h3>
+    <ol><li><span class="n">1</span><div><b>Композер → sendText</b><p>Клиент ставит реплику в ленту с локальной меткой и сразу переводит сессию в «работает».</p></div></li><li><span class="n">2</span><div><b>Кадр cmd:message.send</b><p>Сессия, текст, метка клиента. Локальная среда — через IPC в main, VPS — через ssh-туннель.</p></div></li><li><span class="n">3</span><div><b>manager.send()</b><p>Мёртвая — возрождается (процесс с --resume). Занятая — реплика встаёт в очередь сессии. Состояние → working.</p></div></li><li><span class="n">4</span><div><b>engine → SDK → stdin</b><p>Реплика уходит в очередь ввода; SDK пишет её в процесс Claude Code.</p></div></li><li><span class="n">5</span><div><b>Ответ с очередью</b><p>Клиент получает ack и текущую очередь сессии — «в очереди» теперь знает сервер.</p></div></li></ol></div>
+    <div class="flow"><h3>События обратно<small>От процесса Claude Code до ленты.</small></h3>
+    <ol><li><span class="n">1</span><div><b>SDK → engine</b><p>Сообщение SDK (текст, вызов инструмента, результат, итог хода) превращается в черновик кадра.</p></div></li><li><span class="n">2</span><div><b>manager.dispatch</b><p>Вывод состояния, проверка по схеме, номер seq — монотонный на сессию, без дыр.</p></div></li><li><span class="n">3</span><div><b>Сервер: ринг и рассылка</b><p>Кадр кладётся в ринг сессии и уходит всем подключённым клиентам.</p></div></li><li><span class="n">4</span><div><b>Клиент</b><p>Дедупликация по seq, живые карточки разрешений, модель ленты, кэш.</p></div></li><li><span class="n">5</span><div><b>Панели — отдельно</b><p>Терминал и браузер на сервере идут своим потоком, мимо seq; при обрыве восстанавливаются переподпиской.</p></div></li></ol></div>
+    <div class="flow"><h3>После обрыва<small>Соединение рвётся — лента догоняется без потерь.</small></h3>
+    <ol><li><span class="n">1</span><div><b>cmd:hello с lastSeq</b><p>Клиент переподключается и говорит, какой seq он видел по каждой известной сессии.</p></div></li><li><span class="n">2</span><div><b>Догон из ринга</b><p>Сервер шлёт пропущенные кадры; клиент «впереди» сервера — номера будут переиспользованы.</p></div></li><li><span class="n">3</span><div><b>RESYNC_NEEDED</b><p>Глубже ринга — клиент просит transcript.get: читается транскрипт Claude Code, размышления подставляются из журнала.</p></div></li><li><span class="n">4</span><div><b>Висящие карточки</b><p>В транскрипте их нет, поэтому сервер досылает их отдельно.</p></div></li><li><span class="n">5</span><div><b>Пульс</b><p>Каждые 10 с ping; два промаха подряд — окно рвёт соединение само и начинает заново.</p></div></li></ol></div></div>
+</section>
+
+<section class="sec" id="code"><h2>Карта кода</h2>
+  <p class="lead">Каждая полоса — один файл, длина — число строк с комментариями. Под именем — что файл делает (первый комментарий файла). Наведите — путь, тесты, кто кого зовёт.</p>
+  <figure class="chart"><figcaption>Доля строк кода по частям монорепо</figcaption>
+    <div class="seg"><i style="width:3.585%;--c1:#2a78d6;--c2:#3987e5;--t:#ffffff" tabindex="0"
+      data-tip="protocol
+1414 строк · 4% кода" aria-label="protocol: 1414 строк, 4%"></i><i style="width:31.925%;--c1:#eb6834;--c2:#d95926;--t:#ffffff" tabindex="0"
+      data-tip="supervisor
+12591 строк · 32% кода" aria-label="supervisor: 12591 строк, 32%"><span>32%</span></i><i style="width:58.691%;--c1:#1baf7a;--c2:#199e70;--t:#ffffff" tabindex="0"
+      data-tip="apps/desktop
+23147 строк · 59% кода" aria-label="apps/desktop: 23147 строк, 59%"><span>59%</span></i><i style="width:5.799%;--c1:#eda100;--c2:#c98500;--t:#0b0b0b" tabindex="0"
+      data-tip="supervisor/scripts
+2287 строк · 6% кода" aria-label="supervisor/scripts: 2287 строк, 6%"></i></div>
+    <div class="figs"><ul class="legend"><li><span class="sw" style="--c1:#2a78d6;--c2:#3987e5"></span><span>protocol</span><b>1414</b><span class="m">4%</span></li><li><span class="sw" style="--c1:#eb6834;--c2:#d95926"></span><span>supervisor</span><b>12591</b><span class="m">32%</span></li><li><span class="sw" style="--c1:#1baf7a;--c2:#199e70"></span><span>apps/desktop</span><b>23147</b><span class="m">59%</span></li><li><span class="sw" style="--c1:#eda100;--c2:#c98500"></span><span>supervisor/scripts</span><b>2287</b><span class="m">6%</span></li></ul></div>
+    <details><summary>Таблица</summary><table><tr><th>Часть</th><th class="r">Строк</th><th class="r">Доля</th></tr><tr><td class="mono">protocol</td><td class="r">1414</td><td class="r">4%</td></tr><tr><td class="mono">supervisor</td><td class="r">12591</td><td class="r">32%</td></tr><tr><td class="mono">apps/desktop</td><td class="r">23147</td><td class="r">59%</td></tr><tr><td class="mono">supervisor/scripts</td><td class="r">2287</td><td class="r">6%</td></tr></table></details>
+  </figure>
+  <div class="pkgs"><section class="pkg" id="pkg-protocol"><h3 class="mono">protocol</h3><div class="grid"><article class="area" id="area-proto" data-pkg="protocol">
+    <header><h3>Схема кадров</h3><span class="meta mono">protocol · 4 файлов · 1414 строк · тесты 137</span>
+    <p>Единственное место, где описаны кадры UI ↔ supervisor (zod). Типы клиента и сервера выводятся отсюда.</p></header>
+    <div class="row" tabindex="0" data-tip="packages/protocol/src/frames.ts
+1288 строк · тесты 137
+зовёт: 0 · зовётся: 1
+Схема кадров: команды, события, профили, окружение. Единственный источник типов.">
+      <span class="name"><span class="mono">frames.ts</span><span class="d">Схема кадров: команды, события, профили, окружение. Единственный источник типов.</span></span>
+      <span class="track"><span class="bar" style="width:100.00%"></span></span>
+      <span class="val">1288</span></div><div class="row" tabindex="0" data-tip="packages/protocol/src/migrate.ts
+87 строк
+зовёт: 0 · зовётся: 1
+Переезд с сервера на сервер (docs/design/migration.md): опись сервера — что хранится и сколько; секреты — тол…">
+      <span class="name"><span class="mono">migrate.ts</span><span class="d">Переезд с сервера на сервер (docs/design/migration.md): опись сервера — что хранится и сколько; секреты — тол…</span></span>
+      <span class="track"><span class="bar" style="width:6.75%"></span></span>
+      <span class="val">87</span></div><div class="row" tabindex="0" data-tip="packages/protocol/src/env.ts
+36 строк
+зовёт: 0 · зовётся: 1
+«Окружение» (docs/design/environment.md §1): ответ cmd:env.probe — что стоит в среде и ресурсы.">
+      <span class="name"><span class="mono">env.ts</span><span class="d">«Окружение» (docs/design/environment.md §1): ответ cmd:env.probe — что стоит в среде и ресурсы.</span></span>
+      <span class="track"><span class="bar" style="width:2.80%"></span></span>
+      <span class="val">36</span></div><div class="row" tabindex="0" data-tip="packages/protocol/src/index.ts
+3 строк
+зовёт: 3 · зовётся: 28">
+      <span class="name"><span class="mono">index.ts</span></span>
+      <span class="track"><span class="bar" style="width:2.00%"></span></span>
+      <span class="val">3</span></div>
+    
+  </article></div></section><section class="pkg" id="pkg-supervisor"><h3 class="mono">supervisor</h3><div class="grid"><article class="area" id="area-core" data-pkg="supervisor">
+    <header><h3>Ядро сессии</h3><span class="meta mono">supervisor · 14 файлов · 2684 строк · тесты 797</span>
+    <p>Реестр сессий, вывод состояний, очередь реплик, сон и возобновление; одна сессия = один движок поверх Agent SDK.</p></header>
+    <div class="row" tabindex="0" data-tip="packages/supervisor/src/session/manager.ts
+978 строк
+зовёт: 5 · зовётся: 15
+Реестр сессий, seq, вывод состояний, очередь реплик, сон и лимит живых, возобновление и форк.">
+      <span class="name"><span class="mono">manager.ts</span><span class="d">Реестр сессий, seq, вывод состояний, очередь реплик, сон и лимит живых, возобновление и форк.</span></span>
+      <span class="track"><span class="bar" style="width:100.00%"></span></span>
+      <span class="val">978</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/session/engine.ts
+533 строк · тесты 310
+зовёт: 5 · зовётся: 6
+Одна сессия: сообщения SDK → кадры, карточки разрешений, interrupt, флаги.">
+      <span class="name"><span class="mono">engine.ts</span><span class="d">Одна сессия: сообщения SDK → кадры, карточки разрешений, interrupt, флаги.</span></span>
+      <span class="track"><span class="bar" style="width:54.50%"></span></span>
+      <span class="val">533</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/transcript.ts
+418 строк · тесты 237
+зовёт: 1 · зовётся: 7
+Чтение транскрипта Claude Code: ресинк ленты, сверка очереди, картинки из истории.">
+      <span class="name"><span class="mono">transcript.ts</span><span class="d">Чтение транскрипта Claude Code: ресинк ленты, сверка очереди, картинки из истории.</span></span>
+      <span class="track"><span class="bar" style="width:42.74%"></span></span>
+      <span class="val">418</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/session/sdk.ts
+241 строк
+зовёт: 5 · зовётся: 8
+Адаптер Agent SDK → фабрика движка. Единственное место, зависящее от SDK.">
+      <span class="name"><span class="mono">sdk.ts</span><span class="d">Адаптер Agent SDK → фабрика движка. Единственное место, зависящее от SDK.</span></span>
+      <span class="track"><span class="bar" style="width:24.64%"></span></span>
+      <span class="val">241</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/thinkingStore.ts
+111 строк · тесты 46
+зовёт: 0 · зовётся: 2
+Журнал текста размышлений — в транскрипте его нет.">
+      <span class="name"><span class="mono">thinkingStore.ts</span><span class="d">Журнал текста размышлений — в транскрипте его нет.</span></span>
+      <span class="track"><span class="bar" style="width:11.35%"></span></span>
+      <span class="val">111</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/session/types.ts
+106 строк
+зовёт: 1 · зовётся: 7
+Узкие типы на границе с SDK.">
+      <span class="name"><span class="mono">types.ts</span><span class="d">Узкие типы на границе с SDK.</span></span>
+      <span class="track"><span class="bar" style="width:10.84%"></span></span>
+      <span class="val">106</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/state-store.ts
+100 строк · тесты 90
+зовёт: 1 · зовётся: 2
+Реестр сессий в state.json, переживает kill -9.">
+      <span class="name"><span class="mono">state-store.ts</span><span class="d">Реестр сессий в state.json, переживает kill -9.</span></span>
+      <span class="track"><span class="bar" style="width:10.22%"></span></span>
+      <span class="val">100</span></div>
+    <details><summary>Таблица — все 14</summary><table><tr><th>Файл</th><th class="r">Строк</th><th class="r">Тесты</th><th>Что делает</th></tr><tr><td class="mono">packages/supervisor/src/session/manager.ts</td><td class="r">978</td><td class="r">—</td><td>Реестр сессий, seq, вывод состояний, очередь реплик, сон и лимит живых, возобновление и форк.</td></tr><tr><td class="mono">packages/supervisor/src/session/engine.ts</td><td class="r">533</td><td class="r">310</td><td>Одна сессия: сообщения SDK → кадры, карточки разрешений, interrupt, флаги.</td></tr><tr><td class="mono">packages/supervisor/src/transcript.ts</td><td class="r">418</td><td class="r">237</td><td>Чтение транскрипта Claude Code: ресинк ленты, сверка очереди, картинки из истории.</td></tr><tr><td class="mono">packages/supervisor/src/session/sdk.ts</td><td class="r">241</td><td class="r">—</td><td>Адаптер Agent SDK → фабрика движка. Единственное место, зависящее от SDK.</td></tr><tr><td class="mono">packages/supervisor/src/thinkingStore.ts</td><td class="r">111</td><td class="r">46</td><td>Журнал текста размышлений — в транскрипте его нет.</td></tr><tr><td class="mono">packages/supervisor/src/session/types.ts</td><td class="r">106</td><td class="r">—</td><td>Узкие типы на границе с SDK.</td></tr><tr><td class="mono">packages/supervisor/src/state-store.ts</td><td class="r">100</td><td class="r">90</td><td>Реестр сессий в state.json, переживает kill -9.</td></tr><tr><td class="mono">packages/supervisor/src/session/state.ts</td><td class="r">49</td><td class="r">31</td><td>Таблица переходов состояний и счётчик seq.</td></tr><tr><td class="mono">packages/supervisor/src/compactSummary.ts</td><td class="r">37</td><td class="r">60</td><td>Изложение после сжатия контекста (/compact, автосжатие): Claude Code подкладывает его агенту сообщением от им…</td></tr><tr><td class="mono">packages/supervisor/src/session/asyncQueue.ts</td><td class="r">35</td><td class="r">—</td><td>Асинхронная очередь для стримингового входа SDK: send() кладёт, query() читает.</td></tr><tr><td class="mono">packages/supervisor/src/ringbuffer.ts</td><td class="r">31</td><td class="r">—</td><td>Ринг событий сессии для догона после обрыва.</td></tr><tr><td class="mono">packages/supervisor/src/session/liveLimits.ts</td><td class="r">28</td><td class="r">23</td><td>Лимиты живых процессов claude по умолчанию — от памяти машины (см.</td></tr><tr><td class="mono">packages/supervisor/src/session/outputTokens.ts</td><td class="r">13</td><td class="r">—</td><td>Лимит ответа модели — переменная Claude Code; без зависимости от SDK (нужна и движку, и адаптеру SDK).</td></tr><tr><td class="mono">packages/supervisor/src/session/tasks.ts</td><td class="r">4</td><td class="r">—</td><td>Список задач, как в Claude Code Desktop: инструменты TaskCreate/TaskUpdate/TaskList/TaskGet.</td></tr></table></details>
+  </article><article class="area" id="area-server" data-pkg="supervisor">
+    <header><h3>Сервер и сборка</h3><span class="meta mono">supervisor · 7 файлов · 3281 строк · тесты 1142</span>
+    <p>Один сокет на клиента (или stdio), разбор команд, догон по lastSeq; сборка всех частей в supervisor.ts.</p></header>
+    <div class="row" tabindex="0" data-tip="packages/supervisor/src/wss.ts
+2328 строк · тесты 713
+зовёт: 24 · зовётся: 4
+Сервер: разбор команд, догон по lastSeq, ринг на сессию, панели, переезд, аккаунты, MCP.">
+      <span class="name"><span class="mono">wss.ts</span><span class="d">Сервер: разбор команд, догон по lastSeq, ринг на сессию, панели, переезд, аккаунты, MCP.</span></span>
+      <span class="track"><span class="bar" style="width:100.00%"></span></span>
+      <span class="val">2328</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/delegate.ts
+314 строк · тесты 232
+зовёт: 5 · зовётся: 2
+Делегирование: инструмент воркеру, воркер-сессия в worktree, итог родителю.">
+      <span class="name"><span class="mono">delegate.ts</span><span class="d">Делегирование: инструмент воркеру, воркер-сессия в worktree, итог родителю.</span></span>
+      <span class="track"><span class="bar" style="width:13.49%"></span></span>
+      <span class="val">314</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/supervisor.ts
+290 строк
+зовёт: 16 · зовётся: 4
+Сборка: менеджер, сервер, профили, пул, персистентность; фабрики процессов.">
+      <span class="name"><span class="mono">supervisor.ts</span><span class="d">Сборка: менеджер, сервер, профили, пул, персистентность; фабрики процессов.</span></span>
+      <span class="track"><span class="bar" style="width:12.46%"></span></span>
+      <span class="val">290</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/pool.ts
+281 строк · тесты 197
+зовёт: 4 · зовётся: 2
+Пул тёплых процессов Claude (prewarm SDK).">
+      <span class="name"><span class="mono">pool.ts</span><span class="d">Пул тёплых процессов Claude (prewarm SDK).</span></span>
+      <span class="track"><span class="bar" style="width:12.07%"></span></span>
+      <span class="val">281</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/main.ts
+44 строк
+зовёт: 2 · зовётся: 0
+Точка входа: порт, транспорт, лимиты из env.">
+      <span class="name"><span class="mono">main.ts</span><span class="d">Точка входа: порт, транспорт, лимиты из env.</span></span>
+      <span class="track"><span class="bar" style="width:2.00%"></span></span>
+      <span class="val">44</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/index.ts
+17 строк
+зовёт: 14 · зовётся: 0
+Supervisor — демон на VPS: владеет сессиями claude и говорит с UI по WSS.">
+      <span class="name"><span class="mono">index.ts</span><span class="d">Supervisor — демон на VPS: владеет сессиями claude и говорит с UI по WSS.</span></span>
+      <span class="track"><span class="bar" style="width:2.00%"></span></span>
+      <span class="val">17</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/version.ts
+7 строк
+зовёт: 0 · зовётся: 4
+Версия supervisor&#39;а — отдельный файл, чтобы не тянуть цикл импортов из index.">
+      <span class="name"><span class="mono">version.ts</span><span class="d">Версия supervisor&#39;а — отдельный файл, чтобы не тянуть цикл импортов из index.</span></span>
+      <span class="track"><span class="bar" style="width:2.00%"></span></span>
+      <span class="val">7</span></div>
+    
+  </article><article class="area" id="area-acc" data-pkg="supervisor">
+    <header><h3>Аккаунты, модели, MCP</h3><span class="meta mono">supervisor · 11 файлов · 3005 строк · тесты 1875</span>
+    <p>Профиль аккаунта = окружение процесса Claude Code (папка конфига, ключи, модели). Вход и MCP делаются самим Claude Code.</p></header>
+    <div class="row" tabindex="0" data-tip="packages/supervisor/src/profiles.ts
+953 строк · тесты 163
+зовёт: 2 · зовётся: 8
+Профили аккаунтов: окружение процесса, модели, умолчания.">
+      <span class="name"><span class="mono">profiles.ts</span><span class="d">Профили аккаунтов: окружение процесса, модели, умолчания.</span></span>
+      <span class="track"><span class="bar" style="width:100.00%"></span></span>
+      <span class="val">953</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/accounts.ts
+516 строк · тесты 458
+зовёт: 2 · зовётся: 4
+Добавление аккаунта и вход в подписку на сервере.">
+      <span class="name"><span class="mono">accounts.ts</span><span class="d">Добавление аккаунта и вход в подписку на сервере.</span></span>
+      <span class="track"><span class="bar" style="width:54.14%"></span></span>
+      <span class="val">516</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/mcpCatalog.ts
+406 строк · тесты 178
+зовёт: 0 · зовётся: 1
+Каталог официального реестра MCP.">
+      <span class="name"><span class="mono">mcpCatalog.ts</span><span class="d">Каталог официального реестра MCP.</span></span>
+      <span class="track"><span class="bar" style="width:42.60%"></span></span>
+      <span class="val">406</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/mcpShared.ts
+209 строк · тесты 114
+зовёт: 1 · зовётся: 1
+Общий список MCP среды с выключателями по аккаунтам.">
+      <span class="name"><span class="mono">mcpShared.ts</span><span class="d">Общий список MCP среды с выключателями по аккаунтам.</span></span>
+      <span class="track"><span class="bar" style="width:21.93%"></span></span>
+      <span class="val">209</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/mcp.ts
+194 строк · тесты 388
+зовёт: 1 · зовётся: 2
+MCP-подключения аккаунта — командами самого Claude Code.">
+      <span class="name"><span class="mono">mcp.ts</span><span class="d">MCP-подключения аккаунта — командами самого Claude Code.</span></span>
+      <span class="track"><span class="bar" style="width:20.36%"></span></span>
+      <span class="val">194</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/sessionSearch.ts
+166 строк · тесты 84
+зовёт: 0 · зовётся: 1
+Поиск сессий, начатых вне Perimeter.">
+      <span class="name"><span class="mono">sessionSearch.ts</span><span class="d">Поиск сессий, начатых вне Perimeter.</span></span>
+      <span class="track"><span class="bar" style="width:17.42%"></span></span>
+      <span class="val">166</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/envProbe.ts
+165 строк · тесты 58
+зовёт: 5 · зовётся: 1
+Что стоит в среде и чего не хватает.">
+      <span class="name"><span class="mono">envProbe.ts</span><span class="d">Что стоит в среде и чего не хватает.</span></span>
+      <span class="track"><span class="bar" style="width:17.31%"></span></span>
+      <span class="val">165</span></div>
+    <details><summary>Таблица — все 11</summary><table><tr><th>Файл</th><th class="r">Строк</th><th class="r">Тесты</th><th>Что делает</th></tr><tr><td class="mono">packages/supervisor/src/profiles.ts</td><td class="r">953</td><td class="r">163</td><td>Профили аккаунтов: окружение процесса, модели, умолчания.</td></tr><tr><td class="mono">packages/supervisor/src/accounts.ts</td><td class="r">516</td><td class="r">458</td><td>Добавление аккаунта и вход в подписку на сервере.</td></tr><tr><td class="mono">packages/supervisor/src/mcpCatalog.ts</td><td class="r">406</td><td class="r">178</td><td>Каталог официального реестра MCP.</td></tr><tr><td class="mono">packages/supervisor/src/mcpShared.ts</td><td class="r">209</td><td class="r">114</td><td>Общий список MCP среды с выключателями по аккаунтам.</td></tr><tr><td class="mono">packages/supervisor/src/mcp.ts</td><td class="r">194</td><td class="r">388</td><td>MCP-подключения аккаунта — командами самого Claude Code.</td></tr><tr><td class="mono">packages/supervisor/src/sessionSearch.ts</td><td class="r">166</td><td class="r">84</td><td>Поиск сессий, начатых вне Perimeter.</td></tr><tr><td class="mono">packages/supervisor/src/envProbe.ts</td><td class="r">165</td><td class="r">58</td><td>Что стоит в среде и чего не хватает.</td></tr><tr><td class="mono">packages/supervisor/src/usage.ts</td><td class="r">140</td><td class="r">181</td><td>Лимиты аккаунта: подписка Claude, квота z.ai.</td></tr><tr><td class="mono">packages/supervisor/src/serverKeys.ts</td><td class="r">133</td><td class="r">82</td><td>«С сервера»: ssh-ключи, проверка GitHub.</td></tr><tr><td class="mono">packages/supervisor/src/providerModels.ts</td><td class="r">99</td><td class="r">151</td><td>Список моделей у провайдера (GET /v1/models).</td></tr><tr><td class="mono">packages/supervisor/src/dockerEnv.ts</td><td class="r">24</td><td class="r">18</td><td>Docker для агентов без root (кнопка «Docker для агентов» в установщике): dockerd живёт службой systemd пользо…</td></tr></table></details>
+  </article><article class="area" id="area-proj" data-pkg="supervisor">
+    <header><h3>Проекты и переезд</h3><span class="meta mono">supervisor · 5 файлов · 1151 строк · тесты 544</span>
+    <p>Проект = имя → папка в каждой среде. Переезд пакетом: аккаунты, MCP, проекты git-бандлом, сессии с транскриптами.</p></header>
+    <div class="row" tabindex="0" data-tip="packages/supervisor/src/migrateImport.ts
+314 строк
+зовёт: 4 · зовётся: 1
+Импорт пакета на цель, не ломая существующее.">
+      <span class="name"><span class="mono">migrateImport.ts</span><span class="d">Импорт пакета на цель, не ломая существующее.</span></span>
+      <span class="track"><span class="bar" style="width:100.00%"></span></span>
+      <span class="val">314</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/migratePackage.ts
+286 строк · тесты 236
+зовёт: 4 · зовётся: 2
+Пакет переезда: аккаунты, MCP, проекты, сессии.">
+      <span class="name"><span class="mono">migratePackage.ts</span><span class="d">Пакет переезда: аккаунты, MCP, проекты, сессии.</span></span>
+      <span class="track"><span class="bar" style="width:91.08%"></span></span>
+      <span class="val">286</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/migrate.ts
+241 строк · тесты 107
+зовёт: 4 · зовётся: 2
+Переезд, опись: что хранит сервер.">
+      <span class="name"><span class="mono">migrate.ts</span><span class="d">Переезд, опись: что хранит сервер.</span></span>
+      <span class="track"><span class="bar" style="width:76.75%"></span></span>
+      <span class="val">241</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/storage.ts
+191 строк · тесты 201
+зовёт: 0 · зовётся: 3
+Корень проектов: превью и создание.">
+      <span class="name"><span class="mono">storage.ts</span><span class="d">Корень проектов: превью и создание.</span></span>
+      <span class="track"><span class="bar" style="width:60.83%"></span></span>
+      <span class="val">191</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/projects.ts
+119 строк
+зовёт: 0 · зовётся: 4
+Проекты: имя → папка среды.">
+      <span class="name"><span class="mono">projects.ts</span><span class="d">Проекты: имя → папка среды.</span></span>
+      <span class="track"><span class="bar" style="width:37.90%"></span></span>
+      <span class="val">119</span></div>
+    
+  </article><article class="area" id="area-panels" data-pkg="supervisor">
+    <header><h3>Панели</h3><span class="meta mono">supervisor · 10 файлов · 2470 строк · тесты 1174</span>
+    <p>Терминал (PTY), файлы, git, порты, браузер на сервере. Живут в supervisor и переживают реконнект; их потоки идут мимо seq.</p></header>
+    <div class="row" tabindex="0" data-tip="packages/supervisor/src/panels/rbrowser.ts
+930 строк · тесты 320
+зовёт: 2 · зовётся: 7
+Браузер на сервере: Chromium, кадры JPEG по CDP, поиск и запуск браузера.">
+      <span class="name"><span class="mono">rbrowser.ts</span><span class="d">Браузер на сервере: Chromium, кадры JPEG по CDP, поиск и запуск браузера.</span></span>
+      <span class="track"><span class="bar" style="width:100.00%"></span></span>
+      <span class="val">930</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/panels/terminal.ts
+727 строк · тесты 265
+зовёт: 4 · зовётся: 3
+Терминалы панели: PTY на сервере, живут в supervisor.">
+      <span class="name"><span class="mono">terminal.ts</span><span class="d">Терминалы панели: PTY на сервере, живут в supervisor.</span></span>
+      <span class="track"><span class="bar" style="width:78.17%"></span></span>
+      <span class="val">727</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/panels/ports.ts
+204 строк · тесты 147
+зовёт: 1 · зовётся: 1
+Что слушает машина supervisor.">
+      <span class="name"><span class="mono">ports.ts</span><span class="d">Что слушает машина supervisor.</span></span>
+      <span class="track"><span class="bar" style="width:21.94%"></span></span>
+      <span class="val">204</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/panels/git.ts
+151 строк · тесты 125
+зовёт: 2 · зовётся: 1
+git status папки сессии.">
+      <span class="name"><span class="mono">git.ts</span><span class="d">git status папки сессии.</span></span>
+      <span class="track"><span class="bar" style="width:16.24%"></span></span>
+      <span class="val">151</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/panels/fs.ts
+150 строк · тесты 142
+зовёт: 3 · зовётся: 1
+Файлы сессии: список и чтение внутри папки.">
+      <span class="name"><span class="mono">fs.ts</span><span class="d">Файлы сессии: список и чтение внутри папки.</span></span>
+      <span class="track"><span class="bar" style="width:16.13%"></span></span>
+      <span class="val">150</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/panels/index.ts
+102 строк
+зовёт: 7 · зовётся: 2
+Реестр панелей и маршрутизация их команд.">
+      <span class="name"><span class="mono">index.ts</span><span class="d">Реестр панелей и маршрутизация их команд.</span></span>
+      <span class="track"><span class="bar" style="width:10.97%"></span></span>
+      <span class="val">102</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/src/panels/paths.ts
+70 строк · тесты 117
+зовёт: 1 · зовётся: 5
+Конфайнмент путей: всё относительно папки сессии.">
+      <span class="name"><span class="mono">paths.ts</span><span class="d">Конфайнмент путей: всё относительно папки сессии.</span></span>
+      <span class="track"><span class="bar" style="width:7.53%"></span></span>
+      <span class="val">70</span></div>
+    <details><summary>Таблица — все 10</summary><table><tr><th>Файл</th><th class="r">Строк</th><th class="r">Тесты</th><th>Что делает</th></tr><tr><td class="mono">packages/supervisor/src/panels/rbrowser.ts</td><td class="r">930</td><td class="r">320</td><td>Браузер на сервере: Chromium, кадры JPEG по CDP, поиск и запуск браузера.</td></tr><tr><td class="mono">packages/supervisor/src/panels/terminal.ts</td><td class="r">727</td><td class="r">265</td><td>Терминалы панели: PTY на сервере, живут в supervisor.</td></tr><tr><td class="mono">packages/supervisor/src/panels/ports.ts</td><td class="r">204</td><td class="r">147</td><td>Что слушает машина supervisor.</td></tr><tr><td class="mono">packages/supervisor/src/panels/git.ts</td><td class="r">151</td><td class="r">125</td><td>git status папки сессии.</td></tr><tr><td class="mono">packages/supervisor/src/panels/fs.ts</td><td class="r">150</td><td class="r">142</td><td>Файлы сессии: список и чтение внутри папки.</td></tr><tr><td class="mono">packages/supervisor/src/panels/index.ts</td><td class="r">102</td><td class="r">—</td><td>Реестр панелей и маршрутизация их команд.</td></tr><tr><td class="mono">packages/supervisor/src/panels/paths.ts</td><td class="r">70</td><td class="r">117</td><td>Конфайнмент путей: всё относительно папки сессии.</td></tr><tr><td class="mono">packages/supervisor/src/panels/fake-cdp.ts</td><td class="r">58</td><td class="r">—</td><td>Фейковый CDP для тестов удалённого браузера (rbrowser.spec, wss-rb.spec): WebSocket-сервер,</td></tr><tr><td class="mono">packages/supervisor/src/panels/textEncoding.ts</td><td class="r">55</td><td class="r">58</td><td>Кодировка текстового файла для просмотра в «Файлах»: BOM (UTF-8/UTF-16), иначе UTF-8, если он корректен; не U…</td></tr><tr><td class="mono">packages/supervisor/src/panels/errors.ts</td><td class="r">23</td><td class="r">—</td><td>Ошибка панели с кодом протокола: wss превращает её в err-кадр с тем же code.</td></tr></table></details>
+  </article></div></section><section class="pkg" id="pkg-scripts"><h3 class="mono">supervisor/scripts</h3><div class="grid"><article class="area" id="area-scripts" data-pkg="scripts">
+    <header><h3>Стенд и живые проверки</h3><span class="meta mono">supervisor/scripts · 21 файлов · 2287 строк</span>
+    <p>Демо-сервер без токенов, подставной шлюз, сценарии e2e на настоящем CLI, пробы поведения SDK, сборка сервера.</p></header>
+    <div class="row" tabindex="0" data-tip="packages/supervisor/scripts/demo-server.ts
+572 строк
+зовёт: 11 · зовётся: 0
+Стенд без Claude и токенов: настоящий сервер, сценарный движок вместо SDK.">
+      <span class="name"><span class="mono">demo-server.ts</span><span class="d">Стенд без Claude и токенов: настоящий сервер, сценарный движок вместо SDK.</span></span>
+      <span class="track"><span class="bar" style="width:100.00%"></span></span>
+      <span class="val">572</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/scripts/e2e-gateway.ts
+189 строк
+зовёт: 2 · зовётся: 0
+e2e: настоящий supervisor + настоящий Claude Code против подставного шлюза.">
+      <span class="name"><span class="mono">e2e-gateway.ts</span><span class="d">e2e: настоящий supervisor + настоящий Claude Code против подставного шлюза.</span></span>
+      <span class="track"><span class="bar" style="width:33.04%"></span></span>
+      <span class="val">189</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/scripts/build-server.mjs
+188 строк
+зовёт: 0 · зовётся: 1
+Сборка supervisor для сервера: один файл + package.json с зависимостями.">
+      <span class="name"><span class="mono">build-server.mjs</span><span class="d">Сборка supervisor для сервера: один файл + package.json с зависимостями.</span></span>
+      <span class="track"><span class="bar" style="width:32.87%"></span></span>
+      <span class="val">188</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/scripts/e2e-migrate.ts
+153 строк
+зовёт: 2 · зовётся: 0
+e2e переезда: два supervisor&#39;а, настоящий Claude Code.">
+      <span class="name"><span class="mono">e2e-migrate.ts</span><span class="d">e2e переезда: два supervisor&#39;а, настоящий Claude Code.</span></span>
+      <span class="track"><span class="bar" style="width:26.75%"></span></span>
+      <span class="val">153</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/scripts/killtest.ts
+148 строк
+зовёт: 1 · зовётся: 0
+kill -9 supervisor → рестарт → лента идентична.">
+      <span class="name"><span class="mono">killtest.ts</span><span class="d">kill -9 supervisor → рестарт → лента идентична.</span></span>
+      <span class="track"><span class="bar" style="width:25.87%"></span></span>
+      <span class="val">148</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/scripts/fake-gateway.ts
+114 строк
+зовёт: 0 · зовётся: 11
+Подставной Anthropic-совместимый шлюз: видно, что реально ушло в API.">
+      <span class="name"><span class="mono">fake-gateway.ts</span><span class="d">Подставной Anthropic-совместимый шлюз: видно, что реально ушло в API.</span></span>
+      <span class="track"><span class="bar" style="width:19.93%"></span></span>
+      <span class="val">114</span></div><div class="row" tabindex="0" data-tip="packages/supervisor/scripts/fake-claude.mjs
+103 строк
+зовёт: 0 · зовётся: 0
+Подставной Claude Code для тестов аккаунтов и MCP.">
+      <span class="name"><span class="mono">fake-claude.mjs</span><span class="d">Подставной Claude Code для тестов аккаунтов и MCP.</span></span>
+      <span class="track"><span class="bar" style="width:18.01%"></span></span>
+      <span class="val">103</span></div>
+    <details><summary>Таблица — все 21</summary><table><tr><th>Файл</th><th class="r">Строк</th><th class="r">Тесты</th><th>Что делает</th></tr><tr><td class="mono">packages/supervisor/scripts/demo-server.ts</td><td class="r">572</td><td class="r">—</td><td>Стенд без Claude и токенов: настоящий сервер, сценарный движок вместо SDK.</td></tr><tr><td class="mono">packages/supervisor/scripts/e2e-gateway.ts</td><td class="r">189</td><td class="r">—</td><td>e2e: настоящий supervisor + настоящий Claude Code против подставного шлюза.</td></tr><tr><td class="mono">packages/supervisor/scripts/build-server.mjs</td><td class="r">188</td><td class="r">—</td><td>Сборка supervisor для сервера: один файл + package.json с зависимостями.</td></tr><tr><td class="mono">packages/supervisor/scripts/e2e-migrate.ts</td><td class="r">153</td><td class="r">—</td><td>e2e переезда: два supervisor&#39;а, настоящий Claude Code.</td></tr><tr><td class="mono">packages/supervisor/scripts/killtest.ts</td><td class="r">148</td><td class="r">—</td><td>kill -9 supervisor → рестарт → лента идентична.</td></tr><tr><td class="mono">packages/supervisor/scripts/fake-gateway.ts</td><td class="r">114</td><td class="r">—</td><td>Подставной Anthropic-совместимый шлюз: видно, что реально ушло в API.</td></tr><tr><td class="mono">packages/supervisor/scripts/fake-claude.mjs</td><td class="r">103</td><td class="r">—</td><td>Подставной Claude Code для тестов аккаунтов и MCP.</td></tr><tr><td class="mono">packages/supervisor/scripts/bench.ts</td><td class="r">94</td><td class="r">—</td><td>Нагрузочный замер: события через WSS.</td></tr><tr><td class="mono">packages/supervisor/scripts/e2e-queue.ts</td><td class="r">91</td><td class="r">—</td><td>e2e очереди реплик на настоящем CLI.</td></tr><tr><td class="mono">packages/supervisor/scripts/e2e-bundle.ts</td><td class="r">84</td><td class="r">—</td><td>Прогон серверной сборки перед релизом.</td></tr><tr><td class="mono">packages/supervisor/scripts/probe-queue.ts</td><td class="r">77</td><td class="r">—</td><td>Что шлёт SDK, когда реплика приходит во время хода: есть ли эхо user-сообщения, когда реплика попадает</td></tr><tr><td class="mono">packages/supervisor/scripts/e2e-compact.ts</td><td class="r">69</td><td class="r">—</td><td>e2e сжатия контекста на настоящем CLI.</td></tr><tr><td class="mono">packages/supervisor/scripts/ui-shot.ts</td><td class="r">66</td><td class="r">—</td><td>Снимки стенда: Chromium без окна, сценарий на JS.</td></tr><tr><td class="mono">packages/supervisor/scripts/probe-gateway.ts</td><td class="r">62</td><td class="r">—</td><td>Живая проверка через подставной шлюз: настоящий Claude Code (CLI из Agent SDK) + наш sdkFactory.</td></tr><tr><td class="mono">packages/supervisor/scripts/probe-wake.ts</td><td class="r">59</td><td class="r">—</td><td>Замер пробуждения: query({resume}) без ввода — когда готов (initializationResult), приходит ли init без сообщ…</td></tr><tr><td class="mono">packages/supervisor/scripts/smoke.ts</td><td class="r">57</td><td class="r">—</td><td>T2 smoke: одна сессия против реального claude (Agent SDK), события — в консоль.</td></tr><tr><td class="mono">packages/supervisor/scripts/probe-compact.ts</td><td class="r">39</td><td class="r">—</td><td>Что шлёт SDK при /compact: порядок system/status (compacting → null + compact_result), system/compact_boundary</td></tr><tr><td class="mono">packages/supervisor/scripts/probe-queue-interrupt.ts</td><td class="r">38</td><td class="r">—</td><td>Реплика пришла во время хода, затем interrupt: держит ли CLI её в своей очереди (новый ход стартует сам)</td></tr><tr><td class="mono">packages/supervisor/scripts/bench-server.ts</td><td class="r">33</td><td class="r">—</td><td>Бенчмарк-сервер: WSS + менеджер с мок-фабрикой, льёт BENCH_COUNT событий подряд.</td></tr><tr><td class="mono">packages/supervisor/scripts/.probe-queue.tmp.ts</td><td class="r">26</td><td class="r">—</td><td></td></tr><tr><td class="mono">packages/supervisor/scripts/sdk-min.ts</td><td class="r">25</td><td class="r">—</td><td>Минимальный прогон SDK без нашего движка: СТРИМИНГОВЫЙ вход, печать всех сообщений.</td></tr></table></details>
+  </article></div></section><section class="pkg" id="pkg-desktop"><h3 class="mono">apps/desktop</h3><div class="grid"><article class="area" id="area-main" data-pkg="desktop">
+    <header><h3>Electron, main-процесс</h3><span class="meta mono">apps/desktop · 11 файлов · 2481 строк · тесты 1120</span>
+    <p>Туннель до сервера, мост IPC, локальный supervisor, установщик сервера, обновления.</p></header>
+    <div class="row" tabindex="0" data-tip="apps/desktop/main/connections.mjs
+445 строк · тесты 280
+зовёт: 1 · зовётся: 1
+Список подключений в ~/.perimeter-client.">
+      <span class="name"><span class="mono">connections.mjs</span><span class="d">Список подключений в ~/.perimeter-client.</span></span>
+      <span class="track"><span class="bar" style="width:100.00%"></span></span>
+      <span class="val">445</span></div><div class="row" tabindex="0" data-tip="apps/desktop/main/index.mjs
+406 строк
+зовёт: 9 · зовётся: 0
+Окно Electron, подключения VPS, локальный supervisor.">
+      <span class="name"><span class="mono">index.mjs</span><span class="d">Окно Electron, подключения VPS, локальный supervisor.</span></span>
+      <span class="track"><span class="bar" style="width:91.24%"></span></span>
+      <span class="val">406</span></div><div class="row" tabindex="0" data-tip="apps/desktop/main/server-install.mjs
+381 строк · тесты 189
+зовёт: 1 · зовётся: 1
+Установщик supervisor на сервер по ssh.">
+      <span class="name"><span class="mono">server-install.mjs</span><span class="d">Установщик supervisor на сервер по ssh.</span></span>
+      <span class="track"><span class="bar" style="width:85.62%"></span></span>
+      <span class="val">381</span></div><div class="row" tabindex="0" data-tip="apps/desktop/main/tunnel.mjs
+373 строк
+зовёт: 0 · зовётся: 4
+Встроенный ssh-туннель (ssh2): keepalive, backoff, сброс.">
+      <span class="name"><span class="mono">tunnel.mjs</span><span class="d">Встроенный ssh-туннель (ssh2): keepalive, backoff, сброс.</span></span>
+      <span class="track"><span class="bar" style="width:83.82%"></span></span>
+      <span class="val">373</span></div><div class="row" tabindex="0" data-tip="apps/desktop/main/local-server.mjs
+214 строк · тесты 174
+зовёт: 0 · зовётся: 1
+Локальная среда в собранном приложении.">
+      <span class="name"><span class="mono">local-server.mjs</span><span class="d">Локальная среда в собранном приложении.</span></span>
+      <span class="track"><span class="bar" style="width:48.09%"></span></span>
+      <span class="val">214</span></div><div class="row" tabindex="0" data-tip="apps/desktop/main/preload.mjs
+164 строк
+зовёт: 0 · зовётся: 0
+Мост IPC main ↔ рендерер.">
+      <span class="name"><span class="mono">preload.mjs</span><span class="d">Мост IPC main ↔ рендерер.</span></span>
+      <span class="track"><span class="bar" style="width:36.85%"></span></span>
+      <span class="val">164</span></div><div class="row" tabindex="0" data-tip="apps/desktop/main/ssh-keys.mjs
+152 строк · тесты 154
+зовёт: 1 · зовётся: 1
+Первый вход на сервер паролем → ключ приложения.">
+      <span class="name"><span class="mono">ssh-keys.mjs</span><span class="d">Первый вход на сервер паролем → ключ приложения.</span></span>
+      <span class="track"><span class="bar" style="width:34.16%"></span></span>
+      <span class="val">152</span></div>
+    <details><summary>Таблица — все 11</summary><table><tr><th>Файл</th><th class="r">Строк</th><th class="r">Тесты</th><th>Что делает</th></tr><tr><td class="mono">apps/desktop/main/connections.mjs</td><td class="r">445</td><td class="r">280</td><td>Список подключений в ~/.perimeter-client.</td></tr><tr><td class="mono">apps/desktop/main/index.mjs</td><td class="r">406</td><td class="r">—</td><td>Окно Electron, подключения VPS, локальный supervisor.</td></tr><tr><td class="mono">apps/desktop/main/server-install.mjs</td><td class="r">381</td><td class="r">189</td><td>Установщик supervisor на сервер по ssh.</td></tr><tr><td class="mono">apps/desktop/main/tunnel.mjs</td><td class="r">373</td><td class="r">—</td><td>Встроенный ssh-туннель (ssh2): keepalive, backoff, сброс.</td></tr><tr><td class="mono">apps/desktop/main/local-server.mjs</td><td class="r">214</td><td class="r">174</td><td>Локальная среда в собранном приложении.</td></tr><tr><td class="mono">apps/desktop/main/preload.mjs</td><td class="r">164</td><td class="r">—</td><td>Мост IPC main ↔ рендерер.</td></tr><tr><td class="mono">apps/desktop/main/ssh-keys.mjs</td><td class="r">152</td><td class="r">154</td><td>Первый вход на сервер паролем → ключ приложения.</td></tr><tr><td class="mono">apps/desktop/main/local-sup.mjs</td><td class="r">115</td><td class="r">131</td><td>Локальный supervisor: докачка движка, запуск, один запуск за раз.</td></tr><tr><td class="mono">apps/desktop/main/updater.mjs</td><td class="r">104</td><td class="r">78</td><td>Обновление приложения.</td></tr><tr><td class="mono">apps/desktop/main/npm-channel.mjs</td><td class="r">69</td><td class="r">55</td><td>Канал npm: новая версия из реестра.</td></tr><tr><td class="mono">apps/desktop/main/server-autoupdate.mjs</td><td class="r">58</td><td class="r">59</td><td>Supervisor на серверах обновляется за приложением.</td></tr></table></details>
+  </article><article class="area" id="area-client" data-pkg="desktop">
+    <header><h3>Клиент supervisor&#39;а</h3><span class="meta mono">apps/desktop · 8 файлов · 3596 строк · тесты 914</span>
+    <p>По одному клиенту на подключение: WSS или ipc://, реконнект с догоном, запросы с ответом, кэш в IndexedDB.</p></header>
+    <div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/supervisor.ts
+2339 строк · тесты 884
+зовёт: 14 · зовётся: 45
+Клиент supervisor&#39;а: по одному на подключение; WSS или ipc://, реконнект с догоном, дедупликация по seq, запросы ack/err, пульс.">
+      <span class="name"><span class="mono">supervisor.ts</span><span class="d">Клиент supervisor&#39;а: по одному на подключение; WSS или ipc://, реконнект с догоном, дедупликация по seq, запросы ack/err, пульс.</span></span>
+      <span class="track"><span class="bar" style="width:100.00%"></span></span>
+      <span class="val">2339</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/terminals.ts
+378 строк
+зовёт: 2 · зовётся: 2
+xterm вне React: переживают переключение вкладок.">
+      <span class="name"><span class="mono">terminals.ts</span><span class="d">xterm вне React: переживают переключение вкладок.</span></span>
+      <span class="track"><span class="bar" style="width:16.16%"></span></span>
+      <span class="val">378</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/connections.ts
+271 строк
+зовёт: 1 · зовётся: 14
+Подключения в рендерере: транспорт, включённость.">
+      <span class="name"><span class="mono">connections.ts</span><span class="d">Подключения в рендерере: транспорт, включённость.</span></span>
+      <span class="track"><span class="bar" style="width:11.59%"></span></span>
+      <span class="val">271</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/files.ts
+204 строк
+зовёт: 3 · зовётся: 2
+Модель вкладки «Файлы» одной сессии: ленивое дерево (fs.list по раскрытию), git-статус,">
+      <span class="name"><span class="mono">files.ts</span><span class="d">Модель вкладки «Файлы» одной сессии: ленивое дерево (fs.list по раскрытию), git-статус,</span></span>
+      <span class="track"><span class="bar" style="width:8.72%"></span></span>
+      <span class="val">204</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/cache.ts
+145 строк
+зовёт: 1 · зовётся: 1
+Кэш в IndexedDB: списки и ленты открытых сессий.">
+      <span class="name"><span class="mono">cache.ts</span><span class="d">Кэш в IndexedDB: списки и ленты открытых сессий.</span></span>
+      <span class="track"><span class="bar" style="width:6.20%"></span></span>
+      <span class="val">145</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/ports.ts
+117 строк
+зовёт: 3 · зовётся: 3
+Проброс портов на компьютер владельца.">
+      <span class="name"><span class="mono">ports.ts</span><span class="d">Проброс портов на компьютер владельца.</span></span>
+      <span class="track"><span class="bar" style="width:5.00%"></span></span>
+      <span class="val">117</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/notifications.ts
+96 строк · тесты 30
+зовёт: 0 · зовётся: 3
+Центр уведомлений (владелец 2026-11-26: «уведомления вылезают поверх чата — сместить, а в идеале в отдельную">
+      <span class="name"><span class="mono">notifications.ts</span><span class="d">Центр уведомлений (владелец 2026-11-26: «уведомления вылезают поверх чата — сместить, а в идеале в отдельную</span></span>
+      <span class="track"><span class="bar" style="width:4.10%"></span></span>
+      <span class="val">96</span></div>
+    <details><summary>Таблица — все 8</summary><table><tr><th>Файл</th><th class="r">Строк</th><th class="r">Тесты</th><th>Что делает</th></tr><tr><td class="mono">apps/desktop/renderer/src/supervisor.ts</td><td class="r">2339</td><td class="r">884</td><td>Клиент supervisor&#39;а: по одному на подключение; WSS или ipc://, реконнект с догоном, дедупликация по seq, запросы ack/err, пульс.</td></tr><tr><td class="mono">apps/desktop/renderer/src/terminals.ts</td><td class="r">378</td><td class="r">—</td><td>xterm вне React: переживают переключение вкладок.</td></tr><tr><td class="mono">apps/desktop/renderer/src/connections.ts</td><td class="r">271</td><td class="r">—</td><td>Подключения в рендерере: транспорт, включённость.</td></tr><tr><td class="mono">apps/desktop/renderer/src/files.ts</td><td class="r">204</td><td class="r">—</td><td>Модель вкладки «Файлы» одной сессии: ленивое дерево (fs.list по раскрытию), git-статус,</td></tr><tr><td class="mono">apps/desktop/renderer/src/cache.ts</td><td class="r">145</td><td class="r">—</td><td>Кэш в IndexedDB: списки и ленты открытых сессий.</td></tr><tr><td class="mono">apps/desktop/renderer/src/ports.ts</td><td class="r">117</td><td class="r">—</td><td>Проброс портов на компьютер владельца.</td></tr><tr><td class="mono">apps/desktop/renderer/src/notifications.ts</td><td class="r">96</td><td class="r">30</td><td>Центр уведомлений (владелец 2026-11-26: «уведомления вылезают поверх чата — сместить, а в идеале в отдельную</td></tr><tr><td class="mono">apps/desktop/renderer/src/composeBus.ts</td><td class="r">46</td><td class="r">—</td><td>Вставка текста в строку ввода из других частей интерфейса (панель «Файлы» → «@ Упомянуть в сообщении»).</td></tr></table></details>
+  </article><article class="area" id="area-lib" data-pkg="desktop">
+    <header><h3>Модель интерфейса (чистые функции)</h3><span class="meta mono">apps/desktop · 53 файлов · 4953 строк · тесты 2713</span>
+    <p>Лента, формат инструментов, группы сайдбара, очередь, ошибки API, markdown — без React, покрыто тестами.</p></header>
+    <div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/lib/feedModel.ts
+468 строк · тесты 234
+зовёт: 6 · зовётся: 11
+Модель ленты: блоки «ты» / «агент», группы шагов, карточки.">
+      <span class="name"><span class="mono">feedModel.ts</span><span class="d">Модель ленты: блоки «ты» / «агент», группы шагов, карточки.</span></span>
+      <span class="track"><span class="bar" style="width:100.00%"></span></span>
+      <span class="val">468</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/lib/mcpInstall.ts
+422 строк · тесты 194
+зовёт: 1 · зовётся: 1
+Установка MCP из UI: черновик сервера (форма «Вручную» и разбор вставки) и заполнение шаблона каталога.">
+      <span class="name"><span class="mono">mcpInstall.ts</span><span class="d">Установка MCP из UI: черновик сервера (форма «Вручную» и разбор вставки) и заполнение шаблона каталога.</span></span>
+      <span class="track"><span class="bar" style="width:90.17%"></span></span>
+      <span class="val">422</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/lib/toolFormat.ts
+413 строк · тесты 138
+зовёт: 1 · зовётся: 13
+Форматирование вызовов и результатов инструментов.">
+      <span class="name"><span class="mono">toolFormat.ts</span><span class="d">Форматирование вызовов и результатов инструментов.</span></span>
+      <span class="track"><span class="bar" style="width:88.25%"></span></span>
+      <span class="val">413</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/lib/fileTree.ts
+231 строк · тесты 119
+зовёт: 2 · зовётся: 4
+Вкладка «Файлы»: пути относительно корня сессии, git-метки файлов и точки на папках,">
+      <span class="name"><span class="mono">fileTree.ts</span><span class="d">Вкладка «Файлы»: пути относительно корня сессии, git-метки файлов и точки на папках,</span></span>
+      <span class="track"><span class="bar" style="width:49.36%"></span></span>
+      <span class="val">231</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/lib/panelLayout.ts
+223 строк · тесты 119
+зовёт: 0 · зовётся: 4
+Система панелей (BD2): положение (справа/снизу/слева/плавающая), размеры, «на весь экран»,">
+      <span class="name"><span class="mono">panelLayout.ts</span><span class="d">Система панелей (BD2): положение (справа/снизу/слева/плавающая), размеры, «на весь экран»,</span></span>
+      <span class="track"><span class="bar" style="width:47.65%"></span></span>
+      <span class="val">223</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/lib/envSections.ts
+205 строк · тесты 172
+зовёт: 2 · зовётся: 1
+Обе среды в одном сайдбаре.">
+      <span class="name"><span class="mono">envSections.ts</span><span class="d">Обе среды в одном сайдбаре.</span></span>
+      <span class="track"><span class="bar" style="width:43.80%"></span></span>
+      <span class="val">205</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/lib/serverInstallModel.ts
+196 строк · тесты 105
+зовёт: 2 · зовётся: 3
+Блок «Supervisor на сервере» (настройки подключения, АДР 004): что написать и какие кнопки показать по статусу">
+      <span class="name"><span class="mono">serverInstallModel.ts</span><span class="d">Блок «Supervisor на сервере» (настройки подключения, АДР 004): что написать и какие кнопки показать по статусу</span></span>
+      <span class="track"><span class="bar" style="width:41.88%"></span></span>
+      <span class="val">196</span></div>
+    <details><summary>Таблица — все 53</summary><table><tr><th>Файл</th><th class="r">Строк</th><th class="r">Тесты</th><th>Что делает</th></tr><tr><td class="mono">apps/desktop/renderer/src/lib/feedModel.ts</td><td class="r">468</td><td class="r">234</td><td>Модель ленты: блоки «ты» / «агент», группы шагов, карточки.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/mcpInstall.ts</td><td class="r">422</td><td class="r">194</td><td>Установка MCP из UI: черновик сервера (форма «Вручную» и разбор вставки) и заполнение шаблона каталога.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/toolFormat.ts</td><td class="r">413</td><td class="r">138</td><td>Форматирование вызовов и результатов инструментов.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/fileTree.ts</td><td class="r">231</td><td class="r">119</td><td>Вкладка «Файлы»: пути относительно корня сессии, git-метки файлов и точки на папках,</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/panelLayout.ts</td><td class="r">223</td><td class="r">119</td><td>Система панелей (BD2): положение (справа/снизу/слева/плавающая), размеры, «на весь экран»,</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/envSections.ts</td><td class="r">205</td><td class="r">172</td><td>Обе среды в одном сайдбаре.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/serverInstallModel.ts</td><td class="r">196</td><td class="r">105</td><td>Блок «Supervisor на сервере» (настройки подключения, АДР 004): что написать и какие кнопки показать по статусу</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/modelsModel.ts</td><td class="r">155</td><td class="r">112</td><td>Модели, усилие и ultracode аккаунта — что показывать в поле ввода и настройках.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/browserNav.ts</td><td class="r">148</td><td class="r">82</td><td>Вкладка «Браузер»: адресная строка с историей внутри панели, разбор ввода («5173», «:3000/x»,</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/markdown.ts</td><td class="r">142</td><td class="r">46</td><td>Мини-разбор маркдауна без HTML.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/panelData.ts</td><td class="r">138</td><td class="r">47</td><td>Разбор ack-данных команд панелей (файлы, git, терминал, порты) — чистые функции.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/migrationPlan.ts</td><td class="r">132</td><td class="r">72</td><td>План переезда (docs/design/migration.md): описи источника и цели → что поедет, как, что уже есть, что сделать</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/lineMarks.ts</td><td class="r">128</td><td class="r">69</td><td>Отметки строк в гуттере просмотра файла: что агент поменял в этом файле за сессию.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/sessionGroups.ts</td><td class="r">127</td><td class="r">82</td><td>Группы сайдбара: ждут тебя, работает, готова, остыла.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/diffModes.ts</td><td class="r">106</td><td class="r">53</td><td>Режимы дифа: «мутации» (подсветка изменённых слов внутри строки) и «рядом» (было | стало).</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/queued.ts</td><td class="r">96</td><td class="r">119</td><td>«В очереди»: сверка ленты с серверной очередью.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/cacheModel.ts</td><td class="r">95</td><td class="r">—</td><td>Локальный кэш подключения — чистые функции: что кладём, что достаём, когда ленту кэшировать нельзя.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/apiErrors.ts</td><td class="r">93</td><td class="r">47</td><td>Ошибки API человеческим языком.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/transferModel.ts</td><td class="r">92</td><td class="r">60</td><td>Перенос сессии между средами (T-ряд): план переноса — чистая функция над данными двух сред</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/remoteBrowser.ts</td><td class="r">88</td><td class="r">—</td><td>Браузер на сервере — чистые функции: адресная строка, вписывание кадра, перевод мыши и клавиш в ввод CDP.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/composerModel.ts</td><td class="r">87</td><td class="r">76</td><td>Поле ввода: два вида на выбор в настройках — «карточка» (C1, как в Claude Code) и</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/providers.ts</td><td class="r">83</td><td class="r">32</td><td>Матрица способностей провайдеров и слот компонента.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/migrateTransfer.ts</td><td class="r">74</td><td class="r">40</td><td>Переезд: перегон пакета кусками — источник → окно → цель (сразу на сервер), источник → файл (скачать архив),</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/compactWindow.ts</td><td class="r">63</td><td class="r">36</td><td>Окно автокомпакта (autoCompactWindow Claude Code): когда контекст подходит к нему, история сжимается в выжимк…</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/foreignAdopt.ts</td><td class="r">57</td><td class="r">63</td><td>Заведение сессий Claude Code вне Perimeter в проекты — план (владелец 29.11: «не вижу поиска сессий, которые</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/compactLine.ts</td><td class="r">56</td><td class="r">29</td><td>Строка «Контекст сжат» в ленте (/compact, автосжатие): событие event:context.compact или запись транскрипта.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/naming.ts</td><td class="r">55</td><td class="r">49</td><td>Имена без ручного ввода: сессия — из первого сообщения (как в Claude Code Desktop),</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/portsModel.ts</td><td class="r">52</td><td class="r">87</td><td>Порты подключения (как вкладка Ports в VS Code Remote SSH): что слушает машина, что проброшено сюда,</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/updateModel.ts</td><td class="r">50</td><td class="r">24</td><td>Обновление приложения: что написать в настройках и в строке статуса по состоянию из main (updater.mjs).</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/hlLines.ts</td><td class="r">43</td><td class="r">—</td><td>Подсвеченный код построчно (просмотр файла с номерами строк и отметками в гуттере).</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/usageModel.ts</td><td class="r">42</td><td class="r">29</td><td>Лимиты аккаунта (usage) — подписи и тон для полосок и строки статуса.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/modelVisibility.ts</td><td class="r">41</td><td class="r">29</td><td>Видимость моделей в выборе (как в Claude Desktop): часть моделей аккаунта прячется в «Другие модели».</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/multiline.ts</td><td class="r">41</td><td class="r">47</td><td>Многострочные команды и вводы инструментов (heredoc, переносы «\», многострочные шаблоны):</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/wake.ts</td><td class="r">41</td><td class="r">22</td><td>Бесшовный сон сессий (владелец 2026-11-26): остывшую будим, когда её открыли или начали печатать, — к отправке</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/activity.ts</td><td class="r">39</td><td class="r">24</td><td>Строка активности внизу ленты (владелец 2026-11-26: «подвис — выглядело, что ничего не происходит; разделитель</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/termModel.ts</td><td class="r">39</td><td class="r">32</td><td>Вкладка «Терминал»: подписи под-вкладок, нарезка ввода под лимит кадра, размер в границах схемы.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/serverSteps.ts</td><td class="r">37</td><td class="r">22</td><td>«Новый сервер» («Смесь», экран 10): план из шести шагов и как по журналу установщика понять, какой идёт.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/sound.ts</td><td class="r">34</td><td class="r">—</td><td>Короткий сигнал окончания хода без аудиофайлов (WebAudio: две ноты).</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/foreignScan.ts</td><td class="r">30</td><td class="r">16</td><td>Фоновый поиск сессий Claude Code вне Perimeter (владелец 2026-11-26: «в фоне автоматом сканить и дать</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/outputLimit.ts</td><td class="r">29</td><td class="r">16</td><td>Лимит ответа аккаунта (CLAUDE_CODE_MAX_OUTPUT_TOKENS): варианты выбора в настройках.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/providerSlot.tsx</td><td class="r">29</td><td class="r">—</td><td>Слот компонента по провайдеру: специфичная реализация → общая → ничего (компонент скрыт).</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/ru.ts</td><td class="r">25</td><td class="r">—</td><td>Русские числительные и короткие форматы времени — чистые функции.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/envNames.ts</td><td class="r">24</td><td class="r">19</td><td>Короткие имена сред для меток и фильтра «Все · velohost · xxl · ПК» (30.11: две среды «velohost» и «velohost-…</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/mcpStatus.ts</td><td class="r">24</td><td class="r">40</td><td>Статусы MCP в списке среды: быстрый ответ (без проверки серверов) приходит со статусом «unknown» у всех —</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/paths.ts</td><td class="r">23</td><td class="r">—</td><td>Пути к одному виду (сессии Claude Code вне Perimeter, заводимые в проект своей папки): клиент — не сервер,</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/sync.ts</td><td class="r">22</td><td class="r">18</td><td>Синк проектов между средами: догадка, где проект лежит в этой среде.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/theme.ts</td><td class="r">22</td><td class="r">31</td><td>Тема окна: тёмная, светлая или «как в системе».</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/migrate.ts</td><td class="r">20</td><td class="r">—</td><td>Разовая миграция настроек при переименовании codecode → perimeter (2026-11-17):</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/planView.ts</td><td class="r">20</td><td class="r">23</td><td>Компактный вид списка задач, как в Claude Code (CLI/Desktop): сразу видны текущая и ближайшие задачи, выполне…</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/pasteImages.ts</td><td class="r">18</td><td class="r">13</td><td>Картинки во вложения сообщения: пустые не берём.</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/useUpdate.ts</td><td class="r">16</td><td class="r">—</td><td>Состояние обновления приложения для компонентов (подписка на main через preload).</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/loginNeeded.ts</td><td class="r">13</td><td class="r">11</td><td>«Этот компьютер» без рабочего аккаунта (владелец 2026-11-26: на маке вход Claude Code Desktop лежит отдельно —</td></tr><tr><td class="mono">apps/desktop/renderer/src/lib/localSup.ts</td><td class="r">6</td><td class="r">15</td><td>Статус локального supervisor&#39;а — строка из main-процесса Electron («докачиваю движок: 2/2 · … · 45 из 153 МБ»,</td></tr></table></details>
+  </article><article class="area" id="area-ui" data-pkg="desktop">
+    <header><h3>Интерфейс (компоненты)</h3><span class="meta mono">apps/desktop · 50 файлов · 12,1K строк · тесты 1772</span>
+    <p>Сайдбар, лента, поле ввода, панели, страницы настроек, кит дизайн-системы; токены тем в styles.css.</p></header>
+    <div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/styles.css
+1772 строк · тесты 1772
+зовёт: 0 · зовётся: 1
+Токены тем и стили интерфейса.">
+      <span class="name"><span class="mono">styles.css</span><span class="d">Токены тем и стили интерфейса.</span></span>
+      <span class="track"><span class="bar" style="width:100.00%"></span></span>
+      <span class="val">1772</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/components/Feed.tsx
+735 строк
+зовёт: 17 · зовётся: 1
+Лента.">
+      <span class="name"><span class="mono">Feed.tsx</span><span class="d">Лента.</span></span>
+      <span class="track"><span class="bar" style="width:41.48%"></span></span>
+      <span class="val">735</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/App.tsx
+586 строк
+зовёт: 34 · зовётся: 1
+Корень интерфейса: выбранная сессия, страницы, панели, горячие клавиши.">
+      <span class="name"><span class="mono">App.tsx</span><span class="d">Корень интерфейса: выбранная сессия, страницы, панели, горячие клавиши.</span></span>
+      <span class="track"><span class="bar" style="width:33.07%"></span></span>
+      <span class="val">586</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/components/Sidebar.tsx
+498 строк
+зовёт: 13 · зовётся: 1
+Сайдбар: проекты по группам через все среды, «Ждут тебя», архив.">
+      <span class="name"><span class="mono">Sidebar.tsx</span><span class="d">Сайдбар: проекты по группам через все среды, «Ждут тебя», архив.</span></span>
+      <span class="track"><span class="bar" style="width:28.10%"></span></span>
+      <span class="val">498</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/components/FilesTab.tsx
+493 строк
+зовёт: 12 · зовётся: 1
+Вкладка «Файлы» (BD2, P2): поиск «Найти файл · Ctrl P», «Все / Изменённые N», ленивое дерево">
+      <span class="name"><span class="mono">FilesTab.tsx</span><span class="d">Вкладка «Файлы» (BD2, P2): поиск «Найти файл · Ctrl P», «Все / Изменённые N», ленивое дерево</span></span>
+      <span class="track"><span class="bar" style="width:27.82%"></span></span>
+      <span class="val">493</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/components/AccountsSettings.tsx
+482 строк
+зовёт: 10 · зовётся: 1
+Настройки → Аккаунты и модели (макет 09 «Смесь»): слева — аккаунты среды (аватар, имя, подпись), справа —">
+      <span class="name"><span class="mono">AccountsSettings.tsx</span><span class="d">Настройки → Аккаунты и модели (макет 09 «Смесь»): слева — аккаунты среды (аватар, имя, подпись), справа —</span></span>
+      <span class="track"><span class="bar" style="width:27.20%"></span></span>
+      <span class="val">482</span></div><div class="row" tabindex="0" data-tip="apps/desktop/renderer/src/components/AddAccountDialog.tsx
+468 строк
+зовёт: 4 · зовётся: 3
+Окно «Добавить аккаунт» (эталон 003-accounts-add): подписка Claude — вход на стороне сервера, страница Anthro…">
+      <span class="name"><span class="mono">AddAccountDialog.tsx</span><span class="d">Окно «Добавить аккаунт» (эталон 003-accounts-add): подписка Claude — вход на стороне сервера, страница Anthro…</span></span>
+      <span class="track"><span class="bar" style="width:26.41%"></span></span>
+      <span class="val">468</span></div>
+    <details><summary>Таблица — все 50</summary><table><tr><th>Файл</th><th class="r">Строк</th><th class="r">Тесты</th><th>Что делает</th></tr><tr><td class="mono">apps/desktop/renderer/src/styles.css</td><td class="r">1772</td><td class="r">1772</td><td>Токены тем и стили интерфейса.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/Feed.tsx</td><td class="r">735</td><td class="r">—</td><td>Лента.</td></tr><tr><td class="mono">apps/desktop/renderer/src/App.tsx</td><td class="r">586</td><td class="r">—</td><td>Корень интерфейса: выбранная сессия, страницы, панели, горячие клавиши.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/Sidebar.tsx</td><td class="r">498</td><td class="r">—</td><td>Сайдбар: проекты по группам через все среды, «Ждут тебя», архив.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/FilesTab.tsx</td><td class="r">493</td><td class="r">—</td><td>Вкладка «Файлы» (BD2, P2): поиск «Найти файл · Ctrl P», «Все / Изменённые N», ленивое дерево</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/AccountsSettings.tsx</td><td class="r">482</td><td class="r">—</td><td>Настройки → Аккаунты и модели (макет 09 «Смесь»): слева — аккаунты среды (аватар, имя, подпись), справа —</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/AddAccountDialog.tsx</td><td class="r">468</td><td class="r">—</td><td>Окно «Добавить аккаунт» (эталон 003-accounts-add): подписка Claude — вход на стороне сервера, страница Anthro…</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/settings/ServersSettings.tsx</td><td class="r">466</td><td class="r">—</td><td>Настройки → «Серверы» («Смесь», экран 07): все серверы на одной странице — слева списком (связь, версия</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/McpInstall.tsx</td><td class="r">434</td><td class="r">—</td><td>Добавление MCP-сервера: «Каталог» (официальный реестр MCP — поиск и форма из записи), «Из документации»</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/MigrateTab.tsx</td><td class="r">401</td><td class="r">—</td><td>«Переезд» — мастер (макет 08 «Смесь»; владелец 2026-11-26): что везём → куда → превью на цели → импорт → пров…</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/Panel.tsx</td><td class="r">373</td><td class="r">—</td><td>Система панелей: положение, док, плавающее окно.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/Composer.tsx</td><td class="r">340</td><td class="r">—</td><td>Поле ввода и выбор аккаунт · модель · режим.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/BrowserTab.tsx</td><td class="r">294</td><td class="r">—</td><td>Вкладка «Браузер» (BD2, P3): адресная строка с историей внутри панели, порт с подсказками из net.ports,</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/RemoteBrowser.tsx</td><td class="r">286</td><td class="r">—</td><td>Браузер на сервере (ретрансляция): Chromium запущен на машине подключения, сюда приходят кадры,</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/SessionSearch.tsx</td><td class="r">262</td><td class="r">—</td><td>Палитра Ctrl+K («Смесь», экран 05): одна на всё — сессии всех сред (включая запущенные Claude Code напрямую,</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/McpSettings.tsx</td><td class="r">256</td><td class="r">—</td><td>Настройки → подключение → «MCP»: общий список серверов среды (2026-11-12, владелец: «одни на всех, уметь</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/NewProjectDialog.tsx</td><td class="r">249</td><td class="r">—</td><td>«Новый проект» (макеты P1/P2): проект — это имя, папку supervisor создаёт сам в хранилище каждой выбранной ср…</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/SessionPickers.tsx</td><td class="r">220</td><td class="r">—</td><td>Выбор «аккаунт · модель», усилия, ultracode и режима разрешений для сессии.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/PortsTab.tsx</td><td class="r">214</td><td class="r">—</td><td>Вкладка «Порты» (как Ports в VS Code Remote SSH): что слушает машина подключения, что проброшено сюда,</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/PanelTabs.tsx</td><td class="r">207</td><td class="r">—</td><td>Вкладки панели: Изменения, Задачи, Контекст, Инструменты.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/settings/ConnForm.tsx</td><td class="r">188</td><td class="r">—</td><td>Форма подключения к серверу (ssh) и строка локального компьютера — из настроек (страница «Серверы»).</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/NewSession.tsx</td><td class="r">184</td><td class="r">—</td><td>Новая сессия без окна — как в Claude Code Desktop: «+» открывает в центре пустую сессию; над полем ввода —</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/Ask.tsx</td><td class="r">171</td><td class="r">—</td><td>Карточка разрешения и вопроса агента.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/TransferDialog.tsx</td><td class="r">165</td><td class="r">—</td><td>Диалог переноса сессии между средами (T1): откуда → куда, что переедет, галочка правок</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/ProjectsSettings.tsx</td><td class="r">158</td><td class="r">—</td><td>Настройки → Проекты (макет P3): хранилище среды и проекты — где папка есть, где пропала, что вне хранилища;</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/TerminalTab.tsx</td><td class="r">153</td><td class="r">—</td><td>Вкладка «Терминал» (BD2, P1): под-вкладки терминалов сессии («bash · /opt/perimeter», «＋»),</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/context/ContextUsage.tsx</td><td class="r">153</td><td class="r">—</td><td>«Контекст» сессии: общая часть для любого провайдера (заполнение, сжать сейчас) и то, что умеет только Claude</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/ui.tsx</td><td class="r">145</td><td class="r">—</td><td>Мелкие общие кусочки интерфейса BD2: подсказки с клавишей, выпадающие меню,</td></tr><tr><td class="mono">apps/desktop/renderer/src/ipc.d.ts</td><td class="r">139</td><td class="r">—</td><td>IPC-мост из main (preload) — подключения VPS и их туннели, проброс портов, уведомления, автозапуск</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/StatusBar.tsx</td><td class="r">138</td><td class="r">—</td><td>Строка статуса (BD2) внизу центра: среда · канал · ctx % с мини-шкалой · +N −M · $ · модель · режим ·</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/ServerUninstall.tsx</td><td class="r">127</td><td class="r">—</td><td>«Чистка после себя» (владелец 29.11: «ушёл с впс и почисти всё»): убрать Perimeter с сервера после переезда —</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/settings/GeneralSettings.tsx</td><td class="r">121</td><td class="r">—</td><td>Настройки → «Общие»: версия и обновление, поле ввода, тема, уведомления, звук, сон, автозапуск.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/EnvPage.tsx</td><td class="r">113</td><td class="r">—</td><td>Настройки → «Окружение» (docs/design/environment.md §1; владелец 2026-11-26: «не понял, где энвайроменты в UI…</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/Markdown.tsx</td><td class="r">112</td><td class="r">—</td><td>Рендер маркдауна ответов агента: блоки из lib/markdown, подсветка кода highlight.js.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/settings/SettingsPage.tsx</td><td class="r">111</td><td class="r">—</td><td>Настройки страницей в рабочей области («Смесь», экраны 07–10): шапка «Настройки» + селектор сервера, вкладки</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/DiffView.tsx</td><td class="r">109</td><td class="r">—</td><td>Диф правки: «Построчно» / «Рядом» + тумблер «Мутации» (подсветка изменённых слов внутри строки).</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/ServerKeys.tsx</td><td class="r">103</td><td class="r">—</td><td>«С сервера» (владелец 2026-11-26: «в настройках видеть, что нужно взять с сервера — ключи ssh для гита»):</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/Icon.tsx</td><td class="r">92</td><td class="r">—</td><td>Иконки Lucide 16px (stroke 2 на viewBox 24) — inline SVG без зависимостей.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/ds/kit.tsx</td><td class="r">87</td><td class="r">—</td><td>Кит дизайн-системы: базовые компоненты только на семантических токенах (обе темы), без своих цветов.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/SyncDialog.tsx</td><td class="r">81</td><td class="r">—</td><td></td></tr><tr><td class="mono">apps/desktop/renderer/src/components/SessionHeader.tsx</td><td class="r">69</td><td class="r">—</td><td>Шапка сессии («Смесь»): проект / имя, состояние; справа — «Изменения», «Инструменты» и показ панели.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/NotificationsPage.tsx</td><td class="r">66</td><td class="r">—</td><td>Уведомления страницей в рабочей области («Смесь», экран 06): журнал с рубриками «Все · Обновления · Связь ·</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/UsageBars.tsx</td><td class="r">52</td><td class="r">—</td><td>Лимиты аккаунта (как /usage в Claude Code Desktop): окна с заполненностью и временем сброса.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/CompactChip.tsx</td><td class="r">50</td><td class="r">—</td><td>Кнопка «авто 400K» в строке модели аккаунта: окно автокомпакта этой модели.</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/TaskStrip.tsx</td><td class="r">47</td><td class="r">—</td><td>Список задач над полем ввода — как в Claude Code Desktop: пока у агента есть незавершённые задачи, видна</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/NotificationBell.tsx</td><td class="r">41</td><td class="r">—</td><td>Колокольчик в строке статуса: счётчик непрочитанного, свежее — коротко строкой рядом (несколько секунд, не по…</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/Lightbox.tsx</td><td class="r">40</td><td class="r">—</td><td>Картинка на весь экран (владелец 02.12: «картинки не смотрятся»): клик по вложению в ленте или результату Rea…</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/ErrorBoundary.tsx</td><td class="r">28</td><td class="r">—</td><td>Ошибка рендера в одном компоненте не должна гасить окно целиком: было — пустой экран без единого слова</td></tr><tr><td class="mono">apps/desktop/renderer/src/components/labels.ts</td><td class="r">21</td><td class="r">—</td><td>Подписи состояний сессии — одни на весь UI (сайдбар, шапка, панель).</td></tr><tr><td class="mono">apps/desktop/renderer/src/main.tsx</td><td class="r">17</td><td class="r">—</td><td></td></tr></table></details>
+  </article></div></section></div>
+</section>
+
+<section class="sec" id="states"><h2>Состояния сессии</h2>
+  <p class="lead">Состояние выводит менеджер из кадров, а не хранит движок. Переход вне таблицы запрещён — это ловит рассинхрон.</p>
+  <figure class="chart"><figcaption>Главный контур: что вызывает переход (manager.ts)</figcaption>
+    <div class="scroll"><svg class="st" viewBox="0 0 1140 300" role="img" aria-label="Схема переходов состояний сессии">
+      <defs><marker id="ah" viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z"/></marker></defs>
+      <text class="el" x="217" y="16" text-anchor="middle">create()</text><path class="" d="M190 51H244"/><text class="el" x="452" y="16" text-anchor="middle">готов</text><path class="" d="M430 51H474"/><text class="el" x="682" y="16" text-anchor="middle">send</text><path class="" d="M660 51H704"/><text class="el" x="912" y="16" text-anchor="middle">—</text><path class="thin" d="M890 51H934"/><text class="el" x="800" y="140" text-anchor="middle">карточка</text><path class="" d="M760 78V184"/><text class="el" x="900" y="140" text-anchor="middle">ответ</text><path class="" d="M860 190V84"/><text class="el" x="696" y="152" text-anchor="middle">Esc</text><path class="" d="M716 78L616 190"/><text class="el" x="548" y="140" text-anchor="middle">итог хода</text><path class="" d="M540 190V84"/><text class="el" x="575" y="118" text-anchor="middle">ход кончился на карточке</text><path class="thin" d="M706 204Q600 160 640 82"/><text class="el" x="240" y="150" text-anchor="end">respawn: сообщение, wake</text><path class="" d="M356 190L336 84"/><path class="thin" d="M470 80L400 186"/><path class="thin" d="M200 217H244"/><g class="node"><rect x="20" y="24" width="180" height="54" rx="8"/>
+      <text x="110" y="57" text-anchor="middle">creating</text>
+      </g><g class="node"><rect x="250" y="24" width="180" height="54" rx="8"/>
+      <text x="340" y="57" text-anchor="middle">initializing</text>
+      </g><g class="node hot"><rect x="480" y="24" width="180" height="54" rx="8"/>
+      <text x="570" y="57" text-anchor="middle">idle</text>
+      </g><g class="node hot"><rect x="710" y="24" width="180" height="54" rx="8"/>
+      <text x="800" y="57" text-anchor="middle">working</text>
+      </g><g class="node"><rect x="710" y="190" width="180" height="54" rx="8"/>
+      <text x="800" y="223" text-anchor="middle">waiting_permission</text>
+      </g><g class="node ghost"><rect x="940" y="24" width="180" height="54" rx="8"/>
+      <text x="1030" y="48" text-anchor="middle">waiting_input</text>
+      <text class="s" x="1030" y="66" text-anchor="middle">в таблице есть, код не ставит</text></g><g class="node"><rect x="480" y="190" width="180" height="54" rx="8"/>
+      <text x="570" y="223" text-anchor="middle">interrupted</text>
+      </g><g class="node ghost"><rect x="20" y="190" width="180" height="54" rx="8"/>
+      <text x="110" y="214" text-anchor="middle">error</text>
+      <text class="s" x="110" y="232" text-anchor="middle">в таблице есть, код не ставит</text></g><g class="node"><rect x="250" y="190" width="180" height="54" rx="8"/>
+      <text x="340" y="223" text-anchor="middle">dead</text>
+      </g>
+      <text class="note" x="570" y="286" text-anchor="middle">в dead сессию уводят из любого состояния: процесс ушёл (ENGINE_EXIT, ENGINE_CRASH) или stop() — простой, смена аккаунта, лимит живых</text>
+    </svg></div>
+    <p class="cap">Тонкие линии — редкие пути. Пунктирные узлы объявлены в таблице переходов, но код в них не переходит.</p></figure>
+  <figure class="chart"><figcaption>Полная таблица переходов из session/state.ts — 33 разрешённых пар</figcaption>
+    <div class="scroll"><table class="mx" aria-label="Матрица переходов состояний"><tr><th>от ↓ / к →</th><th class="c" scope="col"><span class="vh">creating</span></th><th class="c" scope="col"><span class="vh">initializing</span></th><th class="c" scope="col"><span class="vh">idle</span></th><th class="c" scope="col"><span class="vh">working</span></th><th class="c" scope="col"><span class="vh">waiting_permission</span></th><th class="c" scope="col"><span class="vh">waiting_input</span></th><th class="c" scope="col"><span class="vh">interrupted</span></th><th class="c" scope="col"><span class="vh">error</span></th><th class="c" scope="col"><span class="vh">dead</span></th></tr><tr><th scope="row">creating</th><td class="off" title="creating → creating: запрещено"><span class="sr">запрещено</span></td><td class="on" title="creating → initializing: разрешено"><span class="sr">разрешено</span></td><td class="off" title="creating → idle: запрещено"><span class="sr">запрещено</span></td><td class="off" title="creating → working: запрещено"><span class="sr">запрещено</span></td><td class="off" title="creating → waiting_permission: запрещено"><span class="sr">запрещено</span></td><td class="off" title="creating → waiting_input: запрещено"><span class="sr">запрещено</span></td><td class="off" title="creating → interrupted: запрещено"><span class="sr">запрещено</span></td><td class="on" title="creating → error: разрешено"><span class="sr">разрешено</span></td><td class="on" title="creating → dead: разрешено"><span class="sr">разрешено</span></td></tr><tr><th scope="row">initializing</th><td class="off" title="initializing → creating: запрещено"><span class="sr">запрещено</span></td><td class="off" title="initializing → initializing: запрещено"><span class="sr">запрещено</span></td><td class="on" title="initializing → idle: разрешено"><span class="sr">разрешено</span></td><td class="on" title="initializing → working: разрешено"><span class="sr">разрешено</span></td><td class="off" title="initializing → waiting_permission: запрещено"><span class="sr">запрещено</span></td><td class="off" title="initializing → waiting_input: запрещено"><span class="sr">запрещено</span></td><td class="off" title="initializing → interrupted: запрещено"><span class="sr">запрещено</span></td><td class="on" title="initializing → error: разрешено"><span class="sr">разрешено</span></td><td class="on" title="initializing → dead: разрешено"><span class="sr">разрешено</span></td></tr><tr><th scope="row">idle</th><td class="off" title="idle → creating: запрещено"><span class="sr">запрещено</span></td><td class="off" title="idle → initializing: запрещено"><span class="sr">запрещено</span></td><td class="off" title="idle → idle: запрещено"><span class="sr">запрещено</span></td><td class="on" title="idle → working: разрешено"><span class="sr">разрешено</span></td><td class="on" title="idle → waiting_permission: разрешено"><span class="sr">разрешено</span></td><td class="off" title="idle → waiting_input: запрещено"><span class="sr">запрещено</span></td><td class="off" title="idle → interrupted: запрещено"><span class="sr">запрещено</span></td><td class="on" title="idle → error: разрешено"><span class="sr">разрешено</span></td><td class="on" title="idle → dead: разрешено"><span class="sr">разрешено</span></td></tr><tr><th scope="row">working</th><td class="off" title="working → creating: запрещено"><span class="sr">запрещено</span></td><td class="off" title="working → initializing: запрещено"><span class="sr">запрещено</span></td><td class="on" title="working → idle: разрешено"><span class="sr">разрешено</span></td><td class="off" title="working → working: запрещено"><span class="sr">запрещено</span></td><td class="on" title="working → waiting_permission: разрешено"><span class="sr">разрешено</span></td><td class="on" title="working → waiting_input: разрешено"><span class="sr">разрешено</span></td><td class="on" title="working → interrupted: разрешено"><span class="sr">разрешено</span></td><td class="on" title="working → error: разрешено"><span class="sr">разрешено</span></td><td class="on" title="working → dead: разрешено"><span class="sr">разрешено</span></td></tr><tr><th scope="row">waiting_permission</th><td class="off" title="waiting_permission → creating: запрещено"><span class="sr">запрещено</span></td><td class="off" title="waiting_permission → initializing: запрещено"><span class="sr">запрещено</span></td><td class="on" title="waiting_permission → idle: разрешено"><span class="sr">разрешено</span></td><td class="on" title="waiting_permission → working: разрешено"><span class="sr">разрешено</span></td><td class="off" title="waiting_permission → waiting_permission: запрещено"><span class="sr">запрещено</span></td><td class="off" title="waiting_permission → waiting_input: запрещено"><span class="sr">запрещено</span></td><td class="on" title="waiting_permission → interrupted: разрешено"><span class="sr">разрешено</span></td><td class="on" title="waiting_permission → error: разрешено"><span class="sr">разрешено</span></td><td class="on" title="waiting_permission → dead: разрешено"><span class="sr">разрешено</span></td></tr><tr><th scope="row">waiting_input</th><td class="off" title="waiting_input → creating: запрещено"><span class="sr">запрещено</span></td><td class="off" title="waiting_input → initializing: запрещено"><span class="sr">запрещено</span></td><td class="on" title="waiting_input → idle: разрешено"><span class="sr">разрешено</span></td><td class="on" title="waiting_input → working: разрешено"><span class="sr">разрешено</span></td><td class="off" title="waiting_input → waiting_permission: запрещено"><span class="sr">запрещено</span></td><td class="off" title="waiting_input → waiting_input: запрещено"><span class="sr">запрещено</span></td><td class="on" title="waiting_input → interrupted: разрешено"><span class="sr">разрешено</span></td><td class="on" title="waiting_input → error: разрешено"><span class="sr">разрешено</span></td><td class="on" title="waiting_input → dead: разрешено"><span class="sr">разрешено</span></td></tr><tr><th scope="row">interrupted</th><td class="off" title="interrupted → creating: запрещено"><span class="sr">запрещено</span></td><td class="off" title="interrupted → initializing: запрещено"><span class="sr">запрещено</span></td><td class="on" title="interrupted → idle: разрешено"><span class="sr">разрешено</span></td><td class="off" title="interrupted → working: запрещено"><span class="sr">запрещено</span></td><td class="off" title="interrupted → waiting_permission: запрещено"><span class="sr">запрещено</span></td><td class="off" title="interrupted → waiting_input: запрещено"><span class="sr">запрещено</span></td><td class="off" title="interrupted → interrupted: запрещено"><span class="sr">запрещено</span></td><td class="on" title="interrupted → error: разрешено"><span class="sr">разрешено</span></td><td class="on" title="interrupted → dead: разрешено"><span class="sr">разрешено</span></td></tr><tr><th scope="row">error</th><td class="off" title="error → creating: запрещено"><span class="sr">запрещено</span></td><td class="off" title="error → initializing: запрещено"><span class="sr">запрещено</span></td><td class="on" title="error → idle: разрешено"><span class="sr">разрешено</span></td><td class="off" title="error → working: запрещено"><span class="sr">запрещено</span></td><td class="off" title="error → waiting_permission: запрещено"><span class="sr">запрещено</span></td><td class="off" title="error → waiting_input: запрещено"><span class="sr">запрещено</span></td><td class="off" title="error → interrupted: запрещено"><span class="sr">запрещено</span></td><td class="off" title="error → error: запрещено"><span class="sr">запрещено</span></td><td class="on" title="error → dead: разрешено"><span class="sr">разрешено</span></td></tr><tr><th scope="row">dead</th><td class="off" title="dead → creating: запрещено"><span class="sr">запрещено</span></td><td class="on" title="dead → initializing: разрешено"><span class="sr">разрешено</span></td><td class="off" title="dead → idle: запрещено"><span class="sr">запрещено</span></td><td class="off" title="dead → working: запрещено"><span class="sr">запрещено</span></td><td class="off" title="dead → waiting_permission: запрещено"><span class="sr">запрещено</span></td><td class="off" title="dead → waiting_input: запрещено"><span class="sr">запрещено</span></td><td class="off" title="dead → interrupted: запрещено"><span class="sr">запрещено</span></td><td class="off" title="dead → error: запрещено"><span class="sr">запрещено</span></td><td class="off" title="dead → dead: запрещено"><span class="sr">запрещено</span></td></tr></table></div>
+    <p class="cap"><span class="sw on"></span>разрешено · <span class="sw off"></span>запрещено — переход вне таблицы роняет кадр ошибкой STATE_TRANSITION</p></figure>
+    <figure class="chart"><figcaption>Причины переходов</figcaption><table><tr><th style="width:30%">от</th><th style="width:17%">к</th><th>Чем вызван</th></tr><tr><td class="mono">creating</td><td class="mono">initializing</td><td>create() → launch(): запись в реестре, первый движок</td></tr><tr><td class="mono">initializing</td><td class="mono">idle</td><td>процесс поднялся и ответил на initialize (onReady), либо пришёл session.init</td></tr><tr><td class="mono">initializing</td><td class="mono">working</td><td>реплика пришла до готовности — Claude Code стартует лениво</td></tr><tr><td class="mono">idle</td><td class="mono">working</td><td>send(), либо сам агент начал писать, либо началось сжатие контекста</td></tr><tr><td class="mono">idle</td><td class="mono">waiting_permission</td><td>карточка разрешения сразу после возобновления или автохода</td></tr><tr><td class="mono">working</td><td class="mono">waiting_permission</td><td>event:permission.request — вызов инструмента или вопрос агенту</td></tr><tr><td class="mono">working</td><td class="mono">interrupted</td><td>interrupt() — Esc</td></tr><tr><td class="mono">working</td><td class="mono">idle</td><td>event:turn.result — ход закончен</td></tr><tr><td class="mono">waiting_permission, waiting_input</td><td class="mono">working</td><td>последняя карточка отвечена (permission.result)</td></tr><tr><td class="mono">waiting_permission, waiting_input</td><td class="mono">interrupted</td><td>interrupt() — Esc</td></tr><tr><td class="mono">waiting_permission, waiting_input</td><td class="mono">idle</td><td>ход кончился, пока стояли на карточке</td></tr><tr><td class="mono">interrupted</td><td class="mono">idle</td><td>итог прерванного хода (turn.result с флагом «остановлено»)</td></tr><tr><td class="mono">creating, initializing, idle, working, waiting_permission, waiting_input, interrupted</td><td class="mono">dead</td><td>процесс ушёл (ENGINE_EXIT, ENGINE_CRASH) либо stop(): простой, смена аккаунта, лимит живых</td></tr><tr><td class="mono">creating, initializing, idle, working, waiting_permission, waiting_input, interrupted</td><td class="mono">error</td><td>в таблице есть; код состояние не ставит</td></tr><tr><td class="mono">working, waiting_permission</td><td class="mono">waiting_input</td><td>в таблице есть; код состояние не ставит (вопрос агента показывает то же waiting_permission)</td></tr><tr><td class="mono">dead</td><td class="mono">initializing</td><td>respawn(): сообщение, wake при открытии сессии</td></tr><tr><td class="mono">error</td><td class="mono">idle, dead</td><td>в таблице есть; состояние error не ставится</td></tr></table></figure>
+</section>
+
+<section class="sec" id="protocol"><h2>Кадры протокола</h2>
+  <p class="lead">Всё, что окно и сервер говорят друг другу, описано в одном файле — frames.ts.</p>
+  <figure class="chart"><figcaption>Кадры протокола по областям</figcaption>
+    <div class="prow th"><span class="pname"></span><span class="ptrack"><span class="lg"><i class="sw c"></i>команды (окно → сервер)</span><span class="lg"><i class="sw e"></i>события (сервер → окно)</span></span><span class="pval"><b>к</b><b>с</b></span></div>
+    <div class="prow" tabindex="0" data-tip="Соединение и служебные
+команды: 9
+события: 15">
+      <span class="pname">Соединение и служебные</span>
+      <span class="ptrack"><span class="pseg c" style="width:37.5%"></span><span class="pseg e" style="width:62.5%"></span></span>
+      <span class="pval"><b>9</b><b>15</b></span></div><div class="prow" tabindex="0" data-tip="Сессии и ход
+команды: 15
+события: 4">
+      <span class="pname">Сессии и ход</span>
+      <span class="ptrack"><span class="pseg c" style="width:62.5%"></span><span class="pseg e" style="width:16.666666666666664%"></span></span>
+      <span class="pval"><b>15</b><b>4</b></span></div><div class="prow" tabindex="0" data-tip="Аккаунты
+команды: 11
+события: 1">
+      <span class="pname">Аккаунты</span>
+      <span class="ptrack"><span class="pseg c" style="width:45.83333333333333%"></span><span class="pseg e" style="width:4.166666666666666%"></span></span>
+      <span class="pval"><b>11</b><b>1</b></span></div><div class="prow" tabindex="0" data-tip="Браузер на сервере
+команды: 8
+события: 3">
+      <span class="pname">Браузер на сервере</span>
+      <span class="ptrack"><span class="pseg c" style="width:33.33333333333333%"></span><span class="pseg e" style="width:12.5%"></span></span>
+      <span class="pval"><b>8</b><b>3</b></span></div><div class="prow" tabindex="0" data-tip="MCP
+команды: 10
+события: 0">
+      <span class="pname">MCP</span>
+      <span class="ptrack"><span class="pseg c" style="width:41.66666666666667%"></span><span class="pseg e" style="width:0%"></span></span>
+      <span class="pval"><b>10</b><b>0</b></span></div><div class="prow" tabindex="0" data-tip="Проекты и хранилище
+команды: 8
+события: 0">
+      <span class="pname">Проекты и хранилище</span>
+      <span class="ptrack"><span class="pseg c" style="width:33.33333333333333%"></span><span class="pseg e" style="width:0%"></span></span>
+      <span class="pval"><b>8</b><b>0</b></span></div><div class="prow" tabindex="0" data-tip="Терминал
+команды: 6
+события: 2">
+      <span class="pname">Терминал</span>
+      <span class="ptrack"><span class="pseg c" style="width:25%"></span><span class="pseg e" style="width:8.333333333333332%"></span></span>
+      <span class="pval"><b>6</b><b>2</b></span></div><div class="prow" tabindex="0" data-tip="Переезд
+команды: 7
+события: 0">
+      <span class="pname">Переезд</span>
+      <span class="ptrack"><span class="pseg c" style="width:29.166666666666668%"></span><span class="pseg e" style="width:0%"></span></span>
+      <span class="pval"><b>7</b><b>0</b></span></div><div class="prow" tabindex="0" data-tip="Файлы, git, порты
+команды: 4
+события: 0">
+      <span class="pname">Файлы, git, порты</span>
+      <span class="ptrack"><span class="pseg c" style="width:16.666666666666664%"></span><span class="pseg e" style="width:0%"></span></span>
+      <span class="pval"><b>4</b><b>0</b></span></div><div class="prow" tabindex="0" data-tip="Окружение и ключи
+команды: 4
+события: 0">
+      <span class="pname">Окружение и ключи</span>
+      <span class="ptrack"><span class="pseg c" style="width:16.666666666666664%"></span><span class="pseg e" style="width:0%"></span></span>
+      <span class="pval"><b>4</b><b>0</b></span></div><div class="prow" tabindex="0" data-tip="Поиск чужих сессий
+команды: 2
+события: 0">
+      <span class="pname">Поиск чужих сессий</span>
+      <span class="ptrack"><span class="pseg c" style="width:8.333333333333332%"></span><span class="pseg e" style="width:0%"></span></span>
+      <span class="pval"><b>2</b><b>0</b></span></div>
+    <p class="cap">Всего 84 команд и 25 событий. Панельные потоки (терминал, браузер) идут мимо seq сессии.</p>
+    <details><summary>Все кадры по именам</summary><p><b>Соединение и служебные</b> — <span class="mono">cmd:hello</span>, <span class="mono">cmd:interrupt</span>, <span class="mono">cmd:message.send</span>, <span class="mono">cmd:permission.respond</span>, <span class="mono">cmd:ping</span>, <span class="mono">cmd:storage.set</span>, <span class="mono">cmd:sys.stats</span>, <span class="mono">cmd:transcript.get</span>, <span class="mono">cmd:transcript.image</span> · события: <span class="mono">event:api.retry</span>, <span class="mono">event:context.compact</span>, <span class="mono">event:error</span>, <span class="mono">event:hello</span>, <span class="mono">event:message.assistant</span>, <span class="mono">event:message.user</span>, <span class="mono">event:permission.request</span>, <span class="mono">event:permission.result</span>, <span class="mono">event:profiles</span>, <span class="mono">event:stream.delta</span>, <span class="mono">event:subagent.message</span>, <span class="mono">event:subagent.start</span>, <span class="mono">event:subagent.stop</span>, <span class="mono">event:turn.result</span>, <span class="mono">event:usage</span></p><p><b>Сессии и ход</b> — <span class="mono">cmd:session.archive</span>, <span class="mono">cmd:session.context</span>, <span class="mono">cmd:session.delete</span>, <span class="mono">cmd:session.export</span>, <span class="mono">cmd:session.fork</span>, <span class="mono">cmd:session.import</span>, <span class="mono">cmd:session.list</span>, <span class="mono">cmd:session.new</span>, <span class="mono">cmd:session.open</span>, <span class="mono">cmd:session.rename</span>, <span class="mono">cmd:session.runtime</span>, <span class="mono">cmd:session.settings</span>, <span class="mono">cmd:session.stop</span>, <span class="mono">cmd:session.unqueue</span>, <span class="mono">cmd:session.wake</span> · события: <span class="mono">event:session.created</span>, <span class="mono">event:session.init</span>, <span class="mono">event:session.queue</span>, <span class="mono">event:session.state</span></p><p><b>Аккаунты</b> — <span class="mono">cmd:profile.add</span>, <span class="mono">cmd:profile.check</span>, <span class="mono">cmd:profile.login.cancel</span>, <span class="mono">cmd:profile.login.code</span>, <span class="mono">cmd:profile.login.start</span>, <span class="mono">cmd:profile.models</span>, <span class="mono">cmd:profile.remove</span>, <span class="mono">cmd:profile.token.start</span>, <span class="mono">cmd:profile.token.take</span>, <span class="mono">cmd:profile.update</span>, <span class="mono">cmd:profile.usage</span> · события: <span class="mono">event:profile.login</span></p><p><b>Браузер на сервере</b> — <span class="mono">cmd:rb.ack</span>, <span class="mono">cmd:rb.attach</span>, <span class="mono">cmd:rb.close</span>, <span class="mono">cmd:rb.input</span>, <span class="mono">cmd:rb.list</span>, <span class="mono">cmd:rb.navigate</span>, <span class="mono">cmd:rb.open</span>, <span class="mono">cmd:rb.resize</span> · события: <span class="mono">event:rb.exit</span>, <span class="mono">event:rb.frame</span>, <span class="mono">event:rb.state</span></p><p><b>MCP</b> — <span class="mono">cmd:mcp.add</span>, <span class="mono">cmd:mcp.catalog.search</span>, <span class="mono">cmd:mcp.list</span>, <span class="mono">cmd:mcp.login.start</span>, <span class="mono">cmd:mcp.preset</span>, <span class="mono">cmd:mcp.remove</span>, <span class="mono">cmd:mcp.shared</span>, <span class="mono">cmd:mcp.shared.add</span>, <span class="mono">cmd:mcp.shared.remove</span>, <span class="mono">cmd:mcp.toggle</span></p><p><b>Проекты и хранилище</b> — <span class="mono">cmd:project.create</span>, <span class="mono">cmd:project.delete</span>, <span class="mono">cmd:project.inspect</span>, <span class="mono">cmd:project.list</span>, <span class="mono">cmd:project.mkdir</span>, <span class="mono">cmd:project.new</span>, <span class="mono">cmd:project.rename</span>, <span class="mono">cmd:project.scan</span></p><p><b>Терминал</b> — <span class="mono">cmd:term.attach</span>, <span class="mono">cmd:term.close</span>, <span class="mono">cmd:term.input</span>, <span class="mono">cmd:term.list</span>, <span class="mono">cmd:term.open</span>, <span class="mono">cmd:term.resize</span> · события: <span class="mono">event:term.exit</span>, <span class="mono">event:term.output</span></p><p><b>Переезд</b> — <span class="mono">cmd:migrate.drop</span>, <span class="mono">cmd:migrate.export</span>, <span class="mono">cmd:migrate.import</span>, <span class="mono">cmd:migrate.inventory</span>, <span class="mono">cmd:migrate.preview</span>, <span class="mono">cmd:migrate.read</span>, <span class="mono">cmd:migrate.upload</span></p><p><b>Файлы, git, порты</b> — <span class="mono">cmd:fs.list</span>, <span class="mono">cmd:fs.read</span>, <span class="mono">cmd:git.status</span>, <span class="mono">cmd:net.ports</span></p><p><b>Окружение и ключи</b> — <span class="mono">cmd:env.probe</span>, <span class="mono">cmd:keys.check</span>, <span class="mono">cmd:keys.create</span>, <span class="mono">cmd:keys.list</span></p><p><b>Поиск чужих сессий</b> — <span class="mono">cmd:sessions.adopt</span>, <span class="mono">cmd:sessions.search</span></p></details>
+    <details><summary>Таблица</summary><table><tr><th>Область</th><th class="r">Команды</th><th class="r">События</th></tr><tr><td>Соединение и служебные</td><td class="r">9</td><td class="r">15</td></tr><tr><td>Сессии и ход</td><td class="r">15</td><td class="r">4</td></tr><tr><td>Аккаунты</td><td class="r">11</td><td class="r">1</td></tr><tr><td>Браузер на сервере</td><td class="r">8</td><td class="r">3</td></tr><tr><td>MCP</td><td class="r">10</td><td class="r">0</td></tr><tr><td>Проекты и хранилище</td><td class="r">8</td><td class="r">0</td></tr><tr><td>Терминал</td><td class="r">6</td><td class="r">2</td></tr><tr><td>Переезд</td><td class="r">7</td><td class="r">0</td></tr><tr><td>Файлы, git, порты</td><td class="r">4</td><td class="r">0</td></tr><tr><td>Окружение и ключи</td><td class="r">4</td><td class="r">0</td></tr><tr><td>Поиск чужих сессий</td><td class="r">2</td><td class="r">0</td></tr></table></details>
+  </figure>
+</section>
+
+<section class="sec" id="disk"><h2>Что на диске</h2>
+  <p class="lead">Сервер хранит всё в домашней папке пользователя службы; окно — в своём профиле и в IndexedDB.</p>
+  <table class="ds"><tr><th>Где</th><th>Путь</th><th>Что там</th><th>Кто пишет</th></tr><tr><td>Сервер</td><td class="mono">~/.perimeter/state.json</td><td>реестр сессий: id, состояние, модель, профиль, очередь реплик, lastSeq</td><td class="mono">state-store.ts</td></tr><tr><td>Сервер</td><td class="mono">~/.perimeter/profiles.json</td><td>аккаунты: окружение процесса, модели, умолчания; ключи — только здесь</td><td class="mono">profiles.ts</td></tr><tr><td>Сервер</td><td class="mono">~/.perimeter/profiles-cache.json</td><td>кэш списков моделей аккаунтов</td><td class="mono">profiles.ts</td></tr><tr><td>Сервер</td><td class="mono">~/.perimeter/accounts/&lt;slug&gt;/</td><td>папка аккаунта Claude (свой CLAUDE_CONFIG_DIR): ключ, настройки, транскрипты</td><td class="mono">accounts.ts</td></tr><tr><td>Сервер</td><td class="mono">~/.perimeter/projects.json</td><td>проекты: имя → папка</td><td class="mono">projects.ts</td></tr><tr><td>Сервер</td><td class="mono">~/.perimeter/mcp-shared.json</td><td>общий список MCP среды и выключатели по аккаунтам</td><td class="mono">mcpShared.ts</td></tr><tr><td>Сервер</td><td class="mono">~/.perimeter/thinking.log</td><td>текст размышлений по подписи блока</td><td class="mono">thinkingStore.ts</td></tr><tr><td>Сервер</td><td class="mono">~/.perimeter/rb-profile/</td><td>профиль серверного браузера (входы на сайты переживают закрытие)</td><td class="mono">panels/rbrowser.ts</td></tr><tr><td>Сервер</td><td class="mono">~/.perimeter/migrations/</td><td>пакеты переезда: out — собранные здесь, in — принятые</td><td class="mono">wss.ts</td></tr><tr><td>Сервер</td><td class="mono">~/.perimeter/server/&lt;версия&gt;/ + current, previous</td><td>сборки supervisor: установщик, откат</td><td class="mono">main/server-install.mjs</td></tr><tr><td>Сервер</td><td class="mono">~/.claude/projects/&lt;слаг&gt;/&lt;id&gt;.jsonl</td><td>транскрипты Claude Code (или папка аккаунта) — ресинк ленты, сверка очереди</td><td class="mono">transcript.ts</td></tr><tr><td>Окно</td><td class="mono">~/.perimeter-client/connections.json</td><td>подключения: адрес, ssh-порт, пользователь, ключ, транспорт</td><td class="mono">main/connections.mjs</td></tr><tr><td>Окно</td><td class="mono">~/.perimeter-client/keys/</td><td>ключи приложения для входа на серверы</td><td class="mono">main/ssh-keys.mjs</td></tr><tr><td>Окно</td><td class="mono">IndexedDB «perimeter-cache»</td><td>списки сессий, проекты, аккаунты, ленты открытых сессий</td><td class="mono">cache.ts</td></tr><tr><td>Окно</td><td class="mono">localStorage perimeter:*</td><td>настройки интерфейса: тема, транспорт, видимые модели, черновики</td><td class="mono">connections.ts и др.</td></tr></table>
+</section>
+
+<section class="sec" id="bugs"><h2>Где ломалось</h2>
+  <p class="lead">Карта починок из журнала решений: с какой стороны подходить к похожему симптому и что уже про это известно.</p>
+  <div class="two bugs">
+    <figure class="chart"><figcaption>Записи журнала решений о починках по областям — 54</figcaption><a class="row" href="#inc-claude" tabindex="0" data-tip="Дрейф Claude Code и шлюзов
+11 записей">
+      <span class="name">Дрейф Claude Code и шлюзов</span><span class="track"><span class="bar" style="width:100%"></span></span><span class="val">11</span></a><a class="row" href="#inc-net" tabindex="0" data-tip="Соединение и реконнект
+8 записей">
+      <span class="name">Соединение и реконнект</span><span class="track"><span class="bar" style="width:72.72727272727273%"></span></span><span class="val">8</span></a><a class="row" href="#inc-ui" tabindex="0" data-tip="Клиент: стор и рендер
+8 записей">
+      <span class="name">Клиент: стор и рендер</span><span class="track"><span class="bar" style="width:72.72727272727273%"></span></span><span class="val">8</span></a><a class="row" href="#inc-sup" tabindex="0" data-tip="Supervisor: сон, панели, память
+7 записей">
+      <span class="name">Supervisor: сон, панели, память</span><span class="track"><span class="bar" style="width:63.63636363636363%"></span></span><span class="val">7</span></a><a class="row" href="#inc-install" tabindex="0" data-tip="Установка и сборка
+7 записей">
+      <span class="name">Установка и сборка</span><span class="track"><span class="bar" style="width:63.63636363636363%"></span></span><span class="val">7</span></a><a class="row" href="#inc-queue" tabindex="0" data-tip="Очередь реплик и ход
+6 записей">
+      <span class="name">Очередь реплик и ход</span><span class="track"><span class="bar" style="width:54.54545454545454%"></span></span><span class="val">6</span></a><a class="row" href="#inc-acc" tabindex="0" data-tip="Аккаунты и вход
+3 записей">
+      <span class="name">Аккаунты и вход</span><span class="track"><span class="bar" style="width:27.27272727272727%"></span></span><span class="val">3</span></a><a class="row" href="#inc-migrate" tabindex="0" data-tip="Переезд
+2 записей">
+      <span class="name">Переезд</span><span class="track"><span class="bar" style="width:18.181818181818183%"></span></span><span class="val">2</span></a><a class="row" href="#inc-stand" tabindex="0" data-tip="Стенд и проверки
+2 записей">
+      <span class="name">Стенд и проверки</span><span class="track"><span class="bar" style="width:18.181818181818183%"></span></span><span class="val">2</span></a>
+      <p class="cap">Собрано руками из docs/decisions.md за 10.11–06.12. Это карта того, где уже ломалось, а не мера качества кода.</p>
+      <details><summary>Таблица</summary><table><tr><th>Область</th><th class="r">Записей</th></tr><tr><td>Дрейф Claude Code и шлюзов</td><td class="r">11</td></tr><tr><td>Соединение и реконнект</td><td class="r">8</td></tr><tr><td>Клиент: стор и рендер</td><td class="r">8</td></tr><tr><td>Supervisor: сон, панели, память</td><td class="r">7</td></tr><tr><td>Установка и сборка</td><td class="r">7</td></tr><tr><td>Очередь реплик и ход</td><td class="r">6</td></tr><tr><td>Аккаунты и вход</td><td class="r">3</td></tr><tr><td>Переезд</td><td class="r">2</td></tr><tr><td>Стенд и проверки</td><td class="r">2</td></tr></table></details></figure>
+    <div><details class="inc" id="inc-claude"><summary>Дрейф Claude Code и шлюзов<span class="cnt">11</span></summary>
+    <table><tr><th>Дата</th><th>Что видели</th><th>Почему</th><th>Чем закрыто</th></tr><tr><td class="mono nw">23.11</td><td>размышления пропадали после переподключения</td><td>Claude Code пишет thinking в транскрипт без текста, только подпись</td><td>свой журнал по подписи блока</td></tr><tr><td class="mono nw">01.12</td><td>GLM «режет» размышления</td><td>max_tokens 32000 у моделей вне списка Claude Code</td><td>лимит ответа — настройка аккаунта, адаптив по усилию</td></tr><tr><td class="mono nw">23.11</td><td>нет списка задач у GLM</td><td>TaskCreate/Update в режиме SDK даются только старым моделям</td><td>явный allowedTools</td></tr><tr><td class="mono nw">12.11</td><td>z.ai 1211 Unknown Model</td><td>Claude Code подменяет лишь opus/sonnet/haiku и отрезает [1m]; fable уходит как есть</td><td>список моделей шлюза фильтруется</td></tr><tr><td class="mono nw">01.12</td><td>кольцо «81% при окне 1M»</td><td>окно искали по суффиксу id, а флаг — в настройке аккаунта</td><td>контекст считается от long аккаунта</td></tr><tr><td class="mono nw">12.11</td><td>«пропали все MCP владельца»</td><td>аккаунту supervisor без явной папки ставился CLAUDE_CONFIG_DIR</td><td>без явной папки — не ставим</td></tr><tr><td class="mono nw">16.11</td><td>режим «Авто» молча блокировал делегирование</td><td>классификатор шлюза отвергал инструмент с always_ask</td><td>свой сервер всегда спрашивает карточкой</td></tr><tr><td class="mono nw">23.11</td><td>окно автосжатия не менялось на ходу</td><td>Claude Code читает окно только при старте процесса</td><td>смена между ходами: процесс гасится</td></tr><tr><td class="mono nw">12.11</td><td>GLM из службы уходил в сессии подписки</td><td>PERIMETER_MODEL применялся ко всем аккаунтам</td><td>модель по умолчанию — у профиля</td></tr><tr><td class="mono nw">12.11</td><td>Cloudflare не пускает на вход</td><td>безоконный Chromium, IP дата-центра</td><td>окно на Xvfb; надёжный путь — токен подписки</td></tr><tr><td class="mono nw">26.11</td><td>«на маке аккаунт не подтянулся»</td><td>Claude Desktop хранит вход отдельно; не вошедший аккаунт прятался</td><td>«не вошёл» показывается, вход через браузер этой машины</td></tr></table></details><details class="inc" id="inc-net"><summary>Соединение и реконнект<span class="cnt">8</span></summary>
+    <table><tr><th>Дата</th><th>Что видели</th><th>Почему</th><th>Чем закрыто</th></tr><tr><td class="mono nw">10.11</td><td>«supervisor не ответил» при правке аккаунта</td><td>туннель ~150 КБ/с; истории семи сессий грузились при подключении и держали очередь команд</td><td>история — по открытию сессии</td></tr><tr><td class="mono nw">26.11</td><td>медленный канал до VPS</td><td>исходящий TCP хостера режется (до 75% повторов сегментов), UDP цел</td><td>замеры; переезд на другой сервер</td></tr><tr><td class="mono nw">01.12</td><td>«перезапустил — все проекты сбросились»</td><td>hello нёс lastSeq −1 у перенесённых сессий; схема требовала неотрицательное — сервер отвергал, клиент молча жил по кэшу</td><td>lastSeq — подсказка; отказ hello — повтор и ошибка вслух</td></tr><tr><td class="mono nw">01.12</td><td>«черкнул — не отвечало» 4,5 минуты</td><td>транскрипт 130 МБ и xhigh: Claude Code пережёвывает файл при resume</td><td>в бэклоге: резать транскрипт, мерить</td></tr><tr><td class="mono nw">06.12</td><td>«инет пропал — появился: supervisor не отвечает»</td><td>TCP умирает молча, сокет открыт; переподключение шло только по close</td><td>пульс каждые 10 с, два промаха — рвём сами, сброс туннеля</td></tr><tr><td class="mono nw">01.12</td><td>«в очереди» висело, хотя агент взял реплику</td><td>клиент 5 секунд игнорировал кадр очереди после своей отправки</td><td>реплика, известная серверу, снимается сразу</td></tr><tr><td class="mono nw">01.12</td><td>красный «ход упал» при отправке</td><td>состояние «работает» приходило с задержкой по туннелю</td><td>отправка сама ставит «работает»</td></tr><tr><td class="mono nw">23.11</td><td>«долго жду, пока каждый чат прогрузится»</td><td>все истории тянулись при подключении</td><td>кэш в IndexedDB, hello с seq кэша</td></tr></table></details><details class="inc" id="inc-ui"><summary>Клиент: стор и рендер<span class="cnt">8</span></summary>
+    <table><tr><th>Дата</th><th>Что видели</th><th>Почему</th><th>Чем закрыто</th></tr><tr><td class="mono nw">23.11</td><td>«моргают, раздражает», «висит», «скачут туда-сюда»</td><td>превью «Нового проекта» и настройки проектов перезапрашивались на каждое событие; сайдбар пересортировывался на каждом кадре</td><td>запрос по ключу; сортировка заморожена на время хода</td></tr><tr><td class="mono nw">30.11</td><td>пустое окно вместо ошибки</td><td>любая ошибка рендера гасила окно целиком — поймали на стене</td><td>граница ошибки у корня</td></tr><tr><td class="mono nw">30.11</td><td>слот без провайдера гасил всё</td><td>providerOf не принимал готовое описание и терял объект</td><td>принимает и id, и описание</td></tr><tr><td class="mono nw">01.12</td><td>после импорта «проекты не создались — по крайней мере в UI»</td><td>проекты приходили только в hello, клиент обновил лишь сессии</td><td>список проектов перезапрашивается</td></tr><tr><td class="mono nw">26.11</td><td>«задачи зависли, крутятся, ничего не делается»</td><td>крутилка «в работе» стояла и между ходами</td><td>статичный значок между ходами</td></tr><tr><td class="mono nw">26.11</td><td>пустая картинка у агента</td><td>Windows отдаёт отложенный файл в 0 байт</td><td>пустые не берём, битмап из буфера</td></tr><tr><td class="mono nw">23.11</td><td>«подвис — выглядело, что ничего не происходит»</td><td>модель минутами писала ввод длинного Write</td><td>строка активности внизу ленты</td></tr><tr><td class="mono nw">15.11</td><td>измеритель вкладок панели разъезжал скролл</td><td>контейнер не сжимался по содержимому</td><td>max-width + overflow: clip</td></tr></table></details><details class="inc" id="inc-sup"><summary>Supervisor: сон, панели, память<span class="cnt">7</span></summary>
+    <table><tr><th>Дата</th><th>Что видели</th><th>Почему</th><th>Чем закрыто</th></tr><tr><td class="mono nw">26.11</td><td>шов сна: строка прыгала, «сессия готова» посреди ленты, отправка в гонке</td><td>будили впритык к отправке, не дожидаясь истории</td><td>wake при выборе и наборе; отправка ждёт пробуждения</td></tr><tr><td class="mono nw">10.11</td><td>терминал: двойное эхо</td><td>bash -i без PTY на Linux</td><td>script -qfc и пайпы</td></tr><tr><td class="mono nw">11.11</td><td>кадры браузера отставали на 16 с за 20 с</td><td>сервер жал кадры без оглядки на клиента</td><td>кадры по подтверждению</td></tr><tr><td class="mono nw">11.11</td><td>snap-Chromium из службы не стартует</td><td>нет пользовательской сессии systemd, старый glibc</td><td>chrome-headless-shell в домашней папке, профиль AppArmor</td></tr><tr><td class="mono nw">15.11</td><td>Chrome ≥157 на Windows: браузер не открывается</td><td>стартовый процесс выходит с кодом 0, порт CDP не в stderr</td><td>порт читается из DevToolsActivePort</td></tr><tr><td class="mono nw">23.11</td><td>сироты Xvfb на сервере</td><td>тест с настоящим браузером оставлял виртуальный экран</td><td>экран гаснет сам, добивается при выходе</td></tr><tr><td class="mono nw">30.11</td><td>/tmp на сервере переполнен</td><td>219 временных профилей браузера (1,9 ГБ): Chromium умирал раньше уборки</td><td>временные профили чистятся при старте</td></tr></table></details><details class="inc" id="inc-install"><summary>Установка и сборка<span class="cnt">7</span></summary>
+    <table><tr><th>Дата</th><th>Что видели</th><th>Почему</th><th>Чем закрыто</th></tr><tr><td class="mono nw">25.11</td><td>node-pty не собрался на большом VPS</td><td>npm ci без компилятора молча выкинул необязательный пакет; npm rebuild по отсутствующему — «успешно» вхолостую</td><td>недостающее доставляется по lock-файлу</td></tr><tr><td class="mono nw">25.11</td><td>docker без root: «демон поднялся, но не готов»</td><td>клиент docker в Debian 13 — отдельный пакет; установщик выходит до включения автозапуска</td><td>клиент ставим, автозапуск включаем сами</td></tr><tr><td class="mono nw">25.11</td><td>CI v0.2.5 «Malformed OpenSSH private key»</td><td>около 0,6% пар ed25519 от генератора ssh2 битые</td><td>пара с проверкой, битая — заново</td></tr><tr><td class="mono nw">23.11</td><td>CI v0.2.1 собрался с третьей попытки</td><td>тесты прав 700/600 и ожидание PowerShell падали на Windows-раннере</td><td>POSIX-проверки под условие, тайминги с запасом</td></tr><tr><td class="mono nw">01.12</td><td>CI v0.3.11 упал с той же ошибкой ключа</td><td>в тесте хост-ключ брали у голого генератора</td><td>проверенная пара и в тестах</td></tr><tr><td class="mono nw">23.11</td><td>«No handler registered» в онбординге</td><td>в main не было обработчика invoke из preload</td><td>сторож-тест: на каждый invoke есть handle</td></tr><tr><td class="mono nw">06.12</td><td>ID сборки сервера зависит от каталога запуска</td><td>esbuild подписывает модули путями относительно cwd</td><td>не починено, в бэклоге</td></tr></table></details><details class="inc" id="inc-queue"><summary>Очередь реплик и ход<span class="cnt">6</span></summary>
+    <table><tr><th>Дата</th><th>Что видели</th><th>Почему</th><th>Чем закрыто</th></tr><tr><td class="mono nw">30.11</td><td>«в очереди» пропадали после закрытия окна</td><td>очередь жила в ленте окна; в транскрипт реплика попадала, только когда CLI её брал</td><td>очередь — собственность supervisor, едет в state.json</td></tr><tr><td class="mono nw">30.11</td><td>«queued · 33 мин» висело вечно</td><td>CLI приклеивает реплику к результату инструмента и пишет её записью queue-operation; сверка искала user и читала лишь хвост 512 КБ файла в 105 МБ</td><td>разбор queue-operation, чтение с места прошлого прохода</td></tr><tr><td class="mono nw">01.12</td><td>после рестарта взятая реплика в конце ленты и ложное «ход упал»</td><td>взятие узнавали поздно — реплика ехала в конец</td><td>встаёт в конец того хода, где прочитана</td></tr><tr><td class="mono nw">02.12</td><td>Esc → красный «ход прерван: смените модель»</td><td>SDK закрывает прерванный ход как ошибку</td><td>флаг «остановлено», тихая строка</td></tr><tr><td class="mono nw">28.11</td><td>«компакт прожимал — написано, что ход упал»</td><td>/compact — ход без текста агента, считался ошибкой</td><td>итог хода различает ошибку API</td></tr><tr><td class="mono nw">25.11</td><td>реплика посреди хода «как будто учтена, а потом второй ответ»</td><td>движок слал её без parent_tool_use_id: null — CLI не подмешивал</td><td>поле добавлено, проверено подставным шлюзом</td></tr></table></details><details class="inc" id="inc-acc"><summary>Аккаунты и вход<span class="cnt">3</span></summary>
+    <table><tr><th>Дата</th><th>Что видели</th><th>Почему</th><th>Чем закрыто</th></tr><tr><td class="mono nw">12.11</td><td>«ошибка ключ не принят»</td><td>проверка мини-запросом: Claude Code отвечает success и кодом 0 даже при отказе API</td><td>смотрим is_error и статус API</td></tr><tr><td class="mono nw">23.11</td><td>статусы MCP «не проверялся» затирались</td><td>быстрый ответ без проверки перезаписывал известные статусы</td><td>известные статусы сохраняются</td></tr><tr><td class="mono nw">10.11</td><td>ENGINE_CRASH с текстом про libc</td><td>сессия в несуществующей папке</td><td>честная ошибка «папки нет»</td></tr></table></details><details class="inc" id="inc-migrate"><summary>Переезд<span class="cnt">2</span></summary>
+    <table><tr><th>Дата</th><th>Что видели</th><th>Почему</th><th>Чем закрыто</th></tr><tr><td class="mono nw">01.12</td><td>«переезд странно прошёл, без проектов»</td><td>на цели нет git: клон бандла падал, сессии вставали «без проекта», отчёт был только в окне</td><td>превью предупреждает, отчёт в журнал, повтор привязывает</td></tr><tr><td class="mono nw">29.11</td><td>коммиты на новом сервере падали бы «Author identity unknown»</td><td>git-имя задано только локально в репозитории</td><td>git-имя едет с проектом</td></tr></table></details><details class="inc" id="inc-stand"><summary>Стенд и проверки<span class="cnt">2</span></summary>
+    <table><tr><th>Дата</th><th>Что видели</th><th>Почему</th><th>Чем закрыто</th></tr><tr><td class="mono nw">26.11</td><td>снимок стенда без сида подключался к проду</td><td>ui-shot выставлял localStorage после запуска приложения</td><td>сида до запуска, прод только явным флагом</td></tr><tr><td class="mono nw">01.12</td><td>стендовый сценарий включил 1M всем моделям реального аккаунта</td><td>сценарий без сида ушёл в прод 8790</td><td>сида обязательна, 8790 под запретом</td></tr></table></details></div></div>
+  <h3>Что общего у большинства починок</h3><ol class="pats"><li><b>Состояние живёт в двух местах</b><p>Окно и сервер по-разному понимали «что сейчас» (очередь, «работает», проекты). Правило, к которому пришли: источник истины — supervisor, окно — проекция.</p></li><li><b>Внешний движок меняется молча</b><p>Claude Code и шлюзы ведут себя не по докам: thinking без текста, max_tokens 32000, окно только при старте. Поведение проверяют пробами на настоящем CLI (scripts/probe-*.ts, fake-gateway), а не по памяти.</p></li><li><b>Сеть ненадёжна по умолчанию</b><p>Туннель умирает молча, кадры теряются. Поэтому seq без дыр, ринг, ресинк из транскрипта и пульс — каждый из них появился после своего бага.</p></li><li><b>Старый клиент, новый сервер</b><p>Строгий enum в hello стоил вечера. Кадры с неизвестными полями и типами не роняют приёмник; новые значения — в новых полях.</p></li><li><b>Платформы</b><p>Windows-раннер CI: прав нет, PowerShell медленный, файл приходит с задержкой. POSIX-проверки — под условие, тайминги с запасом.</p></li><li><b>Стенд не ходит в прод</b><p>Дважды стендовые сценарии уходили в прод 8790. Сида обязательна, прод — только явным флагом.</p></li></ol>
+  <h3>Куда смотреть по симптому</h3><table class="ds tri"><tr><th>Симптом</th><th>Смотреть</th><th>Чем проверять</th></tr><tr><td>Окно показывает не то, что сервер (очередь, состояние, лента)</td><td class="mono small">renderer/src/supervisor.ts, lib/queued.ts, lib/feedModel.ts; на сервере — wss.ts (handleHello), session/manager.ts (deriveState)</td><td>журнал supervisor [ws], кадр event:session.queue</td></tr><tr><td>После рестарта или переподключения «всё пропало»</td><td class="mono small">wss.ts (handleHello, RESYNC_NEEDED), renderer/src/supervisor.ts (sendHello), state-store.ts, transcript.ts</td><td>строка [boot] в журнале; transcript.get на месте</td></tr><tr><td>Реплика пропала или вечно «в очереди»</td><td class="mono small">session/manager.ts (очередь), transcript.ts (scanTakenMessages), lib/queued.ts</td><td>e2e-queue.ts, probe-queue.ts на настоящем CLI</td></tr><tr><td>Ход не идёт, упал, модель не та</td><td class="mono small">session/engine.ts, session/sdk.ts, profiles.ts (окружение, модель), lib/apiErrors.ts</td><td>fake-gateway.ts + e2e-gateway.ts: видно, что ушло в API</td></tr><tr><td>Моргает, скачет, подвисает</td><td class="mono small">App.tsx (эффекты), lib/sessionGroups.ts, SupervisorClient.notify</td><td>демо-сервер + ui-shot.ts со сценарием</td></tr><tr><td>Панель: терминал, файлы, браузер, порты</td><td class="mono small">supervisor/src/panels/*, renderer/src/terminals.ts, files.ts</td><td>wss-panels.spec.ts, fake-cdp.ts, настоящий браузер на стенде</td></tr><tr><td>Установка или обновление сервера</td><td class="mono small">main/server-install.mjs, main/server-autoupdate.mjs, packages/supervisor/server/perimeter-server.sh</td><td>server:install … status, журнал установщика в окне</td></tr><tr><td>Переезд</td><td class="mono small">migrate.ts, migratePackage.ts, migrateImport.ts, components/MigrateTab.tsx</td><td>e2e-migrate.ts: два supervisor&#39;а</td></tr></table>
+</section>
+
+<section class="sec" id="next"><h2>Что дальше: шов для других харнесов</h2>
+  <p class="lead">Проект: Codex, Gemini и любой ACP-агент как равноправные движки. Что в устройстве для этого меняется.</p>
+  <div class="two hz"><div class="hcol"><h4>Сейчас</h4><ul><li>engine.ts знает SDK: сам мапит сообщения Agent SDK в кадры</li><li>один процесс на сессию, сон и лимиты — про процессы</li><li>ресинк глубже ринга читает транскрипт Claude Code</li><li>делегирование — инструмент внутри процесса Claude</li></ul></div><div class="hcol"><h4>В проекте</h4><ul><li>движок ест нейтральные события, каждый харнес мапит свои (Claude, Codex, Gemini, любой ACP)</li><li>рантайм на аккаунт: один процесс держит много сессий, возобновление — RPC</li><li>своя лента: журнал событий каждой сессии у supervisor</li><li>шина делегирования — общий MCP-сервер для всех харнессов</li></ul></div></div>
+    <p>Подробности и развилки — <a href="../design/harness.md">docs/design/harness.md</a>, сверенные факты — <a href="../../research/README.md">research/</a>.</p>
+</section>
+
+<footer>Сгенерировано <span class="mono">docs/architecture/build.mjs</span> из кода на коммите <span class="mono">a700f2a</span>.
+Рукописные описания — <span class="mono">content.mjs</span>. Палитра проверена валидатором (обе темы): четыре части шкалы и по одной серии в каждой диаграмме.</footer>
+</div>
+<div id="tip" role="status" aria-live="polite"></div>
+<script>
+(() => {
+  const root = document.documentElement;
+  const btn = document.getElementById('theme');
+  let pinned = null;
+  const set = (t) => { if (t) root.setAttribute('data-theme', t); else root.removeAttribute('data-theme'); btn.textContent = t === 'dark' ? 'Тёмная' : t === 'light' ? 'Светлая' : 'Тема: как в системе'; };
+  btn.addEventListener('click', () => {
+    const os = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    const cur = pinned ?? os;
+    pinned = cur === 'dark' ? 'light' : 'dark';
+    set(pinned);
+  });
+  const tip = document.getElementById('tip');
+  const show = (el, x, y) => {
+    const text = el.getAttribute('data-tip');
+    if (!text) return;
+    tip.textContent = text;
+    tip.style.display = 'block';
+    const w = tip.offsetWidth; const h = tip.offsetHeight;
+    tip.style.left = Math.min(Math.max(8, x + 14), window.innerWidth - w - 8) + 'px';
+    tip.style.top = (y + 18 + h > window.innerHeight ? Math.max(8, y - h - 12) : y + 18) + 'px';
+  };
+  const hide = () => { tip.style.display = 'none'; };
+  for (const el of document.querySelectorAll('[data-tip]')) {
+    el.addEventListener('pointermove', (ev) => show(el, ev.clientX, ev.clientY));
+    el.addEventListener('pointerleave', hide);
+    el.addEventListener('focus', () => { const r = el.getBoundingClientRect(); show(el, r.left + r.width / 2, r.top); });
+    el.addEventListener('blur', hide);
+  }
+  for (const a of document.querySelectorAll('a[href^="#inc-"]')) a.addEventListener('click', () => {
+    const el = document.getElementById(a.getAttribute('href').slice(1));
+    if (el) el.setAttribute('open', '');
+  });
+  for (const a of document.querySelectorAll('a[data-area]')) a.addEventListener('click', () => {
+    document.getElementById('area-' + a.getAttribute('data-area'))?.setAttribute('open', '');
+  });
+})();
+</script>
+</body>
+</html>

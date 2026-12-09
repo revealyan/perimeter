@@ -9,6 +9,17 @@
 //   «задач» — список задач (TaskCreate/TaskUpdate), ход висит минуту
 //   иначе — обзорный ход: thinking, Glob, Read, Grep, Bash, Edit (патч), Write, маркдаун, итог хода.
 //
+// Codex (H1.2): аккаунт «Codex · ChatGPT» и сессия «codex: чистка ленты» — через настоящий шов рантайма: нить живёт в
+// поддельном `codex app-server` (scripts/fake-codex-app-server.mjs), один процесс на аккаунт, CODEX_HOME — папка
+// аккаунта стенда. PERIMETER_CODEX_BIN не задан — Codex «не установлен»: аккаунта в пикере нет, сессия — на сценарном
+// движке, как раньше.
+// Слова сценариев Codex — в шапке поддельного (обзор, патч, разреш, вопрос, …).
+//
+// Gemini (H2.2): аккаунт «Gemini · Google» и сессия «gemini: обзор папки» — через тот же шов рантайма: сессия живёт в
+// поддельном ACP-агенте (scripts/fake-acp-agent.mjs, `--acp`), один процесс на аккаунт, папка агента — FAKE_ACP_HOME
+// стенда. PERIMETER_GEMINI_BIN не задан — Gemini «не установлен»: аккаунта и сессии нет.
+// Слова сценариев ACP-агента — в шапке поддельного (обзор, разреш, диф, вопрос, долго, отмена, ошибк, план, …).
+//
 // Панели (файлы/git/терминал) работают по-настоящему: все сессии демо получают cwd внутри DEMO_ROOT
 // (env; по умолчанию — корень этого репозитория). Пути вне DEMO_ROOT (/opt/perimeter, /root, папка
 // проекта из UI) подменяются на DEMO_ROOT — на стенде их может не быть.
@@ -23,9 +34,14 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 import { SessionManager, type SessionCreateOptions } from '../src/session/manager.js';
+import type { HarnessRuntime, HarnessRuntimes } from '../src/harness/types.js';
+import { CodexRuntimes } from '../src/harness/codex/runtime.js';
+import { AcpRuntimes } from '../src/harness/acp/runtime.js';
+import { HarnessRegistry } from '../src/harness/registry.js';
 import { isInside } from '../src/panels/paths.js';
 import { findChromium } from '../src/panels/rbrowser.js';
 import { WssServer } from '../src/wss.js';
+import { FeedJournal } from '../src/feed/journal.js';
 import { ProfileRegistry } from '../src/profiles.js';
 import { ProjectStore } from '../src/projects.js';
 import { realGit, type GitRunner } from '../src/storage.js';
@@ -368,10 +384,25 @@ function demoPng(): string {
 
 // ─── сборка: профили, проекты, стартовые сессии ─────────────────────────────
 
+// харнесы стенда: версии бинарников — в фоне (hello отдаёт кэш, cmd:harness.probe спрашивает на месте)
+const harnesses = new HarnessRegistry();
+// аккаунт Codex показываем, только когда поддельный (или настоящий) бинарь задан — PERIMETER_CODEX_BIN: иначе в пикере
+// мёртвый аккаунт, сессия с которым отвечает «харнес не установлен»
+const codexOn = harnesses.get('codex')?.installed === true;
+// то же для Gemini: аккаунт в пикере — только когда задан PERIMETER_GEMINI_BIN
+const geminiOn = harnesses.get('gemini')?.installed === true;
 const profilesFile = join(root, 'profiles.json');
 // DEMO_LOGGED_OUT=1 — только аккаунт по умолчанию, не вошедший (свой компьютер, где есть лишь Claude Code Desktop)
 writeFileSync(profilesFile, JSON.stringify({ version: 1, profiles: process.env['DEMO_LOGGED_OUT'] === '1' ? [] : [
   { name: 'yan', displayName: 'Claude · подписка', description: 'claude.ai', model: 'sonnet', defaultEffort: 'high', delegate: true },
+  // аккаунт Codex: харнес выводится из имени профиля (harnessOfProfile ниже), папка — CODEX_HOME рантайма
+  ...(codexOn
+    ? [{ name: 'codex', displayName: 'Codex · ChatGPT', description: 'chatgpt.com', model: 'gpt-5-codex', ultracode: false }]
+    : []),
+  // аккаунт Gemini: харнес — из имени профиля (harnessOfProfile ниже), папка агента — FAKE_ACP_HOME рантайма
+  ...(geminiOn
+    ? [{ name: 'gemini', displayName: 'Gemini · Google', description: 'gemini.google.com', model: 'gemini-2.5-pro', ultracode: false }]
+    : []),
   // шлюз z.ai: список моделей у провайдера (подделка ниже), 1M у GLM 5.3, усилия у GLM нет, ultracode выключен
   {
     name: 'zai', displayName: 'z.ai · GLM', description: 'api.z.ai', model: 'glm-5.3', long: ['glm-5.3', 'glm-5.4'],
@@ -411,6 +442,35 @@ const demoGlm: ModelInfoFrame[] = [
   { id: 'glm-5.3-flash', efforts: [] },
   { id: 'glm-4.7-air', efforts: [] },
 ];
+// «Codex» стенда: модели — как model/list поддельного (усилия — supportedReasoningEfforts)
+const demoCodex: ModelInfoFrame[] = [
+  { id: 'gpt-5-codex', description: 'GPT-5 Codex', efforts: ['low', 'medium', 'high', 'xhigh'], ctx: 272_000 },
+  { id: 'gpt-5-codex-max', description: 'GPT-5 Codex Max', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], ctx: 272_000 },
+];
+// «Gemini» стенда: модели — как availableModels поддельного ACP-агента (усилия у Gemini нет, окно — 1M)
+const demoGemini: ModelInfoFrame[] = [
+  { id: 'gemini-2.5-pro', description: 'Gemini 2.5 Pro', efforts: [], ctx: 1_048_576 },
+  { id: 'gemini-2.5-flash', description: 'Gemini 2.5 Flash', efforts: [], ctx: 1_048_576 },
+  { id: 'gemini-2.5-flash-lite', description: 'Gemini 2.5 Flash-Lite', efforts: [], ctx: 1_048_576 },
+];
+// рантайм Codex один на аккаунт: CODEX_HOME — папка аккаунта стенда (там поддельный держит нити и свой журнал)
+const codexRuntimes = new CodexRuntimes({
+  codexHome: (profile) => profile === 'codex' ? join(root, 'accounts', 'codex') : undefined,
+  env: { FAKE_CODEX_TICK_MS: process.env['FAKE_CODEX_TICK_MS'] ?? '25' },
+});
+const codexRuntime: HarnessRuntime | undefined = codexOn ? codexRuntimes.get('codex', 'codex') : undefined;
+// рантайм ACP один на аккаунт: поддельный агент держит сессии и журнал в папке аккаунта стенда (FAKE_ACP_HOME)
+const acpRuntimes = new AcpRuntimes({
+  env: (profile) => (profile === 'gemini'
+    ? { FAKE_ACP_HOME: join(root, 'accounts', 'gemini'), FAKE_ACP_TICK_MS: process.env['FAKE_ACP_TICK_MS'] ?? '25', FAKE_ACP_NAME: 'gemini-cli' }
+    : undefined),
+});
+const geminiRuntime: HarnessRuntime | undefined = geminiOn ? acpRuntimes.get('gemini', 'gemini') : undefined;
+// окну нужен один реестр рантаймов: Codex и Gemini — по харнесу
+const demoRuntimes: HarnessRuntimes = {
+  get: (harness, profile) => codexRuntimes.get(harness, profile) ?? acpRuntimes.get(harness, profile),
+  stop: async () => { await Promise.all([codexRuntimes.stop(), acpRuntimes.stop()]); },
+};
 // хранилище проектов стенда — временная папка; пара «ничьих» папок, чтобы в обзоре было что показать
 const storageRoot = join(root, 'projects');
 for (const d of ['scratch', 'old-bot']) mkdirSync(join(storageRoot, d), { recursive: true });
@@ -452,8 +512,14 @@ const server = new WssServer(manager, {
   devOrigins: true,
   // данные стенда (журнал, переезд) — во временной папке стенда, не в настоящем ~/.perimeter
   dataPaths: { thinkingFile: join(root, 'thinking.log'), rbProfileDir: join(root, 'rb-profile') },
+  // журнал ленты (H0.4) — там же, во временной папке стенда
+  feedJournal: new FeedJournal(join(root, 'feeds')),
   sessionFactory: (sess, id) => scriptedFactory(sess, id),
-  modelsFetcher: async (name) => { await sleep(400); return { models: name === 'zai' ? demoGlm : demoModels, from: 'provider' as const }; },
+  harnesses,
+  // аккаунты «codex» и «gemini» — сессии Codex и Gemini (окно harness не шлёт); Claude-аккаунты — как раньше
+  harnessOfProfile: (profile) => profile === 'codex' ? 'codex' : profile === 'gemini' ? 'gemini' : undefined,
+  runtimes: demoRuntimes,
+  modelsFetcher: async (name) => { await sleep(400); return { models: name === 'zai' ? demoGlm : name === 'codex' ? demoCodex : name === 'gemini' ? demoGemini : demoModels, from: 'provider' as const }; },
   // лимиты стенда: z.ai — квота в кредитах, подписка — окна 5 часов и неделя (как из ответов API)
   usageFetcher: async (name) => {
     await sleep(300);
@@ -462,6 +528,13 @@ const server = new WssServer(manager, {
       { id: 'zai:5h', label: '5 часов', pct: 2, used: 780, limit: 28000, resetsAt: now + 3.2 * 3_600_000 },
       { id: 'zai:7d', label: 'неделя', pct: 25, used: 35455, limit: 140000, resetsAt: now + 4 * 86_400_000 },
     ] };
+    // окна лимитов Codex (account/rateLimits/read: primary и secondary) — как у подписки, с планом plus
+    if (name === 'codex') return { source: 'claude' as const, plan: 'plus', at: now, windows: [
+      { id: 'codex:primary', label: '5 часов', pct: 12, resetsAt: now + 4.1 * 3_600_000 },
+      { id: 'codex:secondary', label: 'неделя', pct: 40, resetsAt: now + 2.5 * 86_400_000 },
+    ] };
+    // у Gemini лимитов аккаунта нет: контекст и стоимость приходят с ходом (event:session.usage)
+    if (name === 'gemini') return null;
     return { source: 'claude' as const, plan: 'max', at: now, windows: [
       { id: 'five_hour', label: '5 часов', pct: 42, resetsAt: now + 2.4 * 3_600_000 },
       { id: 'seven_day', label: 'неделя', pct: 81, resetsAt: now + 3 * 86_400_000 },
@@ -508,9 +581,11 @@ const server = new WssServer(manager, {
 const actualPort = await server.start();
 void server.refreshStaleModels();
 if (!demoLoggedOut) void server.refreshAuth();
+void harnesses.refresh().catch((err) => console.log(`[harness] версии не получены — ${String((err as Error)?.message ?? err)}`));
 
-const mk = (name: string, opts: { cwd: string; profile?: string; projectId?: string; model?: string; permissionMode?: string; provider?: 'claude' | 'codex' }) => {
+const mk = (name: string, opts: { cwd: string; profile?: string; projectId?: string; model?: string; permissionMode?: string; provider?: 'claude' | 'codex'; harness?: string; runtime?: HarnessRuntime }) => {
   const id = randomUUID();
+  // рантаймной сессии фабрика не нужна (её открывает рантайм), но опция обязательна
   return manager.create({ id, name, ...opts, factory: scriptedFactory(opts, id) });
 };
 
@@ -535,8 +610,17 @@ if (flavor === 'local') {
   manager.send(s2, 'Пересобери клиент — нужно разрешение на удаление dist');
   // уснувшая сессия с историей: ход прошёл, процесс погашен — при выборе окно будит её заранее («просыпается…»)
   const s5 = mk('ночной рефакторинг', { cwd: DEMO_ROOT, profile: 'yan', projectId: pCode.id, model: 'sonnet' });
-  // сессия под другим провайдером (Codex через app-server): у него нет детализации контекста — вкладка «Контекст» показывает только общее
-  mk('codex: чистка ленты', { cwd: DEMO_ROOT, profile: 'zai', projectId: pCode.id, model: 'glm-5.3[1m]', provider: 'codex' });
+  // сессия Codex (H1.2): нить откроется в поддельном app-server сразу, до первого хода (init с id нити); ход —
+  // сообщением из окна («патч» — обзор с правкой). Codex не установлен — на сценарном движке, как раньше
+  mk('codex: чистка ленты', {
+    cwd: DEMO_ROOT, profile: 'codex', projectId: pCode.id, model: 'gpt-5-codex',
+    ...(codexRuntime ? { harness: 'codex', runtime: codexRuntime } : { provider: 'codex' as const }),
+  });
+  // сессия Gemini (H2.2): сессия ACP откроется сразу, до первого хода (паспорт с режимами); ход — сообщением из окна
+  // («обзор» по умолчанию: размышления, run_shell_command, write_file с дифом, контекст, итог). Без бинарника её нет
+  if (geminiRuntime) {
+    mk('gemini: обзор папки', { cwd: DEMO_ROOT, profile: 'gemini', projectId: pCode.id, model: 'gemini-2.5-pro', harness: 'gemini', runtime: geminiRuntime });
+  }
   manager.send(s5, 'Проверь типы — там ошибка');
   setTimeout(() => { void manager.stop(s5); }, 6000);
 }

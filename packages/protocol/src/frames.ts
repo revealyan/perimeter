@@ -39,6 +39,47 @@ export type SessionState = z.infer<typeof SessionStateSchema>;
 export const providerIdSchema = z.enum(['claude', 'codex']);
 export type ProviderId = z.infer<typeof providerIdSchema>;
 
+/**
+ * Кто крутит сессию — харнес (stories-harness.md H0.3): claude | codex | gemini | acp:<id>. Поле новое, рядом с
+ * `provider`: enum провайдера в старом клиенте строгий — новое значение там отвергло бы весь hello. Нет поля — claude.
+ */
+export const harnessIdSchema = z.string().min(1).max(80);
+
+/**
+ * Способности харнеса (harness.md §5, reasoning — приложение А.4): клиент спрашивает их вместо «если codex».
+ * Все поля необязательные: сервер новой версии может прислать больше, чем знает клиент, — неизвестные ключи zod
+ * отбрасывает, отсутствующие клиент берёт из своей таблицы (lib/providers.ts, harnessOf).
+ */
+export const harnessCapsSchema = z.object({
+  topology: z.enum(['process-per-session', 'server-per-account']).optional(),
+  nativeIdAtOpen: z.boolean().optional(),      // id сессии известен до первого хода
+  fork: z.boolean().optional(), listForeign: z.boolean().optional(), readHistory: z.boolean().optional(),
+  queue: z.enum(['cli', 'steer', 'client']).optional(),   // harness.md §11
+  permissions: z.enum(['cards', 'policy', 'acp']).optional(),
+  permissionOptions: z.boolean().optional(),   // «до конца сессии» и прочие варианты ответа
+  questions: z.boolean().optional(),
+  modes: z.enum(['claude', 'policy', 'acp']).optional(),  // селект режимов в поле ввода
+  modelLive: z.boolean().optional(), effortLive: z.boolean().optional(), effortFromProvider: z.boolean().optional(),
+  contextUsage: z.boolean().optional(), contextBreakdown: z.boolean().optional(), contextWindow: z.boolean().optional(),
+  compactNow: z.boolean().optional(), compactWindow: z.boolean().optional(), compactTrigger: z.enum(['message', 'rpc']).optional(),
+  cost: z.boolean().optional(), limits: z.boolean().optional(),
+  images: z.boolean().optional(), liveToolOutput: z.boolean().optional(), turnDiff: z.boolean().optional(), plan: z.boolean().optional(),
+  nativeSubagents: z.boolean().optional(), childThreads: z.boolean().optional(),   // дети видны как отдельные сессии
+  rulesFiles: z.array(z.string()).optional(),   // CLAUDE.md | AGENTS.md | GEMINI.md
+  reasoning: z.enum(['text', 'summary']).optional(),
+});
+
+/** Харнес на проводе (event:hello.harnesses, ack cmd:harness.probe): способности — harness/caps.ts, версии — harness/registry.ts. */
+export const harnessInfoSchema = z.object({
+  id: harnessIdSchema,
+  name: z.string().min(1),
+  version: z.string().optional(),
+  installed: z.boolean(),
+  detail: z.string().optional(),
+  caps: harnessCapsSchema,
+});
+export type HarnessInfo = z.infer<typeof harnessInfoSchema>;
+
 /** Глубина усилия модели (SDK EffortLevel): чем выше, тем дольше думает и дороже ход. */
 export const EffortLevelSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
 export type EffortLevel = z.infer<typeof EffortLevelSchema>;
@@ -76,6 +117,8 @@ const sessionSummary = z.object({
   compactWindow: z.number().int().optional(),
   /** кто крутит сессию: claude (Claude Code через SDK) или codex (Codex app-server); нет — claude (старый supervisor) */
   provider: providerIdSchema.optional(),
+  /** харнес сессии (claude | codex | gemini | acp:<id>); нет — выводится из provider, иначе claude (старый supervisor) */
+  harness: harnessIdSchema.optional(),
   /** каким окном автокомпакта сессия запустится следующим процессом и чьё оно: сессия → модель → аккаунт → сам Claude Code */
   autoCompact: z.object({
     source: z.enum(['session', 'model', 'account', 'claude']),
@@ -329,7 +372,15 @@ export const cmdSessionNew = cmdBase.extend({
   /** создать дочернюю сессию-воркера (UI не шлёт; нужно тестам и демо-стенду) */
   parentSessionId: z.string().uuid().optional(),
   agentOf: z.string().optional(),
+  /** каким харнесом крутить (окно не шлёт: выводится из аккаунта); незнакомый или неустановленный → HARNESS_UNAVAILABLE */
+  harness: harnessIdSchema.optional(),
 });
+
+/**
+ * Способности харнесов с сервера (H0.3): ack { harnesses } — как event:hello.harnesses, но заново: версии бинарников
+ * спрашиваются на месте, hello отдаёт кэш. harness задан — только он (пусто, если сервер его не знает).
+ */
+export const cmdHarnessProbe = cmdBase.extend({ type: z.literal('cmd:harness.probe'), harness: harnessIdSchema.optional() });
 
 /**
  * Настройки живой сессии: модель/режим/усилие/ultracode — на лету (SDK setModel/setPermissionMode/applyFlagSettings);
@@ -833,6 +884,8 @@ export const eventHello = eventBase.extend({
   pool: z.object({ warm: z.number().int(), target: z.number().int() }).optional(),
   /** хранилище проектов среды */
   storage: storageInfoSchema.optional(),
+  /** харнесы сервера и их способности (H0.3): окно не решает «что умеет провайдер» по зашитой таблице; нет — старый supervisor, таблица у клиента */
+  harnesses: z.array(harnessInfoSchema).optional(),
 });
 
 export const eventSessionState = eventBase.extend({
@@ -868,6 +921,13 @@ export const eventSessionInit = eventBase.extend({
   slashCommands: z.array(z.string()).optional(),
   agents: z.array(z.string()).optional(),
   skills: z.array(z.string()).optional(),
+  /** каким харнесом поднялась сессия (H0.3); нет — claude */
+  harness: harnessIdSchema.optional(),
+  /**
+   * режимы агента ACP (Gemini — H2.2; `availableModes` из session/new): id режима идёт в cmd:session.settings
+   * (modeId, H2.3). Строка, не enum: у каждого агента свои. У Claude режимов с id нет — поле не шлём.
+   */
+  modes: z.array(z.object({ id: z.string().min(1), name: z.string().optional() })).max(50).optional(),
 });
 
 export const eventMessageAssistant = eventBase.extend({
@@ -924,6 +984,11 @@ export const eventTurnResult = eventBase.extend({
   interrupted: z.boolean().optional(),
   /** HTTP-статус ошибки API; null — без ответа */
   apiErrorStatus: z.number().int().nullable().optional(),
+  /**
+   * причина остановки хода харнеса (ACP — H2.2: max_tokens | max_turn_requests | refusal; end_turn и cancelled
+   * идут успешным итогом и «остановлено» без этого поля). Строка: у чужого агента может быть новая причина.
+   */
+  stopReason: z.string().min(1).optional(),
 });
 
 export const eventSubagentStart = eventBase.extend({
@@ -1049,6 +1114,17 @@ export const eventUsage = eventBase.extend({
   type: z.literal('event:usage'),
   profile: z.string(),
   usage: usageInfoSchema,
+});
+
+/**
+ * Контекст сессии по данным харнеса (H2.2: ACP usage_update {used, size, cost}; Codex — H1.6): доля окна и
+ * стоимость. У Claude контекст — снимком по запросу (cmd:session.context), у остальных приходит с ходом.
+ */
+export const eventSessionUsage = eventBase.extend({
+  type: z.literal('event:session.usage'),
+  used: z.number().nonnegative().optional(),
+  size: z.number().positive().optional(),
+  costUsd: z.number().nonnegative().optional(),
 });
 
 /** Профили изменились (правка или обновление моделей) — всем подключённым клиентам; seq 0, мимо ринга. */
@@ -1209,7 +1285,7 @@ export const cmdMcpSharedRemove = cmdBase.extend({ type: z.literal('cmd:mcp.shar
 // ─── Объединение ───────────────────────────────────────────────────────────
 
 export const CmdSchema = z.discriminatedUnion('type', [
-  cmdHello, cmdPing, cmdSessionList, cmdSessionNew, cmdSessionOpen,
+  cmdHello, cmdPing, cmdSessionList, cmdSessionNew, cmdHarnessProbe, cmdSessionOpen,
   cmdMessageSend, cmdSessionUnqueue, cmdPermissionRespond, cmdInterrupt, cmdSessionFork, cmdTranscriptGet, cmdTranscriptImage, cmdSessionStop, cmdSessionWake, cmdKeysList, cmdKeysCreate, cmdKeysCheck, cmdMigrateInventory, cmdMigrateExport, cmdMigrateRead, cmdMigrateUpload, cmdMigratePreview, cmdMigrateImport, cmdMigrateDrop, cmdEnvProbe, cmdSessionsSearch, cmdSessionsAdopt,
   cmdSessionSettings, cmdSessionContext, cmdSessionRuntime, cmdProfileModels, cmdProfileUsage, cmdProfileUpdate,
   cmdProfileAdd, cmdProfileRemove, cmdProfileCheck, cmdProfileLoginStart, cmdProfileLoginCode, cmdProfileLoginCancel,
@@ -1231,6 +1307,7 @@ export const EventSchema = z.discriminatedUnion('type', [
   eventTurnResult, eventSubagentStart, eventSubagentMessage, eventSubagentStop, eventError,
   eventTermOutput, eventTermExit, eventProfiles, eventApiRetry, eventContextCompact,
   eventRbFrame, eventRbState, eventRbExit, eventProfileLogin, eventUsage,
+  eventSessionUsage,
 ]);
 export type Event = z.infer<typeof EventSchema>;
 
@@ -1248,11 +1325,13 @@ export const KNOWN_EVENT_TYPES: readonly string[] = [
   'event:error',
   'event:term.output', 'event:term.exit', 'event:profiles', 'event:api.retry', 'event:context.compact',
   'event:rb.frame', 'event:rb.state', 'event:rb.exit', 'event:profile.login', 'event:usage',
+  'event:session.usage',
 ] as const;
 
 export const KNOWN_CMD_TYPES: readonly string[] = [
   'cmd:hello', 'cmd:ping', 'cmd:session.list', 'cmd:session.new', 'cmd:session.open',
   'cmd:message.send', 'cmd:session.unqueue', 'cmd:permission.respond', 'cmd:interrupt', 'cmd:session.fork', 'cmd:transcript.get', 'cmd:transcript.image',
+  'cmd:harness.probe',
   'cmd:session.stop', 'cmd:session.wake', 'cmd:keys.list', 'cmd:keys.create', 'cmd:keys.check', 'cmd:migrate.inventory', 'cmd:migrate.export', 'cmd:migrate.read', 'cmd:migrate.upload', 'cmd:migrate.preview', 'cmd:migrate.import', 'cmd:migrate.drop', 'cmd:env.probe', 'cmd:sessions.search', 'cmd:sessions.adopt', 'cmd:session.settings', 'cmd:session.context', 'cmd:session.runtime', 'cmd:profile.models', 'cmd:profile.usage', 'cmd:profile.update',
   'cmd:profile.add', 'cmd:profile.remove', 'cmd:profile.check', 'cmd:profile.login.start', 'cmd:profile.login.code', 'cmd:profile.login.cancel',
   'cmd:profile.token.start', 'cmd:profile.token.take',

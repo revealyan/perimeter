@@ -2,7 +2,7 @@
 // итог шага одной строкой, план из TodoWrite, идущие команды, агрегат изменений по файлам.
 // Чистые функции над FeedItem — без React.
 import type { FeedItem } from '../supervisor';
-import { editPatch, editStats, shortPath, type Patch } from './toolFormat';
+import { editPatch, editStats, inputDiff, shortPath, type Patch } from './toolFormat';
 import { countOf } from './ru';
 import { clip, splitLines } from './multiline';
 import { isApiErrorText } from './apiErrors';
@@ -164,6 +164,13 @@ export function stepResult(name: string, input: unknown, result: unknown, isErro
   if (isError) return { text: clip(firstText(result) || 'ошибка', 72), tone: 'err' };
   if (!done && result === undefined) return { text: 'выполняется', tone: 'run' };
   const r = asObj(result);
+  // вызов прерван (ход остановили, агент не завершил инструмент) — «прервано» у любого инструмента, не «готово»
+  if (r?.['interrupted'] === true) return { text: 'прервано', tone: 'dim' };
+  // правка чужого харнеса (диф во входе вызова) — как у Edit: счётчик строк вместо служебного результата
+  if (inputDiff(input)) {
+    const p = editPatch(name, input, result);
+    if (p) return { text: '', tone: 'ok', added: p.added, removed: p.removed };
+  }
   switch (name) {
     case 'Edit':
     case 'MultiEdit':
@@ -194,7 +201,6 @@ export function stepResult(name: string, input: unknown, result: unknown, isErro
       break;
     }
     case 'Bash': {
-      if (r?.['interrupted'] === true) return { text: 'прервано', tone: 'dim' };
       const out = splitLines(str(r?.['stdout'])).filter((l) => l.trim() !== '');
       const lastLine = out[out.length - 1]?.trim();
       return lastLine ? { text: clip(lastLine, 60), tone: 'dim' } : { text: 'готово', tone: 'ok' };

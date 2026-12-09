@@ -15,3 +15,7 @@ apps/dist-npm/
 # шрифты мокапов редизайна качаются при сборке (OFL, ~230 КБ)
 docs/design/redesign/src/.fonts/
 docs/design/redesign/src/mix.html
+
+# локальное состояние агента в дереве проекта: воркеры (.perimeter/wt) и подставы стендов (.cache)
+.perimeter/
+.cache/

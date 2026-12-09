@@ -24,6 +24,9 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 /** Короткая шапка вызова: что делает инструмент и над чем. */
 export function toolHead(name: string, input: unknown): ToolHead {
   const i = asObj(input) ?? {};
+  // чужой харнес (ACP): диф правки едет в самом входе вызова — карточка как у Edit, с именем своего инструмента
+  const own = inputDiff(input);
+  if (own) return { kind: 'edit', verb: name, target: own.path };
   switch (name) {
     case 'Bash':
       return { kind: 'shell', verb: 'Команда', target: str(i['command']), ...(str(i['description']) ? { note: str(i['description']) } : {}) };
@@ -93,6 +96,17 @@ export interface DiffLine { sign: ' ' | '+' | '-'; text: string; oldNo?: number;
 export interface Hunk { oldStart: number; newStart: number; lines: DiffLine[] }
 export interface Patch { path: string; hunks: Hunk[]; added: number; removed: number }
 
+/**
+ * Диф правки в самом входе вызова — так его присылают агенты ACP (content.diff: {path, oldText, newText}; oldText null —
+ * новый файл). Имя инструмента любое (у Gemini это write_file); у инструментов Claude такого поля нет.
+ */
+export function inputDiff(input: unknown): { path: string; lines: DiffLine[] } | null {
+  const i = asObj(input);
+  const d = i && asObj(i['diff']);
+  if (!i || !d || typeof d['newText'] !== 'string') return null;
+  return { path: str(d['path']) || str(i['file_path']), lines: lineDiff(typeof d['oldText'] === 'string' ? d['oldText'] : '', d['newText']) };
+}
+
 /** Хунки из structuredPatch SDK (строки с префиксом ' ', '+', '-'). */
 export function hunksFromStructured(sp: unknown): Hunk[] | null {
   if (!Array.isArray(sp)) return null;
@@ -158,6 +172,12 @@ function countPatch(hunks: Hunk[]): { added: number; removed: number } {
 export function editPatch(name: string, input: unknown, result: unknown): Patch | null {
   const i = asObj(input) ?? {};
   const r = asObj(result);
+  // диф в самом входе вызова (агенты ACP) — имя инструмента любое, результат не нужен
+  const own = inputDiff(input);
+  if (own) {
+    const hunks = [{ oldStart: 1, newStart: 1, lines: own.lines }];
+    return { path: own.path, hunks, ...countPatch(hunks) };
+  }
   const path = str(i['file_path']) || str(i['notebook_path']) || str(r?.['filePath']);
   if (name === 'Edit' || name === 'MultiEdit' || name === 'Write') {
     const fromResult = hunksFromStructured(r?.['structuredPatch']);
@@ -235,6 +255,10 @@ function omittedImage(bytes: number | undefined, text: string, toolUseId?: strin
  * картинка, вырезанная из истории (без него кнопки не будет — картинки в этой истории не достать).
  */
 export function resultView(name: string, input: unknown, result: unknown, isError = false, toolUseId?: string): ResultView {
+  // правка чужого харнеса (диф во входе вызова) — как у Edit: диф, а не служебный результат, и сразу, до результата;
+  // ошибка — как у всех, текстом
+  const own = !isError && inputDiff(input) ? editPatch(name, input, result) : null;
+  if (own) return { type: 'patch', patch: own };
   if (result === undefined || result === null || result === '') return { type: 'none' };
   if (typeof result === 'string') {
     const img = /data:(image\/[a-z+]+);base64,([A-Za-z0-9+/=]+)/.exec(result);

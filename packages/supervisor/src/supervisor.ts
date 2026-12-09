@@ -19,6 +19,8 @@ import { fetchProviderModels, providerAccess } from './providerModels.js';
 import { accountsRoot } from './accounts.js';
 import { ProjectStore } from './projects.js';
 import { PrewarmPool, ProfilePools, poolProfiles } from './pool.js';
+import { HarnessRegistry } from './harness/registry.js';
+import { FeedJournal } from './feed/journal.js';
 
 export interface SupervisorOptions {
   port: number;
@@ -68,6 +70,10 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
   // текст размышлений — рядом с реестром (транскрипт Claude Code хранит thinking без текста)
   const thinking = new ThinkingStore(join(dirname(stateFile), 'thinking.log'));
   manager.thinkingSink = (signature, text) => thinking.put(signature, text);
+  // журнал ленты (H0.4): кадры сессий — рядом с реестром, <данные>/feeds/<sessionId>.jsonl
+  const feedJournal = new FeedJournal(join(dirname(stateFile), 'feeds'));
+  // харнесы сервера (H0.3): способности, версии; версии бинарников спросим в фоне после старта
+  const harnesses = new HarnessRegistry();
 
   const base = {
     ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
@@ -218,6 +224,8 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
     devOrigins: process.env['PERIMETER_DEV_ORIGINS'] === '1',
     ...(opts.ringCapacity !== undefined ? { ringCapacity: opts.ringCapacity } : {}),
     thinking,
+    harnesses,
+    feedJournal,
     profiles,
     projects,
     accounts: { root: accountsRoot(profilesFile), mcpSharedFile: join(dirname(profilesFile), 'mcp-shared.json') },
@@ -268,9 +276,13 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
   if (opts.refreshModels !== false) void server.refreshStaleModels();
   // вход аккаунтов-подписок — для «не вошёл · Войти» в настройках
   if (opts.refreshModels !== false) void server.refreshAuth();
+  // версии харнесов (claude --version и заданные переменными бинарники) — в фоне: hello отдаёт кэш, не ждёт
+  void harnesses.refresh().catch((err) => console.log(`[harness] версии не получены — ${String((err as Error)?.message ?? err)}`));
 
   let persistWarned = false;
   const persist = () => {
+    // журнал ленты — тем же сбросом, что реестр: одна коалесценция (200 мс), одно окно потери при kill -9
+    server.flushFeeds();
     // запись реестра не должна ронять сервер, но и молчать нельзя: первый отказ — в журнал (01.12 — «проекты сбросились» искали вслепую)
     try { store.save(manager.snapshot()); } catch (err) {
       if (!persistWarned) { persistWarned = true; console.error(`[persist] реестр сессий не записан (${String((err as Error)?.message ?? err).slice(0, 200)}) — дальше молчу`); }

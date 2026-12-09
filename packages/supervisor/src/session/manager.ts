@@ -7,6 +7,7 @@ import {
 } from '@perimeter/protocol';
 import { assertTransition, SeqCounter } from './state.js';
 import { SessionEngine, type EngineHooks, type EventDraft } from './engine.js';
+import type { HarnessRuntime } from '../harness/types.js';
 import type { QueryLike, SdkUserInput } from './types.js';
 import type { TakenMessage } from '../transcript.js';
 
@@ -34,6 +35,8 @@ export interface SessionInfo {
   compactWindow?: number;
   /** провайдер агента; нет — claude (сессии, записанные до появления поля) */
   provider?: ProviderId;
+  /** харнес сессии (claude | codex | gemini | acp:<id>); нет — выводится из provider, иначе claude (записи до поля, H0.3) */
+  harness?: string;
   /** сессия-воркер (сквозной сабагент): id родительской сессии; нет — обычная сессия */
   parentSessionId?: string;
   /** чем порождена воркер (имя инструмента делегирования); справочно */
@@ -60,6 +63,8 @@ export interface SpawnInfo {
   compactWindow?: number;
   /** провайдер агента (claude | codex); нет — claude */
   provider?: ProviderId;
+  /** харнес (см. SessionInfo.harness): respawn и форк поднимают тем же */
+  harness?: string;
 }
 
 /** Запись реестра для персистентности (state-store). */
@@ -101,8 +106,15 @@ export interface SessionCreateOptions {
   compactWindow?: number;
   /** провайдер агента (claude | codex); нет — claude */
   provider?: ProviderId;
+  /** харнес сессии (H0.3): сессию с harness ≠ claude поднимает фабрика, а не окно; без поля — claude */
+  harness?: string;
   /** фабрика процесса: как engine запускает claude (SDK-адаптер или мок) */
   factory: EngineFactory;
+  /**
+   * Рантайм на аккаунт (H1.2: Codex): сессия открывается в общем процессе аккаунта (thread/start / thread/resume), а не
+   * фабрикой — factory тогда не нужна. Claude и тесты остаются на factory.
+   */
+  runtime?: HarnessRuntime;
   /** фабрика возрождения после смерти процесса: SDK с resume=<claudeSessionId>; получает сохранённые параметры сессии */
   resumeFactory?: (sessionId: string, info: SpawnInfo & { claudeSessionId?: string }) => EngineFactory;
   /** фабрика форка: SDK с resume+forkSession — копия истории в новую сессию */
@@ -111,6 +123,15 @@ export interface SessionCreateOptions {
 }
 
 type Subscriber = (e: Event) => void;
+
+/** Реплика человека, ушедшая агенту (userReplySink): текст, картинки, время; internal — делегирование, не человек. */
+export interface UserReply {
+  text: string;
+  ts: number;
+  images?: string[];
+  internal?: boolean;
+  clientTag?: string;
+}
 
 interface Entry {
   info: SessionInfo;
@@ -125,6 +146,8 @@ interface Entry {
   wokeUnused: boolean;
   /** гасится ради места (makeRoom): stop асинхронный — пока идёт, в живых не считаем и второй раз не выбираем */
   evicting: boolean;
+  /** рантайм аккаунта, в котором открыта нить (Codex): лимит живых — отдельный, один процесс на аккаунт; null — фабрика */
+  runtime: HarnessRuntime | null;
   /** неотвеченные карточки разрешений: исходные кадры (с исходным seq) — для досылки свежему клиенту */
   pending: Map<string, Extract<Event, { type: 'event:permission.request' }>>;
   /** отложенная проверка «агент взял реплики из очереди» (по транскрипту, после шага хода) */
@@ -149,6 +172,7 @@ function spawnInfo(i: SpawnInfo): SpawnInfo {
     ...(i.ultracode === true ? { ultracode: true } : {}),
     ...(i.compactWindow !== undefined ? { compactWindow: i.compactWindow } : {}),
     ...(i.provider !== undefined ? { provider: i.provider } : {}),
+    ...(i.harness !== undefined ? { harness: i.harness } : {}),
   };
 }
 
@@ -192,6 +216,18 @@ export class SessionManager {
    * подтверждаем концом хода.
    */
   queueTakenProbe: ((sessionId: string, fromTs: number, full?: boolean) => TakenMessage[]) | null = null;
+  /**
+   * Реплика человека ушла агенту (H0.4): движок её не эмитит, а журналу ленты (feed/journal.ts) она нужна — иначе
+   * после ресинка лента без вопросов человека. clientTag — метка реплики в ленте клиента: повтор отправки после
+   * смерти процесса даёт запись с тем же тегом, журнал схлопывает дубль.
+   */
+  userReplySink: ((sessionId: string, reply: UserReply) => void) | null = null;
+  /**
+   * Рантайм харнеса аккаунта (H1.2): после рестарта supervisor'а у восстановленной сессии нет opts.runtime — respawn
+   * и restore спрашивают здесь по харнесу и профилю. Ставит wss (знает сборку: CodexRuntimes). Нет — сессии харнеса
+   * с рантаймом подниматься не смогут.
+   */
+  runtimeFor: ((harness: string, profile: string | undefined) => HarnessRuntime | undefined) | null = null;
   private readonly idleTimeoutMs: number;
   private readonly live: Required<LiveLimits>;
 
@@ -266,6 +302,8 @@ export class SessionManager {
       state: 'creating',
       needs: null,
       ...spawnInfo(opts),
+      // Codex-сессия: старый клиент узнаёт её по provider, новый — по harness (H1.2)
+      ...(opts.runtime && opts.harness === 'codex' ? { provider: 'codex' as const } : {}),
       ...(opts.projectId !== undefined ? { projectId: opts.projectId } : {}),
       ...(opts.parentSessionId !== undefined ? { parentSessionId: opts.parentSessionId } : {}),
       ...(opts.agentOf !== undefined ? { agentOf: opts.agentOf } : {}),
@@ -308,20 +346,21 @@ export class SessionManager {
   ): void {
     for (const s of saved) {
       if (this.sessions.has(s.id)) continue;
+      const info: SessionInfo = {
+        id: s.id, name: s.name, state: 'dead', needs: null,
+        ...(s.claudeSessionId !== undefined ? { claudeSessionId: s.claudeSessionId } : {}),
+        ...spawnInfo(s),
+        ...(s.projectId !== undefined ? { projectId: s.projectId } : {}),
+        ...(s.archived !== undefined ? { archived: s.archived } : {}),
+        ...(s.parentSessionId !== undefined ? { parentSessionId: s.parentSessionId } : {}),
+        ...(s.agentOf !== undefined ? { agentOf: s.agentOf } : {}),
+        ...(s.movedTo !== undefined ? { movedTo: s.movedTo } : {}),
+        ...(s.movedFrom !== undefined ? { movedFrom: s.movedFrom } : {}),
+        // процесс, державший реплики, ушёл вместе с прежним supervisor'ом — все ждут запуска
+        ...(s.queue !== undefined && s.queue.length > 0 ? { queue: s.queue.map((q) => ({ ...q, sent: false })) } : {}),
+      };
       this.sessions.set(s.id, {
-        info: {
-          id: s.id, name: s.name, state: 'dead', needs: null,
-          ...(s.claudeSessionId !== undefined ? { claudeSessionId: s.claudeSessionId } : {}),
-          ...spawnInfo(s),
-          ...(s.projectId !== undefined ? { projectId: s.projectId } : {}),
-          ...(s.archived !== undefined ? { archived: s.archived } : {}),
-          ...(s.parentSessionId !== undefined ? { parentSessionId: s.parentSessionId } : {}),
-          ...(s.agentOf !== undefined ? { agentOf: s.agentOf } : {}),
-          ...(s.movedTo !== undefined ? { movedTo: s.movedTo } : {}),
-          ...(s.movedFrom !== undefined ? { movedFrom: s.movedFrom } : {}),
-          // процесс, державший реплики, ушёл вместе с прежним supervisor'ом — все ждут запуска
-          ...(s.queue !== undefined && s.queue.length > 0 ? { queue: s.queue.map((q) => ({ ...q, sent: false })) } : {}),
-        },
+        info,
         seq: new SeqCounter(s.lastSeq + 1),
         engine: new SessionEngine({ factory: () => { throw new Error('движок не запущен'); }, onEvent: () => undefined }),
         runPromise: Promise.resolve(),
@@ -334,6 +373,8 @@ export class SessionManager {
         touchedAt: 0,
         wokeUnused: false,
         evicting: false,
+        // нить откроется тем же рантаймом аккаунта (thread/resume по claudeSessionId), когда сессию разбудят
+        runtime: this.runtimeOf(info),
         pending: new Map(),
         queueCheck: null,
         queueFinal: null,
@@ -578,12 +619,17 @@ export class SessionManager {
   respawn(sessionId: string): boolean {
     const entry = this.sessions.get(sessionId);
     if (!entry || (entry.info.state !== 'dead' && entry.info.state !== 'error')) return false;
-    const factory = entry.opts.resumeFactory
-      ? entry.opts.resumeFactory(sessionId, {
-          ...(entry.info.claudeSessionId !== undefined ? { claudeSessionId: entry.info.claudeSessionId } : {}),
-          ...spawnInfo(entry.info),
-        })
-      : entry.opts.factory;
+    // рантайм аккаунта тот же (процесс мог умереть — open поднимет новый и сделает thread/resume); фабрика тогда не нужна
+    const runtime = entry.runtime ?? this.runtimeOf(entry.info);
+    entry.runtime = runtime;
+    const factory = runtime
+      ? entry.opts.factory
+      : entry.opts.resumeFactory
+        ? entry.opts.resumeFactory(sessionId, {
+            ...(entry.info.claudeSessionId !== undefined ? { claudeSessionId: entry.info.claudeSessionId } : {}),
+            ...spawnInfo(entry.info),
+          })
+        : entry.opts.factory;
     // карточки прежнего процесса к новому не относятся (прежний движок их уже погасил)
     entry.pending.clear();
     // новый процесс поднимается с окружением аккаунта на этот момент — метка «устарел» снята
@@ -616,6 +662,7 @@ export class SessionManager {
       this.flushQueue(sessionId, s);
     }
     s.engine.send(text, images);
+    this.noteReply(sessionId, { text, ts: Date.now(), ...(images && images.length ? { images: [...images] } : {}), ...(opts.internal ? { internal: true } : {}), ...(opts.clientTag ? { clientTag: opts.clientTag } : {}) });
     // internal — реплика не от человека (итог воркера делегирования родителю): в очереди ленты ей не место
     if (busy && !opts.internal) {
       const tag = opts.clientTag;
@@ -687,10 +734,16 @@ export class SessionManager {
     return this.live.maxLive;
   }
 
-  /** Сколько процессов claude живо (всё, кроме остывших и упавших). */
+  /**
+   * Сколько процессов claude живо (всё, кроме остывших и упавших). Сессии на рантайме (Codex: процесс один на
+   * аккаунт) не считаются — у рантаймов свой лимит, один на аккаунт (H1.2).
+   */
   liveCount(): number {
     let n = 0;
-    for (const e of this.sessions.values()) if (e.info.state !== 'dead' && e.info.state !== 'error' && !e.evicting) n++;
+    for (const e of this.sessions.values()) {
+      if (e.runtime) continue;
+      if (e.info.state !== 'dead' && e.info.state !== 'error' && !e.evicting) n++;
+    }
     return n;
   }
 
@@ -701,8 +754,9 @@ export class SessionManager {
   private makeRoom(exceptId: string): boolean {
     let live = this.liveCount();
     if (live < this.live.maxLive) return true;
+    // рантаймные тоже мимо: их гашение слота процесса claude не освобождает
     const idle = [...this.sessions.entries()]
-      .filter(([id, e]) => id !== exceptId && e.info.state === 'idle' && !e.evicting)
+      .filter(([id, e]) => id !== exceptId && e.info.state === 'idle' && !e.evicting && !e.runtime)
       .sort((a, b) => a[1].touchedAt - b[1].touchedAt);
     for (const [id, e] of idle) {
       if (live < this.live.maxLive) break;
@@ -729,23 +783,36 @@ export class SessionManager {
   /** Зарегистрировать сессию и запустить её первый движок. */
   private launch(id: string, info: SessionInfo, opts: SessionCreateOptions, factory: EngineFactory): void {
     const entry: Entry = {
-      info, seq: new SeqCounter(), engine: this.makeEngine(id, factory, opts.permissionTimeoutMs),
+      info, seq: new SeqCounter(), engine: null as unknown as SessionEngine,
       runPromise: Promise.resolve(), opts, idleTimer: null, touchedAt: Date.now(), wokeUnused: false, evicting: false, pending: new Map(),
       queueCheck: null, queueFinal: null, envStale: false,
+      runtime: opts.runtime ?? this.runtimeOf(info),
     };
+    // в реестре до движка: makeEngine берёт из записи рантайм и параметры сессии
     this.sessions.set(id, entry);
+    entry.engine = this.makeEngine(id, factory, opts.permissionTimeoutMs);
     this.createdHook?.({ ...info });
     this.setState(id, 'initializing');
     entry.runPromise = entry.engine.start().catch(() => { /* ENGINE_CRASH уже в потоке */ });
   }
 
+  /** Рантайм аккаунта сессии по её харнесу и профилю (восстановленные после рестарта); не у кого — null. */
+  private runtimeOf(info: Pick<SessionInfo, 'harness' | 'profile'>): HarnessRuntime | null {
+    if (info.harness === undefined || !this.runtimeFor) return null;
+    return this.runtimeFor(info.harness, info.profile) ?? null;
+  }
+
   /** Движок, чьи события идут в поток сессии только пока он текущий (после respawn старый — немой). */
   private makeEngine(sessionId: string, factory: EngineFactory, permissionTimeoutMs: number | undefined): SessionEngine {
-    const engine: SessionEngine = new SessionEngine({
-      factory,
+    const cur = this.sessions.get(sessionId);
+    const runtime = cur?.runtime ?? null;
+    // рантайм открывает нить с параметрами сессии: аккаунт (какой процесс), cwd, модель; родной id — возобновление
+    const spawn = cur ? { ...spawnInfo(cur.info), ...(cur.info.claudeSessionId !== undefined ? { claudeSessionId: cur.info.claudeSessionId } : {}) } : {};
+    let engine!: SessionEngine;
+    const common = {
       ...(permissionTimeoutMs !== undefined ? { permissionTimeoutMs } : {}),
-      onThinking: (signature, text) => this.thinkingSink?.(signature, text),
-      onRateLimit: (info) => this.rateLimitSink?.(this.sessions.get(sessionId)?.info.profile, info),
+      onThinking: (signature: string, text: string) => this.thinkingSink?.(signature, text),
+      onRateLimit: (info: unknown) => this.rateLimitSink?.(this.sessions.get(sessionId)?.info.profile, info),
       // процесс поднялся: «запускается» → «готова» сразу, не дожидаясь system/init (его CLI шлёт только с первым ходом)
       onReady: () => {
         const cur = this.sessions.get(sessionId);
@@ -754,12 +821,16 @@ export class SessionManager {
         // будили без сообщения (открыли сессию), а реплики ждут запуска со смерти прошлого процесса — уходят агенту, ход начинается
         if (cur.info.state === 'idle' && this.flushQueue(sessionId, cur) > 0) this.setState(sessionId, 'working');
       },
-      onEvent: (draft) => {
+      onEvent: (draft: EventDraft) => {
         const cur = this.sessions.get(sessionId);
         if (!cur || cur.engine !== engine) return; // хвост заменённого процесса (смена профиля/respawn)
         this.dispatch(sessionId, cur, draft);
       },
-    });
+    };
+    engine = runtime
+      // сессия рантайма: нить открывает он, фабрика не нужна
+      ? new SessionEngine({ ...common, runtime, spawn })
+      : new SessionEngine({ ...common, factory });
     return engine;
   }
 
@@ -775,7 +846,11 @@ export class SessionManager {
     }
 
     // схему проверяем ДО выдачи seq: отвергнутый кадр не должен оставлять дыру (инвариант 1)
-    const candidate = { v: PROTOCOL_VERSION, ts: Date.now(), sessionId, seq: 0, ...draft };
+    // паспорту сессии — харнес из реестра (движок его не знает); у Claude-сессий без поля кадр прежний
+    const candidate = {
+      v: PROTOCOL_VERSION, ts: Date.now(), sessionId, seq: 0, ...draft,
+      ...(draft.type === 'event:session.init' && entry.info.harness !== undefined ? { harness: entry.info.harness } : {}),
+    };
     const parsed = EventSchema.safeParse(candidate);
     if (!parsed.success) {
       const errFrame = {
@@ -877,7 +952,7 @@ export class SessionManager {
     // seq ушёл вперёд — персист (коалесцируется на стороне supervisor'а)
     this.persistHook?.();
     // окружение аккаунта сменили, пока сессия была занята: первый спокойный момент — процесс под замену
-    // (конец хода, Esc, готовность после подъёма); реплика, пришедшая следом, поднимет уже новый процесс
+    // (конец хода, Esc, готовность после подъёма); реплика, пришедшая следом, поднимёт уже новый процесс
     if (s.envStale && isCalm(to)) this.retireStale(sessionId, s);
   }
 
@@ -941,10 +1016,21 @@ export class SessionManager {
     for (const q of rest) {
       s.engine.send(q.text, q.images);
       q.sent = true;
+      this.noteReply(sessionId, { text: q.text, ts: q.ts, ...(q.images && q.images.length ? { images: [...q.images] } : {}), clientTag: q.id });
     }
     this.emitQueue(sessionId, s);
     this.persistHook?.();
     return rest.length;
+  }
+
+  /** Реплика ушла агенту — журнал ленты (userReplySink); сброшенный хук не мешает отправке. */
+  private noteReply(sessionId: string, reply: UserReply): void {
+    if (!this.userReplySink) return;
+    try {
+      this.userReplySink(sessionId, reply);
+    } catch (err) {
+      console.error(`[feed] реплика не записана в журнал (${String((err as Error)?.message ?? err).slice(0, 200)})`);
+    }
   }
 
   /** Убирает из очереди те из candidates, что агент уже взял (сверка с транскриптом); возвращает оставшиеся. */

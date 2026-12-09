@@ -1,7 +1,7 @@
 // Клиент supervisor'а в рендерере: WSS, реконнект с догоном по lastSeq,
 // дедупликация по seq, живые карточки разрешений, запросы с ответом (ack/err по id).
 
-import { PROTOCOL_VERSION, helloFeatures, parseFrame, sanitizeLastSeq, type CustomModel, type EffortLevel, type Event, type ModelInfoFrame, type SessionRuntime, type StorageInfoFrame, type UsageInfo, type Inventory, type EnvProbe } from '@perimeter/protocol';
+import { PROTOCOL_VERSION, helloFeatures, parseFrame, sanitizeLastSeq, type CustomModel, type EffortLevel, type Event, type ModelInfoFrame, type SessionRuntime, type StorageInfoFrame, type UsageInfo, type Inventory, type EnvProbe, type HarnessInfo } from '@perimeter/protocol';
 export type { UsageInfo, UsageWindow } from '@perimeter/protocol';
 import {
   parseFsList, parseFsRead, parseGitStatus, parseNetPorts, parseTermInfo, parseTermList,
@@ -15,7 +15,7 @@ import { attachOrphanResults, feedFits, feedSignature, mergeCachedFeed, toCached
 import { applyServerQueue, clearQueued, confirmSent, type QueueItem } from './lib/queued';
 import { hasResult } from './lib/sessionGroups';
 import { nextActivity, type Activity } from './lib/activity';
-import { providerOf, type ProviderId } from './lib/providers';
+import { harnessOf, type ProviderId } from './lib/providers';
 import { planAdopt } from './lib/foreignAdopt';
 import { pathBase } from './lib/paths';
 import { isCold, isQuietState, WAKE_COLD_THROTTLE_MS, WAKE_HOLD_MAX_MS, WAKE_SELECT_DELAY_MS, WAKE_TOUCH_THROTTLE_MS } from './lib/wake';
@@ -95,6 +95,8 @@ export interface SessionView {
   compactWindow?: number;
   /** кто крутит сессию (claude | codex); нет — Claude Code */
   provider?: ProviderId;
+  /** харнес сессии (claude | codex | gemini | acp:<id>); нет — выводится из provider, иначе Claude Code (старый supervisor) */
+  harness?: string;
   /** каким окном автокомпакта сессия запустится следующим процессом и чьё оно (считает supervisor); нет — старый supervisor */
   autoCompact?: { source: 'session' | 'model' | 'account' | 'claude'; window?: number; inherited: { source: 'model' | 'account' | 'claude'; window?: number } };
   /** идёт сжатие контекста (/compact, автосжатие): строка активности «сжимаю контекст…»; нет — не идёт */
@@ -382,7 +384,7 @@ export interface ProfilePatch {
 }
 
 /** Поля сессии из кадров сервера (hello / session.list / ack настроек) → вид сессии. */
-type SessionFields = { model?: string; permissionMode?: string; profile?: string; projectId?: string; archived?: boolean; effort?: EffortLevel; ultracode?: boolean; compactWindow?: number; provider?: ProviderId; autoCompact?: SessionView['autoCompact']; queue?: QueueItem[]; parentSessionId?: string; agentOf?: string; movedTo?: string; movedFrom?: string };
+type SessionFields = { model?: string; permissionMode?: string; profile?: string; projectId?: string; archived?: boolean; effort?: EffortLevel; ultracode?: boolean; compactWindow?: number; provider?: ProviderId; harness?: string; autoCompact?: SessionView['autoCompact']; queue?: QueueItem[]; parentSessionId?: string; agentOf?: string; movedTo?: string; movedFrom?: string };
 /**
  * Поля сессии из кадра сервера → вид. Отсутствие = сброшено (усилие, окно автокомпакта, провайдер) — но не для
  * локального снимка (snapshot): он мог быть записан версией постарше и чего-то не знать, hello потом скажет точно.
@@ -400,6 +402,8 @@ function applySessionFields(v: SessionView, s: SessionFields, snapshot = false):
   else delete v.compactWindow;
   if (s.provider !== undefined) v.provider = s.provider;
   else if (!snapshot) delete v.provider;
+  if (s.harness !== undefined) v.harness = s.harness;
+  else if (!snapshot) delete v.harness;
   if (s.autoCompact !== undefined) v.autoCompact = s.autoCompact;
   else delete v.autoCompact;
   // очередь реплик ведёт сервер; старый supervisor поля не шлёт — репликами распоряжается эвристика (clearQueued)
@@ -580,6 +584,8 @@ export class SupervisorClient {
   serverVersion = '';
   profiles: ProfileInfo[] = [];
   projects: ProjectInfo[] = [];
+  /** харнесы сервера и их способности (hello.harnesses, H0.3); пусто — старый supervisor, способности из таблицы */
+  harnesses: HarnessInfo[] = [];
   pool: { warm: number; target: number } | null = null;
   /** хранилище проектов среды (из hello): куда по имени создаются новые проекты */
   storage: StorageInfoFrame | null = null;
@@ -1741,13 +1747,14 @@ export class SupervisorClient {
   }
 
   /**
-   * Сжать историю сессии сейчас — так, как умеет её провайдер: Claude Code — командой /compact (идёт ходом),
-   * Codex — запросом app-server (когда он подключён к supervisor). Кнопка показывается только провайдерам,
-   * у которых есть возможность compactNow (lib/providers.ts).
+   * Сжать историю сессии сейчас — так, как умеет её харнес: Claude Code — командой /compact (идёт ходом),
+   * Codex — запросом app-server (когда он подключён к supervisor). Кнопка показывается только тем, у кого есть
+   * возможность compactNow (lib/providers.ts). Харнес — с сервера (hello.harnesses), таблица — запасная.
    */
   compact(sid: string): void {
     const s = this.sessions.get(sid);
-    if (providerOf(s?.provider).id === 'codex') throw new CmdError('UNSUPPORTED', 'Codex ещё не подключён к supervisor');
+    const h = harnessOf(s, this.harnesses);
+    if (h.id !== 'claude') throw new CmdError('UNSUPPORTED', `${h.name} ещё не подключён к supervisor`);
     this.sendText(sid, '/compact');
   }
 
@@ -2103,6 +2110,7 @@ export class SupervisorClient {
     this.fromCache = false;
     this.profiles = f.profiles ?? [];
     this.projects = f.projects ?? [];
+    this.harnesses = f.harnesses ?? [];
     this.pool = f.pool ?? null;
     this.storage = f.storage ?? null;
     // сервер — источник истины по составу сессий: исчезнувшие (рестарт без state.json, другой сервер) убираем
@@ -2213,6 +2221,7 @@ export class SupervisorClient {
       case 'event:session.init':
         s.model = e.model;
         s.permissionMode = e.permissionMode;
+        if (e.harness !== undefined) s.harness = e.harness;
         // init шлёт каждый новый процесс — и после пробуждения (resume): строка посреди ленты была бы швом сна;
         // показываем только у новой сессии, пока агент ещё ничего не ответил
         if (!hasResult(s)) s.items.push({ id: `i${e.seq}`, kind: 'state', data: { text: `сессия готова · ${e.model} · инструментов ${e.tools.length}` }, ts: e.ts });

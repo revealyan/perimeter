@@ -12,7 +12,7 @@ import { Icon, type IconName } from './Icon';
 import { MultiLine } from './ui';
 import { modeLabel } from './SessionHeader';
 import { tokensLabel } from '../lib/outputLimit';
-import { has, providerOf } from '../lib/providers';
+import { has, harnessOf } from '../lib/providers';
 import { ProviderSlot } from '../lib/providerSlot';
 import { CONTEXT_USAGE } from './context/ContextUsage';
 
@@ -170,7 +170,8 @@ export function ContextTab({ session, client, ctx }: { session?: SessionView | u
   const profile = session?.profile ? client.profiles.find((p) => p.name === session.profile) : undefined;
   const cost = session ? sessionCost(session) : undefined;
   const project = session?.projectId ? client.projects.find((p) => p.id === session.projectId) : undefined;
-  const provider = providerOf(session?.provider);
+  // способности — с сервера (hello.harnesses), таблица — запасная для старого supervisor
+  const provider = harnessOf(session, client.harnesses);
   return (
     <div className="context-tab">
       {session ? (

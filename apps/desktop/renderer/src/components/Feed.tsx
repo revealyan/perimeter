@@ -8,7 +8,7 @@ import { AskPrompt } from './Ask';
 import { Icon } from './Icon';
 import { Lightbox } from './Lightbox';
 import { FullText } from './ui';
-import { compactJson, fmtCost, fmtDuration, resultView, shortPath, toolHead, type ResultView } from '../lib/toolFormat';
+import { compactJson, fmtCost, fmtDuration, inputDiff, resultView, shortPath, toolHead, type ResultView } from '../lib/toolFormat';
 import { bindDelegateWorkers, changedRange, feedBlocks, isRunning, lastAction, retryPrompt, segments, stepResult, stepsSummary, type FeedBlock } from '../lib/feedModel';
 import { compactLine, compactingText } from '../lib/compactLine';
 import { lineSummary, moreLines } from '../lib/multiline';
@@ -500,8 +500,8 @@ function StepRow({ item, compact, asking, onOpenChange, delegateTools }: { item:
   const view = resultView(name, input, item.data['result'], isError, toolUseIdOf(item));
   const isPath = head.kind === 'read' || head.kind === 'edit' || head.kind === 'write';
   const target = lineSummary(isPath ? shortPath(head.target) : head.target);
-  // правка и ошибка раскрыты сразу; остальное — по клику
-  const [open, setOpen] = useState<boolean>(isError || name === 'Edit' || name === 'MultiEdit');
+  // правка и ошибка раскрыты сразу (у чужого харнеса правку узнаём по дифу во входе вызова); остальное — по клику
+  const [open, setOpen] = useState<boolean>(isError || name === 'Edit' || name === 'MultiEdit' || inputDiff(input) !== null);
   const [full, setFull] = useState(false);
   useEffect(() => { if (isError) setOpen(true); }, [isError]);
   const patch = view.type === 'patch' ? view.patch : null;

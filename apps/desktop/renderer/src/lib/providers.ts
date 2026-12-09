@@ -3,7 +3,10 @@
 // Владелец 30.11: «в компонент встраивается тип провайдера: по умолчанию специфическая реализация, иначе общая,
 // но общей может и не быть — у Codex нет детализации контекста, а у Claude есть».
 // Матрица сверена с официальным протоколом Codex app-server (learn.chatgpt.com/docs/app-server, 30.11.2026).
+// С H0.3 способности приходят с сервера (hello.harnesses, harnessOf); таблица ниже — запасная для старого supervisor.
 // Чистые данные и функции — без React.
+
+import type { HarnessInfo } from '@perimeter/protocol';
 
 export type ProviderId = 'claude' | 'codex';
 
@@ -33,11 +36,15 @@ export interface ProviderCaps {
 }
 
 export interface ProviderInfo {
-  id: ProviderId;
+  /** id харнеса: claude | codex (таблица) либо gemini | acp:<id> — с сервера */
+  id: string;
   /** как называем в интерфейсе */
   name: string;
   caps: ProviderCaps;
 }
+
+/** У кого можно спросить харнес: сессия (поле harness — новый supervisor, иначе provider), готовое описание или id. */
+export type HarnessSubject = { harness?: string; provider?: string } | ProviderInfo | string;
 
 const CLAUDE: ProviderInfo = {
   id: 'claude',
@@ -61,19 +68,55 @@ const CODEX: ProviderInfo = {
 
 export const PROVIDERS: Record<ProviderId, ProviderInfo> = { claude: CLAUDE, codex: CODEX };
 
+const isInfo = (p: unknown): p is ProviderInfo => typeof p === 'object' && p !== null && 'caps' in p && typeof (p as { id?: unknown }).id === 'string';
+
+const table = (id: string): ProviderInfo | undefined => (id === 'claude' ? CLAUDE : id === 'codex' ? CODEX : undefined);
+
 /**
  * Провайдер по id или по уже готовому описанию (чтобы нельзя было ошибиться, передав не то); нет поля или незнакомое
  * значение (сессия со старого supervisor'а) — Claude Code.
  */
-export function providerOf(p: ProviderId | ProviderInfo | null | undefined): ProviderInfo {
-  const id = typeof p === 'string' ? p : p?.id;
-  return (id !== undefined && PROVIDERS[id]) || CLAUDE;
+export function providerOf(p: ProviderId | ProviderInfo | string | null | undefined): ProviderInfo {
+  if (isInfo(p)) return p;
+  const id = typeof p === 'string' ? p : undefined;
+  return (id !== undefined && table(id)) || CLAUDE;
+}
+
+/**
+ * Харнес сессии: harness → provider → claude; готовое описание — его id. Описание узнаём по caps, не по id:
+ * у вида сессии (SessionView) тоже есть id — uuid сессии, приняв его за харнес, «Контекст» терял реализацию Claude.
+ */
+export function harnessIdOf(s: HarnessSubject | null | undefined): string {
+  if (typeof s === 'string') return s;
+  if (!s) return 'claude';
+  if (isInfo(s)) return s.id;
+  return s.harness ?? s.provider ?? 'claude';
+}
+
+/**
+ * Способности харнеса сессии: сервер (hello.harnesses) важнее зашитой таблицы — что сервер не прислал, берём из
+ * таблицы по id. Нет harnesses (старый supervisor) или сервер харнес не знает — одна таблица; id таблице незнаком
+ * (gemini, acp:<id>) — запасные способности Claude, но id и имя — сессии: слот выбирает реализацию по её id,
+ * а «это не Claude» видно и без сервера. В caps — только те ключи, что знает окно.
+ */
+export function harnessOf(session: HarnessSubject | null | undefined, harnesses: readonly HarnessInfo[] | null | undefined): ProviderInfo {
+  const id = harnessIdOf(session);
+  const info = harnesses?.find((h) => h.id === id);
+  const known = table(id);
+  const fallback: ProviderInfo = known ?? { ...CLAUDE, id, name: id };
+  if (!info) return fallback;
+  const caps = { ...fallback.caps };
+  for (const k of Object.keys(fallback.caps) as CapPath[]) {
+    const v = (info.caps as Record<string, unknown>)[k];
+    if (v !== undefined) caps[k] = v as never;
+  }
+  return { id: info.id, name: info.name, caps };
 }
 
 type CapPath = keyof ProviderCaps;
 
 /** Умеет ли провайдер это: has(provider, 'contextBreakdown'). */
-export function has(p: ProviderInfo | ProviderId | null | undefined, cap: CapPath): boolean {
+export function has(p: ProviderInfo | ProviderId | string | null | undefined, cap: CapPath): boolean {
   return providerOf(p).caps[cap] !== false;
 }
 

@@ -38,6 +38,15 @@ import {
 } from '@perimeter/protocol';
 import type { SessionManager, SessionCreateOptions, SessionInfo } from './session/manager.js';
 import { thinkingOption } from './session/sdk.js';
+import { HarnessRegistry, type HarnessRegistryLike } from './harness/registry.js';
+import type { HarnessRuntimes } from './harness/types.js';
+import { FeedJournal } from './feed/journal.js';
+import { feedItemsWithTail } from './feed/items.js';
+
+/** Харнес сессии на сервере: поле реестра, нет — выводится из provider (записи до H0.3), иначе claude. */
+function harnessIdOf(info: SessionInfo): string {
+  return info.harness ?? (info.provider === 'codex' ? 'codex' : 'claude');
+}
 
 /** Сводка сессии для клиента: как SessionInfo, аккаунт — внешним именем, плюс чьё окно автокомпакта у сессии. */
 export type PublicSession = Omit<SessionInfo, 'profile'> & {
@@ -61,8 +70,25 @@ export interface WssOptions {
   ringCapacity?: number;
   /** журнал текста размышлений: транскрипт хранит thinking без текста — подставляем при transcript.get */
   thinking?: ThinkingStore;
+  /** харнесы сервера (H0.3): способности и версии в event:hello.harnesses, судья session.new {harness}; по умолчанию — реестр без спроса версий (ленивый) */
+  harnesses?: HarnessRegistryLike;
+  /**
+   * Журнал ленты (H0.4): кадры сессий пишутся на диск, transcript.get для harness ≠ claude читает из него. Нет —
+   * журнал выключен (тесты без диска), лента таких сессий — как раньше по транскрипту.
+   */
+  feedJournal?: FeedJournal;
   /** профили аккаунтов (мультиакк) — отдаются в event:hello и применяются фабрикой */
   profiles?: ProfileRegistry;
+  /**
+   * Рантаймы харнесов на аккаунт (H1.2: CodexRuntimes — один процесс app-server на аккаунт). Нет — сессию с harness
+   * поднимет sessionFactory, как раньше (тесты H0.3). Остановка сервера гасит процессы.
+   */
+  runtimes?: HarnessRuntimes;
+  /**
+   * Харнес аккаунта: окно harness не шлёт — выводится из профиля (H1.7 даст профилю поле harness; стенд задаёт сам).
+   * undefined — Claude. Профиль с харнесом, которого на сервере нет, — HARNESS_UNAVAILABLE как с явным harness.
+   */
+  harnessOfProfile?: (profile: string | undefined) => string | undefined;
   /** фабрика процесса claude для новой сессии; получает параметры сессии (cwd — куда класть транскрипт),
    *  готовый id (делегирование: хендлеру инструмента нужен родитель до создания) и parentSessionId воркера */
   sessionFactory: (sess: { cwd?: string; model?: string; permissionMode?: string; profile?: string; effort?: EffortLevel; ultracode?: boolean; parentSessionId?: string }, id: string) => SessionCreateOptions['factory'];
@@ -225,6 +251,12 @@ export class WssServer {
   private readonly profiles: ProfileRegistry;
   private readonly thinking: ThinkingStore | undefined;
   private readonly dataPaths: WssOptions['dataPaths'];
+  private readonly harnesses: HarnessRegistryLike;
+  /** рантаймы харнесов на аккаунт (H1.2); нет — только sessionFactory */
+  private readonly runtimes: HarnessRuntimes | null;
+  private readonly harnessOfProfile: WssOptions['harnessOfProfile'];
+  /** журнал ленты (H0.4); null — выключен */
+  private readonly feedJournal: FeedJournal | null;
   private readonly sessionIndex = new SessionIndex();
   private readonly mcpSharedFile: string | undefined;
   private readonly projects: ProjectStore | null;
@@ -282,6 +314,12 @@ export class WssServer {
     this.profiles = opts.profiles ?? new ProfileRegistry([]);
     this.thinking = opts.thinking;
     this.dataPaths = opts.dataPaths;
+    this.harnesses = opts.harnesses ?? new HarnessRegistry();
+    this.runtimes = opts.runtimes ?? null;
+    this.harnessOfProfile = opts.harnessOfProfile;
+    // восстановленной после рестарта сессии Codex рантайм нужен по харнесу и профилю — спрашивает менеджер (respawn/restore)
+    manager.runtimeFor = this.runtimes ? (harness, profile) => this.runtimes!.get(harness, profile) : null;
+    this.feedJournal = opts.feedJournal ?? null;
     this.mcpSharedFile = opts.accounts?.mcpSharedFile;
     this.projects = opts.projects ?? null;
     this.pool = opts.pool ?? null;
@@ -380,6 +418,10 @@ export class WssServer {
   private attachManager(): void {
     if (this.unsubscribe) return;
     this.unsubscribe = this.manager.subscribe((e) => this.onManagerEvent(e));
+    // реплика человека ушла агенту — в журнал ленты (движок её не эмитит); сброс — тем же хуком, что кадры (flushFeeds)
+    if (this.feedJournal) {
+      this.manager.userReplySink = (sessionId, reply) => this.feedJournal!.user(sessionId, reply);
+    }
     // новая сессия (делегирование) — всем клиентам, seq 0 и МИМО ring-буферов: иначе
     // подключённый клиент не узнает о воркере до следующего hello, а кадр в ринге ломал бы догон lastSeq
     this.manager.setCreatedHook((info) => {
@@ -414,6 +456,9 @@ export class WssServer {
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.manager.setCreatedHook(null);
+    this.manager.userReplySink = null;
+    // журнал — на диск до ухода: окно потери то же, что у реестра (последний сброс)
+    this.flushFeeds();
     // терминалы гасим до закрытия сокетов: подписчики ещё успеют получить event:term.exit
     await this.panels.stop().catch(() => undefined);
     this.termSinks.clear();
@@ -427,6 +472,8 @@ export class WssServer {
       if (!this.wss) return resolve();
       this.wss.close(() => resolve());
     });
+    // процессы харнесов на аккаунт (Codex) — за сервером
+    await this.runtimes?.stop().catch(() => undefined);
   }
 
   // ─── события менеджера → всем клиентам + в ринг ───────────────────────────
@@ -439,8 +486,15 @@ export class WssServer {
         this.rings.set(e.sessionId, ring);
       }
       ring.push(e);
+      // точка ринга — точка журнала: всё, что переживёт обрыв в ринге, переживает рестарт на диске (H0.4)
+      this.feedJournal?.frame(e.sessionId, e);
     }
     this.broadcast(e);
+  }
+
+  /** Сброс журнала ленты на диск: зовёт персист реестра supervisor'а (та же коалесценция 200 мс) и остановка сервера. */
+  flushFeeds(): void {
+    this.feedJournal?.flush();
   }
 
   private broadcast(e: Frame): void {
@@ -535,6 +589,14 @@ export class WssServer {
         this.sendReply(ws, this.ack(f.id, { sessions: this.manager.list().map((s) => this.publicSession(s)) }));
         return;
       }
+      case 'cmd:harness.probe': {
+        // версии бинарников спрашиваются на месте (hello отдаёт кэш); harness задан — только он
+        void this.harnesses.refresh().then(
+          (all) => this.sendReply(ws, this.ack(f.id, { harnesses: f.harness !== undefined ? all.filter((h) => h.id === f.harness) : all })),
+          (err) => this.sendReply(ws, this.err(f.id, 'PROBE_FAILED', String((err as Error).message ?? err))),
+        );
+        return;
+      }
       case 'cmd:session.new': {
         // проект: дефолты применяются к незаданным полям, cwd — путь проекта
         const project = f.projectId !== undefined ? this.projects?.get(f.projectId) : undefined;
@@ -549,6 +611,19 @@ export class WssServer {
         }
         // `default` (аккаунт supervisor'а) внутри — сессия без профиля: её обслуживает пул
         const profile = this.profiles.internal(profileName);
+        // харнес (H0.3): явный в кадре (тесты и демо), иначе — аккаунта; окно не шлёт. Незнакомый или неустановленный
+        // на этом сервере — отказ до всяких изменений
+        const harness = f.harness ?? this.harnessOfProfile?.(profile);
+        if (harness !== undefined) {
+          const h = this.harnesses.get(harness);
+          if (!h || !h.installed) {
+            this.sendReply(ws, this.err(f.id, 'HARNESS_UNAVAILABLE', h ? `харнес «${h.name}» не установлен на этом сервере` : `харнес «${harness}» серверу не известен`));
+            return;
+          }
+        }
+        // рантайм аккаунта (H1.2): у Codex нить живёт в общем процессе аккаунта, а не в фабрике; рантайма у харнеса нет —
+        // sessionFactory, как раньше
+        const runtime = harness !== undefined ? this.runtimes?.get(harness, profile) : undefined;
         // дефолты: явное в кадре → дефолт проекта → рабочие значения supervisor'а
         const model = f.model ?? project?.model;
         const permissionMode = f.permissionMode ?? project?.permissionMode;
@@ -576,6 +651,7 @@ export class WssServer {
           ...(effort !== undefined ? { effort } : {}),
           ...(f.ultracode === true ? { ultracode: true } : {}),
           ...(f.compactWindow !== undefined ? { compactWindow: f.compactWindow } : {}),
+          ...(harness !== undefined ? { harness } : {}),
         };
         if (this.ensureDirs && !isDir(sess.cwd!)) {
           this.sendReply(ws, this.err(f.id, 'CWD_NOT_FOUND', `папки ${sess.cwd} нет на сервере — сессию не запустить (создайте папку или поменяйте путь проекта)`));
@@ -589,7 +665,8 @@ export class WssServer {
         // in-process MCP-сервер фиксируется на prewarm, claim его не переустанавливает.
         const launch = this.profiles.launchSession(profile, model ?? this.profiles.get(this.profiles.external(profile))?.model, f.compactWindow);
         const delegateOn = f.parentSessionId === undefined && this.profiles.delegateAllowed(profile);
-        const warm = launch.window !== undefined || delegateOn ? null : this.pool?.take(
+        // рантаймной сессии тёплый процесс Claude не нужен
+        const warm = runtime !== undefined || launch.window !== undefined || delegateOn ? null : this.pool?.take(
           {
             ...sess,
             ...(launch.model !== undefined ? { model: launch.model } : {}),
@@ -599,15 +676,18 @@ export class WssServer {
           profile,
         ) ?? null;
         const sid = randomUUID();
-        const factory: SessionCreateOptions['factory'] = warm ?? this.sessionFactory(
-          { ...sess, ...(f.parentSessionId !== undefined ? { parentSessionId: f.parentSessionId } : {}) },
-          sid,
-        );
+        const factory: SessionCreateOptions['factory'] = runtime !== undefined
+          ? () => { throw new Error('сессия на рантайме — фабрика процесса не нужна'); }
+          : warm ?? this.sessionFactory(
+            { ...sess, ...(f.parentSessionId !== undefined ? { parentSessionId: f.parentSessionId } : {}) },
+            sid,
+          );
         this.manager.create({
           id: sid,
           ...(f.name !== undefined ? { name: f.name } : {}),
           ...sess,
           factory,
+          ...(runtime !== undefined ? { runtime } : {}),
           ...(f.parentSessionId !== undefined ? { parentSessionId: f.parentSessionId } : {}),
           ...(f.agentOf !== undefined ? { agentOf: f.agentOf } : {}),
           ...(this.resumeFactory ? { resumeFactory: this.resumeFactory } : {}),
@@ -1468,6 +1548,8 @@ export class WssServer {
           const tp = transcriptPath(this.configDirFor(info.profile), info.cwd, info.claudeSessionId);
           try { rmSync(tp); } catch { /* файла могло уже не быть */ }
         }
+        // и журнал ленты (H0.4) — тоже история
+        this.feedJournal?.remove(sid);
         // терминалы и подписки сессии гасим, как у session.stop
         this.panels.terminals.closeSession(sid);
         this.sendReply(ws, this.ack(f.id));
@@ -1497,6 +1579,14 @@ export class WssServer {
           return;
         }
         const empty = () => this.ack(f.id, { sessionId: sid, items: [], lastSeq: this.manager.seqLast(sid) });
+        // харнес без своего читателя транскриптов (Codex, Gemini) — лента из журнала supervisor'а (H0.4):
+        // журнал до последнего сброса + хвост ринга после него. Журнал выключен — как раньше, по транскрипту Claude
+        if (harnessIdOf(info) !== 'claude' && this.feedJournal) {
+          this.feedJournal.flush();
+          const items = feedItemsWithTail(this.feedJournal.read(sid), this.rings.get(sid));
+          this.sendReply(ws, this.ack(f.id, { sessionId: sid, items, lastSeq: this.manager.seqLast(sid) }));
+          return;
+        }
         // до первого system/init у сессии нет транскрипта — это пустая лента, а не ошибка
         if (!info.claudeSessionId) {
           this.sendReply(ws, empty());
@@ -1850,6 +1940,8 @@ export class WssServer {
       ...((this.projects?.list().length ?? 0) > 0 ? { projects: this.projects!.list() } : {}),
       ...(this.pool ? { pool: { warm: this.pool.warm, target: this.pool.target } } : {}),
       ...(this.projects ? { storage: this.storageInfo() } : {}),
+      // способности харнесов — кэш реестра (версии спрашивает cmd:harness.probe и старт supervisor'а)
+      harnesses: this.harnesses.list(),
     });
     ws.send(JSON.stringify(hello));
     // догон по каждой известной клиенту сессии
@@ -2009,6 +2101,8 @@ export class WssServer {
     for (const name of only ?? this.profiles.subscriptionNames()) {
       const p = this.profiles.get(name);
       if (!p) continue;
+      // аккаунт другого харнеса (Codex) проверяется у своего app-server (account/read — H1.7), не через claude auth status
+      if (this.harnessOfProfile?.(name) !== undefined) continue;
       try {
         const token: Record<string, string> = usesSubToken(p) ? { CLAUDE_CODE_OAUTH_TOKEN: p.env!['CLAUDE_CODE_OAUTH_TOKEN']! } : {};
         const st = await this.logins.status(explicitConfigDir(p), token);

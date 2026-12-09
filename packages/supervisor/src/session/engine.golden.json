@@ -1,0 +1,514 @@
+{
+  "frames": [
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 0,
+      "type": "event:session.state",
+      "state": "initializing"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 1,
+      "type": "event:session.state",
+      "state": "idle"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 2,
+      "type": "event:session.init",
+      "tools": [
+        "Bash",
+        "Read",
+        "Edit",
+        "Task",
+        "AskUserQuestion"
+      ],
+      "mcpServers": [
+        {
+          "name": "serena",
+          "status": "connected"
+        }
+      ],
+      "model": "claude-sonnet-5-5",
+      "permissionMode": "default",
+      "claudeSessionId": "sess-golden-1",
+      "slashCommands": [
+        "compact",
+        "clear"
+      ],
+      "agents": [
+        "Explore",
+        "Plan"
+      ],
+      "skills": [
+        "rolik",
+        "shots"
+      ]
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 3,
+      "type": "event:session.state",
+      "state": "working"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 4,
+      "type": "event:stream.delta",
+      "kind": "thinking",
+      "delta": "Смотрю "
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 5,
+      "type": "event:stream.delta",
+      "kind": "thinking",
+      "delta": "на код."
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 6,
+      "type": "event:stream.delta",
+      "kind": "input_json",
+      "delta": "",
+      "tool": "Read"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 7,
+      "type": "event:stream.delta",
+      "kind": "input_json",
+      "delta": "{\"file_path\":\"a.ts\""
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 8,
+      "type": "event:stream.delta",
+      "kind": "input_json",
+      "delta": "}"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 9,
+      "type": "event:stream.delta",
+      "kind": "text",
+      "delta": "Читаю "
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 10,
+      "type": "event:stream.delta",
+      "kind": "text",
+      "delta": "файл."
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 11,
+      "type": "event:message.assistant",
+      "messageId": "msg_g1",
+      "block": {
+        "type": "thinking",
+        "thinking": "Смотрю на код."
+      },
+      "parentToolUseId": null
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 12,
+      "type": "event:message.assistant",
+      "messageId": "msg_g1",
+      "block": {
+        "type": "text",
+        "text": "Читаю файл."
+      },
+      "parentToolUseId": null
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 13,
+      "type": "event:message.assistant",
+      "messageId": "msg_g1",
+      "block": {
+        "type": "tool_use",
+        "id": "toolu_g1",
+        "name": "Read",
+        "input": {
+          "file_path": "a.ts"
+        }
+      },
+      "parentToolUseId": null
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 14,
+      "type": "event:session.state",
+      "state": "waiting_permission",
+      "needs": "разрешение: Bash"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 15,
+      "type": "event:permission.request",
+      "requestId": 1,
+      "toolName": "Bash",
+      "input": {
+        "command": "npm test",
+        "description": "Прогнать тесты"
+      }
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 16,
+      "type": "event:message.assistant",
+      "messageId": "msg_g2",
+      "block": {
+        "type": "text",
+        "text": "Запускаю тесты."
+      },
+      "parentToolUseId": null
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 17,
+      "type": "event:session.state",
+      "state": "working"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 18,
+      "type": "event:permission.result",
+      "requestId": 1,
+      "behavior": "allow"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 19,
+      "type": "event:message.user",
+      "toolUseId": "toolu_g1",
+      "result": {
+        "type": "text",
+        "file": {
+          "filePath": "a.ts",
+          "numLines": 1,
+          "startLine": 1,
+          "totalLines": 1
+        },
+        "numLines": 1,
+        "startLine": 1,
+        "totalLines": 1
+      }
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 20,
+      "type": "event:message.assistant",
+      "messageId": "msg_g3",
+      "block": {
+        "type": "tool_use",
+        "id": "toolu_task",
+        "name": "Task",
+        "input": {
+          "description": "найти вызовы",
+          "subagent_type": "Explore",
+          "prompt": "…"
+        }
+      },
+      "parentToolUseId": null
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 21,
+      "type": "event:subagent.start",
+      "parentToolUseId": "toolu_task"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 22,
+      "type": "event:subagent.message",
+      "parentToolUseId": "toolu_task",
+      "kind": "text"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 23,
+      "type": "event:subagent.message",
+      "parentToolUseId": "toolu_task",
+      "kind": "thinking"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 24,
+      "type": "event:subagent.stop",
+      "parentToolUseId": "toolu_task"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 25,
+      "type": "event:api.retry",
+      "attempt": 2,
+      "maxRetries": 10,
+      "delayMs": 4200,
+      "status": 529,
+      "error": "overloaded_error"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 26,
+      "type": "event:context.compact",
+      "phase": "start"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 27,
+      "type": "event:context.compact",
+      "phase": "done",
+      "trigger": "auto",
+      "preTokens": 190000,
+      "postTokens": 24000,
+      "durationMs": 8200
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 28,
+      "type": "event:context.compact",
+      "phase": "summary",
+      "summary": "1. Сделано: обзор клиента\n2. Дальше: правки"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 29,
+      "type": "event:session.state",
+      "state": "idle"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 30,
+      "type": "event:turn.result",
+      "subtype": "success",
+      "result": "готово",
+      "totalCostUsd": 0.0213,
+      "usage": {
+        "inputTokens": 1200,
+        "outputTokens": 340,
+        "cacheReadTokens": 17000,
+        "cacheCreationTokens": 2100
+      },
+      "modelUsage": {
+        "claude-sonnet-5-5": {
+          "inputTokens": 1200,
+          "outputTokens": 340,
+          "costUsd": 0.0213
+        }
+      },
+      "numTurns": 3,
+      "durationMs": 4100,
+      "permissionDenials": 0
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 31,
+      "type": "event:session.state",
+      "state": "working"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 32,
+      "type": "event:session.state",
+      "state": "waiting_permission",
+      "needs": "разрешение: Bash"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 33,
+      "type": "event:permission.request",
+      "requestId": 2,
+      "toolName": "Bash",
+      "input": {
+        "command": "git push --force",
+        "description": "Запушить ветку"
+      }
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 34,
+      "type": "event:message.assistant",
+      "messageId": "msg_g4",
+      "block": {
+        "type": "tool_use",
+        "id": "toolu_g2",
+        "name": "Bash",
+        "input": {
+          "command": "git push --force",
+          "description": "Запушить ветку"
+        }
+      },
+      "parentToolUseId": null
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 35,
+      "type": "event:session.state",
+      "state": "working"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 36,
+      "type": "event:permission.result",
+      "requestId": 2,
+      "behavior": "deny",
+      "reason": "пользователь отклонил"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 37,
+      "type": "event:session.state",
+      "state": "interrupted"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 38,
+      "type": "event:session.state",
+      "state": "idle"
+    },
+    {
+      "v": 1,
+      "ts": 0,
+      "sessionId": 0,
+      "seq": 39,
+      "type": "event:turn.result",
+      "subtype": "error_during_execution",
+      "result": "[Request interrupted by user]",
+      "durationMs": 120,
+      "isError": true,
+      "interrupted": true
+    }
+  ],
+  "thinking": [
+    [
+      "SIG-G1",
+      "Смотрю на код."
+    ]
+  ],
+  "fake": {
+    "received": [
+      {
+        "type": "user",
+        "message": {
+          "role": "user",
+          "content": "Сделай обзор клиента"
+        },
+        "parent_tool_use_id": null,
+        "session_id": ""
+      },
+      {
+        "type": "user",
+        "message": {
+          "role": "user",
+          "content": "Запушу ветку"
+        },
+        "parent_tool_use_id": null,
+        "session_id": ""
+      }
+    ],
+    "resolved": [
+      {
+        "behavior": "allow",
+        "updatedPermissions": [
+          {
+            "type": "addRules",
+            "rules": [
+              {
+                "toolName": "Bash"
+              }
+            ],
+            "behavior": "allow",
+            "destination": "session"
+          }
+        ]
+      },
+      {
+        "behavior": "deny",
+        "message": "отклонено в UI"
+      }
+    ],
+    "interrupted": 1
+  }
+}
