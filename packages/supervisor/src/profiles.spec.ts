@@ -221,6 +221,27 @@ describe('настройки авто-режима аккаунта (09.12): с�
     expect(applyProfile(reg.get('zai'), {}).env?.['CLAUDE_CODE_AUTO_MODE_SERVER']).toBe('1'); // поле важнее переменной
     expect(ProfileRegistry.load(f).info('zai')).toMatchObject({ autoModeServer: true }); // читается с диска
   });
+
+  it('аккаунт supervisor’а (`default`, сессии без профиля): его настройки — в окружении сессии через forSession; get(undefined) пустой', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cc-prof-')); dirs.push(dir);
+    const f = join(dir, 'profiles.json');
+    writeFileSync(f, JSON.stringify({ version: 1, profiles: [{ name: 'zai', env: ZAI }] }), 'utf8');
+    const reg = ProfileRegistry.load(f);
+    // синтетическая запись без настроек: переменных нет; окружение процесса — целиком, как у аккаунта supervisor'а
+    expect(reg.forSession(undefined)).toMatchObject({ name: 'default' });
+    const plain = applyProfile(reg.forSession(undefined), {}).env ?? {};
+    expect(plain).not.toHaveProperty('CLAUDE_CODE_AUTO_MODE_SERVER');
+    expect(plain['PATH']).toBe(process.env['PATH']);
+    // правка на карточке «По умолчанию» создаёт запись — сессии без профиля должны её получать
+    // (09.12: get(undefined) возвращал пусто, настройка аккаунта supervisor'а не доходила до процесса)
+    reg.update('default', { autoModeServer: false, autoModeModel: 'glm-5.3-flash' });
+    expect(reg.baseName()).toBe('default');
+    expect(reg.get(undefined)).toBeUndefined();
+    expect(applyProfile(reg.forSession(undefined), {}).env).toMatchObject({ CLAUDE_CODE_AUTO_MODE_SERVER: '0', CLAUDE_CODE_AUTO_MODE_MODEL: 'glm-5.3-flash' });
+    // свой профиль — своя запись; незнакомое имя — не чужой аккаунт
+    expect(reg.forSession('zai')?.name).toBe('zai');
+    expect(reg.forSession('nope')).toBeUndefined();
+  });
 });
 
 describe('аккаунт по умолчанию, не вошедший', () => {

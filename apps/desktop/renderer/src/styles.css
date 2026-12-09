@@ -1120,6 +1120,8 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .acc-checks { display: flex; flex-direction: column; gap: 6px; padding: 4px 12px; }
 .acc-check { display: flex; align-items: flex-start; gap: 10px; font-size: var(--fs-sm); color: var(--fg-2); cursor: pointer; }
 .acc-check input { accent-color: var(--accent); margin: 2px 0 0; flex: none; }
+/* после смены окружения аккаунта (настройки авто-режима): что стало с процессами — под строкой переключателя */
+.acc-env-note { font-size: var(--fs-sm); padding: 2px 0 2px 24px; line-height: 1.45; }
 .acc-check.off { opacity: 0.6; }
 .acc-foot { display: flex; align-items: center; gap: 12px; padding: 8px 12px 0; border-top: 1px solid var(--line); font-size: var(--fs-sm); }
 .acct-note { font-size: var(--fs-sm); }

@@ -25,6 +25,17 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/**
+ * Что стало с процессами аккаунта после смены его окружения (ключ, настройки авто-режима): env читается только при
+ * подъёме процесса, supervisor перезапускает сессии — спокойные сразу, занятые в конце хода.
+ */
+function restartNote(r: { restarted: number; busy: number }, tail = 'с новыми настройками'): string {
+  const parts: string[] = [];
+  if (r.restarted > 0) parts.push(`перезапущено сессий: ${r.restarted} — следующее сообщение пойдёт уже ${tail}`);
+  if (r.busy > 0) parts.push(`заняты ходом или карточкой ещё ${r.busy} — перезапустятся сами в конце хода`);
+  return parts.length > 0 ? parts.join(' · ') : `живых сессий нет — следующая запустится уже ${tail}`;
+}
+
 /** Ключ API: только запись. Для z.ai — ключ с вкладки Personal Coding Plan (ключи со Standard кодинг-план не берут). */
 function KeyRow({ p, client }: { p: ProfileInfo; client: SupervisorClient }) {
   const [key, setKey] = useState('');
@@ -38,8 +49,7 @@ function KeyRow({ p, client }: { p: ProfileInfo; client: SupervisorClient }) {
       const r = await client.setProfileKey(p.name, clean);
       setKey('');
       const parts = ['ключ сохранён'];
-      if (r.restarted > 0) parts.push(`перезапущено сессий: ${r.restarted} — поднимутся с новым ключом`);
-      if (r.busy > 0) parts.push(`заняты ещё ${r.busy} — новый ключ после «Стоп» или конца хода`);
+      if (r.restarted > 0 || r.busy > 0) parts.push(restartNote(r, 'с новым ключом'));
       setState({ kind: 'ok', text: parts.join(' · ') });
     } catch (e) {
       setState({ kind: 'err', text: errText(e) });
@@ -147,7 +157,15 @@ function AccountDetail({ p, client, env, onLogin, onRemoved }: { p: ProfileInfo;
     if (!p.models && client.status === 'live') void client.profileModels(p.name).catch(() => undefined);
   }, [p.name, client.status]);
 
-  const save = (patch: Parameters<SupervisorClient['updateProfile']>[1]) => run('save', () => client.updateProfile(p.name, patch));
+  // окружение процесса (настройки авто-режима) читается при подъёме: supervisor перезапускает сессии аккаунта —
+  // сколько остановлено и сколько ждёт конца хода, сказать здесь же (владелец 09.12: «настройки изменились, но
+  // они не подхватятся — надо, чтоб процесс перезапустился»)
+  const [envNote, setEnvNote] = useState<{ text: string; at: 'model' | 'server' } | null>(null);
+  const save = (patch: Parameters<SupervisorClient['updateProfile']>[1]) => run('save', async () => {
+    const r = await client.updateProfile(p.name, patch);
+    if (patch.autoModeModel !== undefined) setEnvNote({ text: restartNote(r), at: 'model' });
+    else if (patch.autoModeServer !== undefined) setEnvNote({ text: restartNote(r), at: 'server' });
+  });
   const manual = p.modelsSource === 'manual';
   const models = p.models ?? [];
   const long = new Set(p.long ?? []);
@@ -355,6 +373,7 @@ function AccountDetail({ p, client, env, onLogin, onRemoved }: { p: ProfileInfo;
             {[...new Set([...custom.map((c) => c.id), ...models.map((m) => m.id), ...(p.autoModeModel !== undefined ? [p.autoModeModel] : [])])].map((id) => <option key={id} value={id}>{id}</option>)}
           </Select>
           <span className="dim acc-def-hint">классификатор действий в режиме «Авто»: лёгкая модель (flash, air) быстрее и дешевле, но судит грубее; не отдаёт её провайдер — каждое действие будет спрашивать</span>
+          {envNote?.at === 'model' && <span className="ok-text acc-def-hint" role="status">{envNote.text}</span>}
         </div>
         <div className="acc-def acc-def-wide">
           <span className="acc-def-l">лимит ответа — потолок одного ответа целиком: размышления, текст и аргументы инструментов (по умолчанию Claude Code — 32K у моделей вне его списка, у его моделей больше); число уходит в запрос, видно во вкладке «Контекст» → «Запуск»; идущим сессиям применяется сразу</span>
@@ -399,6 +418,7 @@ function AccountDetail({ p, client, env, onLogin, onRemoved }: { p: ProfileInfo;
           <input type="checkbox" checked={p.autoModeServer !== false} disabled={busy !== ''} onChange={(e) => void save({ autoModeServer: e.target.checked })} />
           <span>серверная проверка авто-режима — провайдер проверяет действия на своём сервере{p.gatewayHost !== undefined ? `; ${p.gatewayHost} её не поддерживает — проверяет модель-классификатор` : ''}{p.autoModeServer === false ? ' · выключена' : ' · выключите, если в окружении аккаунта отключён «неотложный трафик» — иначе авто-режим спросит каждое действие'}</span>
         </label>
+        {envNote?.at === 'server' && <div className="ok-text acc-env-note" role="status">{envNote.text}</div>}
         <label className="acc-check">
           <input type="checkbox" checked={p.delegate === true} disabled={busy !== ''} onChange={(e) => void save({ delegate: e.target.checked })} />
           <span>делегирование — агент может передавать задачи воркерам-сессиям других аккаунтов (тратится квота выбранного аккаунта){p.delegate === true ? '' : ' · выключено'}</span>

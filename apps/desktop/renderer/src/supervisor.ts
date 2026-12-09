@@ -1699,15 +1699,21 @@ export class SupervisorClient {
     return r.data as { loginId: string; rbId?: string; url?: string };
   }
 
-  /** Правка аккаунта (модели, модель и усилие по умолчанию, ultracode); пишется в profiles.json среды. */
-  async updateProfile(profile: string, patch: ProfilePatch): Promise<ProfileInfo> {
+  /**
+   * Правка аккаунта (модели, модель и усилие по умолчанию, ultracode); пишется в profiles.json среды.
+   * Если правка меняет окружение процесса (ключ, настройки авто-режима), supervisor заодно останавливает спокойные
+   * сессии аккаунта: restarted — сколько остановлено (поднимутся следующим сообщением), busy — сколько заняты ходом
+   * или карточкой (перезапустятся в конце хода); обе нули — ключей нет в ответе.
+   */
+  async updateProfile(profile: string, patch: ProfilePatch): Promise<ProfileInfo & { restarted: number; busy: number }> {
     const r = await this.request({ type: 'cmd:profile.update', profile, ...patch }, PROFILE_TIMEOUT_MS);
-    const p = (r.data as { profile?: ProfileInfo } | undefined)?.profile;
+    const d = r.data as { profile?: ProfileInfo; restarted?: number; busy?: number } | undefined;
+    const p = d?.profile;
     if (!p) throw new CmdError('BAD_REPLY', 'supervisor не вернул профиль');
     this.putProfile(p);
     // окно автокомпакта у модели или аккаунта касается и остальных сессий — их сводки обновятся
     if (patch.compact !== undefined || patch.compactWindow !== undefined) void this.refreshSessions();
-    return p;
+    return { ...p, restarted: d.restarted ?? 0, busy: d.busy ?? 0 };
   }
 
   /**

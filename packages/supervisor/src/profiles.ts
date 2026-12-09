@@ -250,6 +250,15 @@ export class ProfileRegistry {
     return name ?? this.baseName();
   }
 
+  /**
+   * Запись, описывающая окружение сессии: своя, а у сессии без профиля — запись аккаунта supervisor'а (`default`,
+   * синтетическая, если её нет в файле): её настройки авто-режима действуют на сессии без профиля так же, как на
+   * остальных. Незнакомое имя — undefined (не чужой аккаунт).
+   */
+  forSession(name: string | undefined): Profile | undefined {
+    return name === undefined ? this.get(this.baseName()) : this.get(name);
+  }
+
   /** Откуда список моделей аккаунта. */
   modelsSource(name: string | undefined): 'auto' | 'manual' {
     const p = this.get(this.external(name));

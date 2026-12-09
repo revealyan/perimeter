@@ -412,6 +412,26 @@ describe('WSS: модели и правка аккаунта', () => {
     await c.waitType('event:profiles');
   });
 
+  it('настройки авто-режима — env процесса: спокойная сессия аккаунта останавливается сразу, чужого аккаунта не трогает; правка без отношения к env — тем более', async () => {
+    const { c, manager } = await setup();
+    const zai = await newSession(c, 's1', { profile: 'zai' });
+    const yan = await newSession(c, 's2', { profile: 'yan' });
+    c.send({ id: 'a9', type: 'cmd:profile.update', profile: 'zai', autoModeServer: false });
+    const r = await c.reply('a9');
+    expect(r.ok).toBe(true);
+    expect(r.data).toMatchObject({ restarted: 1, busy: 0 });
+    // сразу в ответе, не после остановки процесса: следующее сообщение поднимет сессию с новым env
+    expect(manager.get(zai)?.state).toBe('dead');
+    expect(manager.get(yan)?.state).toBe('idle');
+    c.send({ id: 'a10', type: 'cmd:profile.update', profile: 'zai', autoModeModel: 'glm-flash' });
+    expect((await c.reply('a10')).data).toMatchObject({ restarted: 0, busy: 0 });
+    c.send({ id: 'a11', type: 'cmd:profile.update', profile: 'yan', displayName: 'Ян' });
+    const r11 = await c.reply('a11');
+    expect(r11.ok).toBe(true);
+    expect(r11.data).not.toHaveProperty('restarted');
+    expect(manager.get(yan)?.state).toBe('idle');
+  });
+
   it('список у провайдера: id шлюза как есть (без фильтра псевдонимов), modelsFrom; 1M правится из UI', async () => {
     const { c } = await setup({ fetcher: async () => ({ models: [{ id: 'glm-5.3', efforts: [] }, { id: 'glm-4.6', efforts: [] }], from: 'provider' }) });
     c.send({ id: 'u0', type: 'cmd:profile.update', profile: 'zai', modelsSource: 'auto' });

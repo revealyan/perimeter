@@ -131,6 +131,11 @@ interface Entry {
   queueCheck: ReturnType<typeof setTimeout> | null;
   /** страховка конца хода: транскрипт так и не подтвердил — реплики считаются взятыми (Claude Code забирает свою очередь концом хода) */
   queueFinal: ReturnType<typeof setTimeout> | null;
+  /**
+   * процесс поднят со старым окружением аккаунта (см. invalidateEnv): занятой сессии дали доделать ход — в первый
+   * спокойный момент (конец хода, Esc) процесс уходит под замену; false — у процесса текущее окружение
+   */
+  envStale: boolean;
 }
 
 /** Поля процесса из записи сессии (без undefined — exactOptionalPropertyTypes). */
@@ -150,6 +155,11 @@ function spawnInfo(i: SpawnInfo): SpawnInfo {
 /** Текст «на чём стоим» для карточки разрешения/вопроса. */
 function needsOf(req: { toolName: string; questions?: Array<{ question: string }> }): string {
   return Array.isArray(req.questions) && req.questions[0] ? req.questions[0].question : `разрешение: ${req.toolName}`;
+}
+
+/** Сессия ничем не занята: между ходами, после Esc, упавшая — процесс можно остановить, ничего не прервав. */
+function isCalm(state: SessionState): boolean {
+  return state === 'idle' || state === 'interrupted' || state === 'error';
 }
 
 /**
@@ -327,6 +337,7 @@ export class SessionManager {
         pending: new Map(),
         queueCheck: null,
         queueFinal: null,
+        envStale: false,
       });
     }
   }
@@ -540,6 +551,29 @@ export class SessionManager {
     return true;
   }
 
+  /**
+   * Окружение аккаунта изменилось (ключ API, настройки авто-режима): живые процессы подняты со старым env, а новое
+   * читается только при подъёме. Спокойные (между ходами, после Esc, упавшие) — под замену сразу: состояние
+   * синхронно dead, так что реплика, пришедшая вслед, поднимает процесс уже с новым окружением, а не уходит в
+   * останавливаемый. Занятым (ход, карточка) меняем процесс не под ногами — метка envStale: конец хода или Esc
+   * остановит процесс (см. retireStale). Другие аккаунты не трогаем. Возвращает числа для ответа окну.
+   */
+  invalidateEnv(profile: string | undefined): { restarted: number; busy: number } {
+    let restarted = 0;
+    let busy = 0;
+    for (const [id, s] of this.sessions) {
+      if (s.info.profile !== profile || s.info.state === 'dead') continue;
+      s.envStale = true;
+      if (isCalm(s.info.state)) {
+        restarted += 1;
+        this.retireStale(id, s);
+      } else {
+        busy += 1;
+      }
+    }
+    return { restarted, busy };
+  }
+
   /** Возрождение сессии через resume (инвариант 2): dead → initializing. */
   respawn(sessionId: string): boolean {
     const entry = this.sessions.get(sessionId);
@@ -552,6 +586,8 @@ export class SessionManager {
       : entry.opts.factory;
     // карточки прежнего процесса к новому не относятся (прежний движок их уже погасил)
     entry.pending.clear();
+    // новый процесс поднимается с окружением аккаунта на этот момент — метка «устарел» снята
+    entry.envStale = false;
     entry.engine = this.makeEngine(sessionId, factory, entry.opts.permissionTimeoutMs);
     this.setState(sessionId, 'initializing');
     entry.runPromise = entry.engine.start().catch(() => { /* ENGINE_CRASH уже в потоке */ });
@@ -570,6 +606,9 @@ export class SessionManager {
     s.wokeUnused = false;
     s.touchedAt = Date.now();
     const busy = s.info.state === 'working' || s.info.state === 'waiting_permission' || s.info.state === 'waiting_input';
+    // процесс ещё со старым окружением аккаунта (его сменили, пока сессия была занята): сначала под замену —
+    // реплика уйдёт уже в новый процесс, ждавшие очереди — вперёд неё, как после смерти процесса
+    if (s.envStale && !busy) this.retireStale(sessionId, s, false);
     if (s.info.state === 'dead' || s.info.state === 'error') {
       this.makeRoom(sessionId); // мягко: не нашлось кого погасить — всё равно будим, сообщение важнее лимита
       this.respawn(sessionId);
@@ -692,7 +731,7 @@ export class SessionManager {
     const entry: Entry = {
       info, seq: new SeqCounter(), engine: this.makeEngine(id, factory, opts.permissionTimeoutMs),
       runPromise: Promise.resolve(), opts, idleTimer: null, touchedAt: Date.now(), wokeUnused: false, evicting: false, pending: new Map(),
-      queueCheck: null, queueFinal: null,
+      queueCheck: null, queueFinal: null, envStale: false,
     };
     this.sessions.set(id, entry);
     this.createdHook?.({ ...info });
@@ -837,6 +876,24 @@ export class SessionManager {
     });
     // seq ушёл вперёд — персист (коалесцируется на стороне supervisor'а)
     this.persistHook?.();
+    // окружение аккаунта сменили, пока сессия была занята: первый спокойный момент — процесс под замену
+    // (конец хода, Esc, готовность после подъёма); реплика, пришедшая следом, поднимет уже новый процесс
+    if (s.envStale && isCalm(to)) this.retireStale(sessionId, s);
+  }
+
+  /**
+   * Процесс со старым окружением аккаунта остановить (см. invalidateEnv). Состояние сразу dead: очередь
+   * возвращается в «ждёт запуска», таймер простоя снят. Очередь не пуста — сессия поднимается тут же, onReady
+   * разошлёт ждавшие (взятые старым процессом сверяются с транскриптом и не повторяются). respawn=false —
+   * вызывающий поднимет сам и разошлёт очередь раньше своей реплики (send).
+   */
+  private retireStale(sessionId: string, s: Entry, respawn = true): void {
+    if (!s.envStale) return;
+    s.envStale = false;
+    if (s.engine.isRunning) void s.engine.stop().catch(() => undefined);
+    this.revertQueue(sessionId, s);
+    this.setState(sessionId, 'dead');
+    if (respawn && s.info.queue?.length) this.respawn(sessionId);
   }
 
   /** Таймер простоя: обычный idleTimeoutMs; разбуженной заранее без хода — короче (wakeIdleMs). */

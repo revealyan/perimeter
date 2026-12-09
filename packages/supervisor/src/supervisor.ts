@@ -88,7 +88,9 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
     // у аккаунта из profiles.json — его модель по умолчанию (applyProfile); PERIMETER_MODEL — только аккаунту supervisor'а:
     // иначе GLM из службы уходил в сессии подписки Claude (ошибка «модель не найдена», просьба войти)
     const baseModel = sess.profile === undefined ? profiles.get(profiles.baseName())?.model ?? base.model : undefined;
-    const picked = applyProfile(profiles.get(sess.profile), { ...(baseModel !== undefined || sess.model !== undefined ? { model: sess.model ?? baseModel } : {}) });
+    // сессия без профиля — аккаунт supervisor'а: его запись (`default`) тоже описывает процесс (настройки авто-режима
+    // в env), а не только модель; get(undefined) даёт пусто — берём через forSession
+    const picked = applyProfile(profiles.forSession(sess.profile), { ...(baseModel !== undefined || sess.model !== undefined ? { model: sess.model ?? baseModel } : {}) });
     // включён 1M у модели аккаунта — Claude Code получает `<id>[1m]`; своя модель — базу и окно контекста
     // docker для агентов появился после старта (кнопка в установщике) — DOCKER_HOST детям; тёплые процессы прогреты без него
     if (ensureDockerHost()) resetWarm();
@@ -189,7 +191,12 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
   const pool = warmFor.length > 0
     ? new ProfilePools((profile) => {
         // инструменты аккаунта (задачи, нативные субагенты) — те же, что у холодного пути: фиксируются на prewarm
-        if (profile === undefined) return poolSize > 0 ? new PrewarmPool(poolSize, prewarmBase(undefined), { defaults: base }) : null;
+        // аккаунт supervisor'а: окружение — как у холодного пути через forSession (настройки авто-режима записи `default`)
+        if (profile === undefined) {
+          if (poolSize <= 0) return null;
+          const baseEnv = applyProfile(profiles.forSession(undefined), {}).env;
+          return new PrewarmPool(poolSize, { ...(baseEnv !== undefined ? { env: baseEnv } : {}), ...prewarmBase(undefined) }, { defaults: base });
+        }
         if (perProfile <= 0 || !profiles.get(profile)) return null;
         // env профиля (z.ai/свой CLAUDE_CONFIG_DIR) — как у холодного пути через applyProfile
         const env = applyProfile(profiles.get(profile), {}).env;

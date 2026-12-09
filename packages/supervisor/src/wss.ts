@@ -862,24 +862,16 @@ export class WssServer {
           this.sendReply(ws, this.err(f.id, 'PROFILE_UPDATE_FAILED', `профиль не сохранён: ${String((err as Error)?.message ?? err)}`));
           return;
         }
-        // новый ключ: процессы claude этого аккаунта живут со старым env — останавливаем простаивающие,
-        // следующее сообщение поднимет их через resume уже с новым ключом; занятые — после хода, руками.
-        // настройки авто-режима (серверная проверка, модель-классификатор) — тоже env процесса: то же самое
+        // новый ключ и настройки авто-режима (серверная проверка, модель-классификатор) — env процесса: процессы
+        // этого аккаунта живут со старым. Спокойные сессии manager останавливает сразу (следующее сообщение
+        // поднимет через resume с новым env), занятым ставит метку — конец хода или Esc остановит процесс сам
         const envChanged = f.apiKey !== undefined || f.autoModeServer !== undefined || f.autoModeModel !== undefined;
         let restarted = 0;
         let busy = 0;
         if (envChanged) {
           const internal = this.profiles.internal(f.profile);
-          for (const s of this.manager.list()) {
-            if (s.profile !== internal || s.state === 'dead') continue;
-            if (s.state === 'idle' || s.state === 'error' || s.state === 'interrupted') {
-              restarted += 1;
-              void this.manager.stop(s.id).catch(() => undefined);
-            } else {
-              busy += 1;
-            }
-          }
-          console.log(`[profile] ${f.profile}: ${f.apiKey !== undefined ? 'ключ API заменён' : 'настройки авто-режима изменены'}; остановлено простаивающих сессий ${restarted}, занятых ${busy}`);
+          ({ restarted, busy } = this.manager.invalidateEnv(internal));
+          console.log(`[profile] ${f.profile}: ${f.apiKey !== undefined ? 'ключ API заменён' : 'настройки авто-режима изменены'}; остановлено простаивающих сессий ${restarted}, занятых ${busy} — перезапустятся в конце хода`);
           // тёплый процесс профиля прогрет со старым env — пересоздать
           this.pool?.reset?.(internal);
           const keyAfter = this.accountKey(f.profile);
