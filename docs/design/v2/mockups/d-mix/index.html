@@ -1,0 +1,1364 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Perimeter v2 · направление D — «Смесь» · макеты</title>
+<link rel="stylesheet" href="mix.css">
+<script>
+(function(){var d=document.documentElement,q=new URLSearchParams(location.search),s=null;try{s=localStorage.getItem('d-theme')}catch(e){}
+d.dataset.theme=q.get('theme')||s||'light';if(q.get('zoom')==='1')d.dataset.view='raw';
+addEventListener('DOMContentLoaded',function(){var b=document.querySelectorAll('[data-th]'),set=function(t){d.dataset.theme=t;try{localStorage.setItem('d-theme',t)}catch(e){}b.forEach(function(x){x.setAttribute('aria-pressed',x.dataset.th===t?'true':'false')})};
+b.forEach(function(x){x.onclick=function(){set(x.dataset.th)}});set(d.dataset.theme);
+var only=q.get('only');if(only)document.querySelectorAll('figure.board').forEach(function(f){f.style.display=f.dataset.id===only?'':'none'});
+});
+})();
+</script>
+</head>
+<body>
+<header class="g-head">
+  <h1>Perimeter v2 <span>· направление D — «Смесь»</span></h1>
+  <span class="sp"></span>
+  <span class="dim sm">Тема страницы:</span>
+  <div class="g-toggle" role="group" aria-label="Тема">
+    <button type="button" data-th="light">Светлая</button>
+    <button type="button" data-th="dark">Тёмная</button>
+  </div>
+</header>
+<section class="g-intro">
+  <p><b>Один продукт, собранный из трёх направлений.</b> Визуальный язык и лента — из A «Редактор»: тёплая бумага, светлая и тёмная темы,
+  текст 15/1,6, hairline-линии, один чернильно-синий акцент, лента одной колонкой как документ, шаги — тихие строки, состояние — значком и словом,
+  хоткей подписан у действия. Каркас окна — из B «Пульт»: две правые панели видны одновременно, каждая сворачивается в полоску, список сессий плотный.
+  Мобильный язык — из C «Свой язык»: телефон спроектирован раньше десктопа — вкладки внизу, шторки, палитра, три голоса.</p>
+  <ul>
+    <li><b>Правая сторона не отжимает ленту.</b> Лента всегда не уже 640 px. Если при полном списке места не хватает — список сжимается в рейку проектов (56 px): обе панели открыты или «Инструменты» раскрыты широко.</li>
+    <li><b>Две панели — две группы.</b> «Приложение» (карточки процессов, адреса, журнал, ссылка со сроком) и «Инструменты» (файлы, изменения, терминал, браузер); <kbd>Ctrl \</kbd> сворачивает обе в полоски.</li>
+    <li><b>Тишина.</b> Теплоты на основных экранах нет — только значок подгрузки. Подробно — Настройки → «Статус».</li>
+    <li><b>Клавиатура — первый класс.</b> <kbd>Ctrl K</kbd> поиск, <kbd>Ctrl N</kbd> новая, <kbd>Ctrl O</kbd> детализация, <kbd>Alt 1…5</kbd> зоны, <kbd>Alt 6</kbd> / <kbd>Alt 7</kbd> панели, <kbd>Y</kbd> / <kbd>N</kbd> разрешение, <kbd>Esc</kbd> стоп.</li>
+    <li><b>Доска задач и поиск</b> — по структуре B: колонки следуют за сессией, диалог «Отправить агенту» показывает, что получит агент; поиск — по всем средам с маской секретов.</li>
+    <li><b>Телефон — равный клиент.</b> Вкладки Сессии · Лента · Приложение · Ещё; всё второстепенное — шторки; раскрашен теми же токенами, что и десктоп.</li>
+  </ul>
+</section>
+
+<section class="g-sec">Главное окно</section>
+<figure class="board" data-id="d1">
+  <figcaption class="cap"><b>1</b>Сессия в работе, обе правые панели открыты. Список сжат в рейку проектов — лента держит 664 px (правило: не уже 640). «Приложение» — компактные карточки, «Инструменты» — Файлы с рендером markdown. Светлая тема<span>1440 × 900</span></figcaption>
+  <div class="zw"><div data-theme="light"><div class="win both">
+  <nav class="act"><a class="ai on" title="Сессии"><i class="ic ic-sessions l"></i></a><a class="ai" title="Задачи"><i class="ic ic-tasks l"></i><b class="badge">3</b></a><a class="ai" title="База знаний"><i class="ic ic-kb l"></i></a><a class="ai" title="Поиск · Ctrl K"><i class="ic ic-search l"></i></a><span class="sp"></span><a class="ai" title="Настройки"><i class="ic ic-set l"></i></a></nav><aside class="rail">
+  <a class="ri" title="Новая сессия · Ctrl N" style="background:var(--accent-soft);color:var(--accent)"><i class="ic ic-plus"></i></a>
+  <a class="ri" title="Поиск по всему · Ctrl K"><i class="ic ic-search"></i></a>
+  <div class="sep"></div>
+  <a class="ri on" title="perimeter · VPS и ПК · 9 сессий"><span class="rt">pe</span><b class="cnt">9</b></a>
+  <a class="ri" title="Делой · VPS · 3 сессии · одна ждёт разрешения"><span class="rt">де</span><b class="cnt warn">1</b></a>
+  <a class="ri" title="конвейер · ПК · 1 сессия"><span class="rt">ко</span></a>
+  <span class="sp"></span>
+  <a class="ri" title="Архив · 48 сессий"><span class="rt"><i class="ic ic-box"></i></span><b class="cnt">48</b></a>
+</aside>
+  <section class="center sm"><header class="head">
+  <div class="h-l"><span class="ttl">редизайн клиента</span><span class="st run"><i class="ic ic-act s"></i>работает</span></div>
+  <div class="h-r"><span class="btn ghost" title="Детализация ленты · Ctrl O — переключает Normal / Thinking / Verbose">Normal<kbd>Ctrl O</kbd></span>
+    <span class="btn ghost" title="Изменения за ход · 3"><i class="ic ic-diff"></i>Изменения<b class="cnt">3</b></span>
+    <span class="ib on" title="Панель «Приложение» · Alt 6"><i class="ic ic-app"></i></span>
+    <span class="ib on" title="Панель «Инструменты» · Alt 7"><i class="ic ic-panel"></i></span>
+    <span class="ib" title="Ещё"><i class="ic ic-more"></i></span>
+  </div>
+</header><div class="feed"><div class="col">
+    <div class="you"><div class="who"><i class="ic ic-user s"></i>ты<span class="tm">14:02</span></div><p>Посмотри, как устроен клиент. Пересобери — для этого нужно удалить старую сборку.</p></div>
+    <div class="think"><i class="ic ic-r s"></i><i class="ic ic-spark s"></i><b>Размышление</b><span class="dim">· 8 с</span></div>
+    <div class="grp">
+      <div class="grp-h"><i class="ic ic-d s"></i><b>12 шагов</b><span class="dim">· 3 мин 12 с · изменено 2 файла</span><span class="r"><b>+12</b> <i>−4</i></span></div>
+      <div class="steps">
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Поиск файлов</span><code class="o">apps/desktop/renderer/src/**/*.tsx</code><span class="res">61 файл</span></div></div>
+        
+        <div class="step open"><div class="l"><i class="ic ic-d s"></i><span class="v">Правка</span><code class="o">…/src/components/RightRail.tsx</code><span class="res"><b class="add">+6</b> <b class="del">−2</b> · строки 7–8</span></div><div class="diff"><pre><span class="dl"><i class="ln">6</i><i class="ln">6</i><i class="sg"> </i><span class="cd">  <span class="kw">if</span> (!d) <span class="kw">return</span> <span class="kw">null</span>;</span></span><span class="dl del"><i class="ln">7</i><i class="ln"></i><i class="sg">−</i><span class="cd">  <span class="kw">const</span> <i class="w">raw</i> = d[<span class="str">'usedPercentage'</span>] ?? d[<span class="str">'used_percentage'</span>];</span></span><span class="dl add"><i class="ln"></i><i class="ln">7</i><i class="sg">+</i><span class="cd">  <span class="kw">const</span> <i class="w">pct</i> = d[<span class="str">'percentage'</span>];</span></span><span class="dl del"><i class="ln">8</i><i class="ln"></i><i class="sg">−</i><span class="cd">  <span class="kw">if</span> (<span class="kw">typeof</span> <i class="w">raw</i> === <span class="str">'number'</span>) <span class="kw">return</span> { pct: <span class="fn">Math.round</span>(<i class="w">raw</i>) };</span></span><span class="dl add"><i class="ln"></i><i class="ln">8</i><i class="sg">+</i><span class="cd">  <span class="kw">if</span> (<span class="kw">typeof</span> <i class="w">pct</i> === <span class="str">'number'</span>) <span class="kw">return</span> { pct: <span class="fn">Math.round</span>(<i class="w">pct</i>) };</span></span></pre></div></div>
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Команда</span><code class="o">npm test -- RightRail</code><span class="res">14 passed · 6 с</span></div></div>
+        <div class="more"><i class="ic ic-d s"></i>ещё 9 шагов<span class="dim">· показать все</span></div>
+      </div>
+    </div>
+    <div class="agent">
+      <p>Нашёл причину: клиент читает <code>usedPercentage</code>, а SDK отдаёт <code>percentage</code>, <code>totalTokens</code> и <code>maxTokens</code>. Разбор поправил в <code>RightRail.tsx</code>, тест зелёный — 14 из 14.</p>
+      
+    </div>
+    <div class="agent typing"><p>Пересоберу клиент с нуля. Для этого удалю старую сборку в <code>apps/desktop/dist-renderer</code><span class="caret"></span></p></div>
+    <div class="perm">
+  <div class="ph"><i class="ic ic-lock warn"></i><b>Разрешить команду?</b><span class="tool">Bash</span><span class="when">ждёт 12 с</span></div>
+  <pre class="cmd"><b>$ </b>rm -rf apps/desktop/dist-renderer <b>&amp;&amp;</b> npm run build -w @perimeter/desktop</pre>
+  <p class="why">Удалить старую сборку и собрать клиент заново</p>
+  <div class="pa"><span class="btn primary"><kbd>Y</kbd>Разрешить</span><span class="btn"><kbd>N</kbd>Отклонить</span><span class="btn ghost"><kbd>A</kbd>Дальше не спрашивать<span class="dim">(Bash)</span></span></div>
+</div>
+  </div>
+</div><div class="plan"><span class="pt"><i class="ic ic-tasks s"></i>План <b>2/4</b></span><span class="pi done"><i class="ic ic-check s"></i>Причина</span><span class="pi done"><i class="ic ic-check s"></i>RightRail.tsx</span><span class="pi cur wait"><i class="ic ic-clock s"></i>Пересобрать<span class="dim">— ждёт разрешения</span></span><span class="pi"><i class="ic ic-ring s"></i>Стенд</span><span class="sp"></span></div><div class="comp sm">
+  
+  <div class="box">
+    <div class="tx"><span class="ph">Написать агенту — агент прочитает по ходу</span><span class="caret"></span></div>
+    <div class="bar">
+      <span class="inp sm sel">Claude · подписка · sonnet</span><span class="inp sm sel">усилие: среднее</span>
+      <span class="sp"></span>
+      <span class="hint"><kbd>⏎</kbd> отправить · <kbd>⇧⏎</kbd> строка</span>
+      <span class="btn danger"><i class="ic ic-stop"></i>Стоп<kbd>Esc</kbd></span>
+      <span class="btn primary icon"><i class="ic ic-up"></i></span>
+    </div>
+  </div>
+</div></section>
+  <aside class="rp rapp">
+  <div class="rp-h"><i class="ic ic-app"></i><b>Приложение</b><span class="n">3</span><span class="sp"></span><kbd>Alt 6</kbd><span class="ib" title="Свернуть"><i class="ic ic-r"></i></span></div>
+  
+  <div class="rp-b"><div class="app">
+  <div class="ah"><i class="ic ic-app"></i><b>vite</b><code>:5173</code><span class="st ok"><i class="ic ic-dot s"></i>работает</span></div>
+  <div class="am"><i class="ic ic-clock"></i>2 ч 14 мин<span class="sep">·</span><span class="num">84 МБ</span></div><div class="aa"><code>perimeter.pp.yan.dev/a/5173</code><span class="lnks"><i class="ic ic-copy s dim"></i></span></div><pre class="log ">VITE v7.1.2  <i>ready in 412 ms</i>
+<i>➜</i>  Local:   <b>http://localhost:5173/</b>
+14:03:21 [vite] <span class="ok">hmr update</span> /src/components/RightRail.tsx</pre><div class="af"><span class="btn sm primary"><i class="ic ic-ext s"></i>Открыть</span><span class="sp"></span><span class="btn sm"><i class="ic ic-restart s"></i></span><span class="btn sm danger"><i class="ic ic-stop s"></i></span></div></div><div class="app">
+  <div class="ah"><i class="ic ic-api"></i><b>api</b><code>:3000</code><span class="st warn"><i class="ic ic-half s"></i>поднимается</span></div>
+  <div class="am"><i class="ic ic-clock"></i>1 мин 12 с<span class="sep">·</span><span class="num">38 МБ</span></div><div class="aa"><code>127.0.0.1:3000</code><span class="lnks"><span class="dim xs">проба молчит 8 с</span></span></div><pre class="log t2"><i>&gt;</i> @perimeter/api dev
+14:01:44 <span class="wr">warn</span> slow import: prisma client 2,1 с</pre><div class="af"><span class="btn sm off"><i class="ic ic-ext s"></i>Открыть</span><span class="sp"></span><span class="btn sm"><i class="ic ic-restart s"></i></span><span class="btn sm danger"><i class="ic ic-stop s"></i></span></div></div><div class="app" data-k="db">
+  <div class="ah"><i class="ic ic-db"></i><b>postgres</b><code>:5432</code><span class="st ok"><i class="ic ic-dot s"></i>работает</span></div>
+  <div class="am"><i class="ic ic-box"></i>docker · 3 сут<span class="sep">·</span><span class="num">41 МБ</span></div><div class="aa"><code>127.0.0.1:5432</code><span class="lnks"><span class="dim xs">только TCP</span></span></div><div class="af"><span class="btn sm"><i class="ic ic-restart s"></i></span><span class="btn sm danger"><i class="ic ic-stop s"></i></span><span class="sp"></span><span class="dim xs">вне сессии</span></div></div>
+    <div class="sysp"><i class="ic ic-server s"></i>Системные<span class="n">4</span><span class="r lnk">показать</span></div>
+  </div>
+</aside><aside class="rp rtools"><div class="rp-h"><i class="ic ic-panel"></i><b>Инструменты</b><span class="n">сессия</span><span class="sp"></span><kbd>Alt 7</kbd><span class="ib" title="Свернуть"><i class="ic ic-r"></i></span></div>
+  <div class="tabs"><span class="on"><i class="ic ic-file s"></i>Файлы</span><span><i class="ic ic-diff s"></i>Изменения<b class="cnt">3</b></span><span><i class="ic ic-term s"></i>Терминал</span><span><i class="ic ic-globe s"></i>Браузер</span><span class="sp"></span></div>
+  <div class="split"><div class="pane" style="flex:1">
+    <div class="ftabs"><span class="ft on"><i class="ic ic-md s"></i>usage.md<i class="ic ic-x s"></i></span><span class="ft"><i class="ic ic-html s"></i>index.html<i class="ic ic-x s"></i></span><span class="sp"></span><span class="seg mini"><span class="on">Рендер</span><span>Исходник</span></span></div>
+    <div class="view" style="flex-direction:row">
+      <div class="ftree" style="width:168px">
+        <div><i class="ic ic-d s"></i><span class="nm">apps</span></div><div class="d1"><i class="ic ic-d s"></i><span class="nm">desktop</span></div><div class="d2"><i class="ic ic-d s"></i><span class="nm">renderer</span></div><div class="d1"><i class="ic ic-r s"></i><span class="nm">packages</span></div>
+        <div><i class="ic ic-d s"></i><span class="nm">docs</span></div><div class="d1"><i class="ic ic-file s"></i><span class="nm">notes.md</span><span class="m">рендер</span></div><div class="d1 on"><i class="ic ic-file s"></i><span class="nm">usage.md</span></div>
+        <div><i class="ic ic-file s"></i><span class="nm">AGENTS.md</span><span class="m k">старт</span></div><div><i class="ic ic-file s"></i><span class="nm">index.html</span><span class="m k">стр.</span></div>
+      </div>
+      <div class="viewb"><div class="mdr">
+        <h1>Usage в статусе</h1><p class="meta">docs/usage.md · 18 строк · обновлён 14:03</p>
+        <h2>Что отдаёт SDK</h2>
+        <ul><li><code>percentage</code> — доля контекста, 0–100;</li><li><code>totalTokens</code>, <code>maxTokens</code>;</li><li><code>cost_usd</code> — только за ход.</li></ul>
+        <h2>Откуда цена</h2>
+        <p><code>message.usage</code> умножается на курс аккаунта; для подписки — доля лимита.</p>
+      </div></div>
+    </div>
+  </div></div>
+</aside><footer class="status">
+  <span class="si"><i class="dot ok"></i>VPS · подключено</span>
+  <span class="si">Контекст <span class="meter"><i style="width:38%"></i></span><b>38%</b><span class="dim num">77k / 200k</span></span>
+  <span class="si">Лимиты <span class="meter"><i style="width:42%"></i></span><span class="num">42%</span><span class="dim">нед.</span><span class="meter warn"><i style="width:81%"></i></span><span class="num">81%</span></span>
+  <span class="si"><span class="num">0,42 $</span><span class="dim">· ход 3 мин</span></span>
+  <span class="sp"></span>
+  <span class="si"><i class="ic ic-bell s"></i><b>2</b></span>
+</footer>
+</div></div></div>
+</figure>
+<figure class="board" data-id="d1d">
+  <figcaption class="cap"><b>1</b>То же окно, тёмная тема<span>1440 × 900</span></figcaption>
+  <div class="zw"><div data-theme="dark"><div class="win both">
+  <nav class="act"><a class="ai on" title="Сессии"><i class="ic ic-sessions l"></i></a><a class="ai" title="Задачи"><i class="ic ic-tasks l"></i><b class="badge">3</b></a><a class="ai" title="База знаний"><i class="ic ic-kb l"></i></a><a class="ai" title="Поиск · Ctrl K"><i class="ic ic-search l"></i></a><span class="sp"></span><a class="ai" title="Настройки"><i class="ic ic-set l"></i></a></nav><aside class="rail">
+  <a class="ri" title="Новая сессия · Ctrl N" style="background:var(--accent-soft);color:var(--accent)"><i class="ic ic-plus"></i></a>
+  <a class="ri" title="Поиск по всему · Ctrl K"><i class="ic ic-search"></i></a>
+  <div class="sep"></div>
+  <a class="ri on" title="perimeter · VPS и ПК · 9 сессий"><span class="rt">pe</span><b class="cnt">9</b></a>
+  <a class="ri" title="Делой · VPS · 3 сессии · одна ждёт разрешения"><span class="rt">де</span><b class="cnt warn">1</b></a>
+  <a class="ri" title="конвейер · ПК · 1 сессия"><span class="rt">ко</span></a>
+  <span class="sp"></span>
+  <a class="ri" title="Архив · 48 сессий"><span class="rt"><i class="ic ic-box"></i></span><b class="cnt">48</b></a>
+</aside>
+  <section class="center sm"><header class="head">
+  <div class="h-l"><span class="ttl">редизайн клиента</span><span class="st run"><i class="ic ic-act s"></i>работает</span></div>
+  <div class="h-r"><span class="btn ghost" title="Детализация ленты · Ctrl O — переключает Normal / Thinking / Verbose">Normal<kbd>Ctrl O</kbd></span>
+    <span class="btn ghost" title="Изменения за ход · 3"><i class="ic ic-diff"></i>Изменения<b class="cnt">3</b></span>
+    <span class="ib on" title="Панель «Приложение» · Alt 6"><i class="ic ic-app"></i></span>
+    <span class="ib on" title="Панель «Инструменты» · Alt 7"><i class="ic ic-panel"></i></span>
+    <span class="ib" title="Ещё"><i class="ic ic-more"></i></span>
+  </div>
+</header><div class="feed"><div class="col">
+    <div class="you"><div class="who"><i class="ic ic-user s"></i>ты<span class="tm">14:02</span></div><p>Посмотри, как устроен клиент. Пересобери — для этого нужно удалить старую сборку.</p></div>
+    <div class="think"><i class="ic ic-r s"></i><i class="ic ic-spark s"></i><b>Размышление</b><span class="dim">· 8 с</span></div>
+    <div class="grp">
+      <div class="grp-h"><i class="ic ic-d s"></i><b>12 шагов</b><span class="dim">· 3 мин 12 с · изменено 2 файла</span><span class="r"><b>+12</b> <i>−4</i></span></div>
+      <div class="steps">
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Поиск файлов</span><code class="o">apps/desktop/renderer/src/**/*.tsx</code><span class="res">61 файл</span></div></div>
+        
+        <div class="step open"><div class="l"><i class="ic ic-d s"></i><span class="v">Правка</span><code class="o">…/src/components/RightRail.tsx</code><span class="res"><b class="add">+6</b> <b class="del">−2</b> · строки 7–8</span></div><div class="diff"><pre><span class="dl"><i class="ln">6</i><i class="ln">6</i><i class="sg"> </i><span class="cd">  <span class="kw">if</span> (!d) <span class="kw">return</span> <span class="kw">null</span>;</span></span><span class="dl del"><i class="ln">7</i><i class="ln"></i><i class="sg">−</i><span class="cd">  <span class="kw">const</span> <i class="w">raw</i> = d[<span class="str">'usedPercentage'</span>] ?? d[<span class="str">'used_percentage'</span>];</span></span><span class="dl add"><i class="ln"></i><i class="ln">7</i><i class="sg">+</i><span class="cd">  <span class="kw">const</span> <i class="w">pct</i> = d[<span class="str">'percentage'</span>];</span></span><span class="dl del"><i class="ln">8</i><i class="ln"></i><i class="sg">−</i><span class="cd">  <span class="kw">if</span> (<span class="kw">typeof</span> <i class="w">raw</i> === <span class="str">'number'</span>) <span class="kw">return</span> { pct: <span class="fn">Math.round</span>(<i class="w">raw</i>) };</span></span><span class="dl add"><i class="ln"></i><i class="ln">8</i><i class="sg">+</i><span class="cd">  <span class="kw">if</span> (<span class="kw">typeof</span> <i class="w">pct</i> === <span class="str">'number'</span>) <span class="kw">return</span> { pct: <span class="fn">Math.round</span>(<i class="w">pct</i>) };</span></span></pre></div></div>
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Команда</span><code class="o">npm test -- RightRail</code><span class="res">14 passed · 6 с</span></div></div>
+        <div class="more"><i class="ic ic-d s"></i>ещё 9 шагов<span class="dim">· показать все</span></div>
+      </div>
+    </div>
+    <div class="agent">
+      <p>Нашёл причину: клиент читает <code>usedPercentage</code>, а SDK отдаёт <code>percentage</code>, <code>totalTokens</code> и <code>maxTokens</code>. Разбор поправил в <code>RightRail.tsx</code>, тест зелёный — 14 из 14.</p>
+      
+    </div>
+    <div class="agent typing"><p>Пересоберу клиент с нуля. Для этого удалю старую сборку в <code>apps/desktop/dist-renderer</code><span class="caret"></span></p></div>
+    <div class="perm">
+  <div class="ph"><i class="ic ic-lock warn"></i><b>Разрешить команду?</b><span class="tool">Bash</span><span class="when">ждёт 12 с</span></div>
+  <pre class="cmd"><b>$ </b>rm -rf apps/desktop/dist-renderer <b>&amp;&amp;</b> npm run build -w @perimeter/desktop</pre>
+  <p class="why">Удалить старую сборку и собрать клиент заново</p>
+  <div class="pa"><span class="btn primary"><kbd>Y</kbd>Разрешить</span><span class="btn"><kbd>N</kbd>Отклонить</span><span class="btn ghost"><kbd>A</kbd>Дальше не спрашивать<span class="dim">(Bash)</span></span></div>
+</div>
+  </div>
+</div><div class="plan"><span class="pt"><i class="ic ic-tasks s"></i>План <b>2/4</b></span><span class="pi done"><i class="ic ic-check s"></i>Причина</span><span class="pi done"><i class="ic ic-check s"></i>RightRail.tsx</span><span class="pi cur wait"><i class="ic ic-clock s"></i>Пересобрать<span class="dim">— ждёт разрешения</span></span><span class="pi"><i class="ic ic-ring s"></i>Стенд</span><span class="sp"></span></div><div class="comp sm">
+  
+  <div class="box">
+    <div class="tx"><span class="ph">Написать агенту — агент прочитает по ходу</span><span class="caret"></span></div>
+    <div class="bar">
+      <span class="inp sm sel">Claude · подписка · sonnet</span><span class="inp sm sel">усилие: среднее</span>
+      <span class="sp"></span>
+      <span class="hint"><kbd>⏎</kbd> отправить · <kbd>⇧⏎</kbd> строка</span>
+      <span class="btn danger"><i class="ic ic-stop"></i>Стоп<kbd>Esc</kbd></span>
+      <span class="btn primary icon"><i class="ic ic-up"></i></span>
+    </div>
+  </div>
+</div></section>
+  <aside class="rp rapp">
+  <div class="rp-h"><i class="ic ic-app"></i><b>Приложение</b><span class="n">3</span><span class="sp"></span><kbd>Alt 6</kbd><span class="ib" title="Свернуть"><i class="ic ic-r"></i></span></div>
+  
+  <div class="rp-b"><div class="app">
+  <div class="ah"><i class="ic ic-app"></i><b>vite</b><code>:5173</code><span class="st ok"><i class="ic ic-dot s"></i>работает</span></div>
+  <div class="am"><i class="ic ic-clock"></i>2 ч 14 мин<span class="sep">·</span><span class="num">84 МБ</span></div><div class="aa"><code>perimeter.pp.yan.dev/a/5173</code><span class="lnks"><i class="ic ic-copy s dim"></i></span></div><pre class="log ">VITE v7.1.2  <i>ready in 412 ms</i>
+<i>➜</i>  Local:   <b>http://localhost:5173/</b>
+14:03:21 [vite] <span class="ok">hmr update</span> /src/components/RightRail.tsx</pre><div class="af"><span class="btn sm primary"><i class="ic ic-ext s"></i>Открыть</span><span class="sp"></span><span class="btn sm"><i class="ic ic-restart s"></i></span><span class="btn sm danger"><i class="ic ic-stop s"></i></span></div></div><div class="app">
+  <div class="ah"><i class="ic ic-api"></i><b>api</b><code>:3000</code><span class="st warn"><i class="ic ic-half s"></i>поднимается</span></div>
+  <div class="am"><i class="ic ic-clock"></i>1 мин 12 с<span class="sep">·</span><span class="num">38 МБ</span></div><div class="aa"><code>127.0.0.1:3000</code><span class="lnks"><span class="dim xs">проба молчит 8 с</span></span></div><pre class="log t2"><i>&gt;</i> @perimeter/api dev
+14:01:44 <span class="wr">warn</span> slow import: prisma client 2,1 с</pre><div class="af"><span class="btn sm off"><i class="ic ic-ext s"></i>Открыть</span><span class="sp"></span><span class="btn sm"><i class="ic ic-restart s"></i></span><span class="btn sm danger"><i class="ic ic-stop s"></i></span></div></div><div class="app" data-k="db">
+  <div class="ah"><i class="ic ic-db"></i><b>postgres</b><code>:5432</code><span class="st ok"><i class="ic ic-dot s"></i>работает</span></div>
+  <div class="am"><i class="ic ic-box"></i>docker · 3 сут<span class="sep">·</span><span class="num">41 МБ</span></div><div class="aa"><code>127.0.0.1:5432</code><span class="lnks"><span class="dim xs">только TCP</span></span></div><div class="af"><span class="btn sm"><i class="ic ic-restart s"></i></span><span class="btn sm danger"><i class="ic ic-stop s"></i></span><span class="sp"></span><span class="dim xs">вне сессии</span></div></div>
+    <div class="sysp"><i class="ic ic-server s"></i>Системные<span class="n">4</span><span class="r lnk">показать</span></div>
+  </div>
+</aside><aside class="rp rtools"><div class="rp-h"><i class="ic ic-panel"></i><b>Инструменты</b><span class="n">сессия</span><span class="sp"></span><kbd>Alt 7</kbd><span class="ib" title="Свернуть"><i class="ic ic-r"></i></span></div>
+  <div class="tabs"><span class="on"><i class="ic ic-file s"></i>Файлы</span><span><i class="ic ic-diff s"></i>Изменения<b class="cnt">3</b></span><span><i class="ic ic-term s"></i>Терминал</span><span><i class="ic ic-globe s"></i>Браузер</span><span class="sp"></span></div>
+  <div class="split"><div class="pane" style="flex:1">
+    <div class="ftabs"><span class="ft on"><i class="ic ic-md s"></i>usage.md<i class="ic ic-x s"></i></span><span class="ft"><i class="ic ic-html s"></i>index.html<i class="ic ic-x s"></i></span><span class="sp"></span><span class="seg mini"><span class="on">Рендер</span><span>Исходник</span></span></div>
+    <div class="view" style="flex-direction:row">
+      <div class="ftree" style="width:168px">
+        <div><i class="ic ic-d s"></i><span class="nm">apps</span></div><div class="d1"><i class="ic ic-d s"></i><span class="nm">desktop</span></div><div class="d2"><i class="ic ic-d s"></i><span class="nm">renderer</span></div><div class="d1"><i class="ic ic-r s"></i><span class="nm">packages</span></div>
+        <div><i class="ic ic-d s"></i><span class="nm">docs</span></div><div class="d1"><i class="ic ic-file s"></i><span class="nm">notes.md</span><span class="m">рендер</span></div><div class="d1 on"><i class="ic ic-file s"></i><span class="nm">usage.md</span></div>
+        <div><i class="ic ic-file s"></i><span class="nm">AGENTS.md</span><span class="m k">старт</span></div><div><i class="ic ic-file s"></i><span class="nm">index.html</span><span class="m k">стр.</span></div>
+      </div>
+      <div class="viewb"><div class="mdr">
+        <h1>Usage в статусе</h1><p class="meta">docs/usage.md · 18 строк · обновлён 14:03</p>
+        <h2>Что отдаёт SDK</h2>
+        <ul><li><code>percentage</code> — доля контекста, 0–100;</li><li><code>totalTokens</code>, <code>maxTokens</code>;</li><li><code>cost_usd</code> — только за ход.</li></ul>
+        <h2>Откуда цена</h2>
+        <p><code>message.usage</code> умножается на курс аккаунта; для подписки — доля лимита.</p>
+      </div></div>
+    </div>
+  </div></div>
+</aside><footer class="status">
+  <span class="si"><i class="dot ok"></i>VPS · подключено</span>
+  <span class="si">Контекст <span class="meter"><i style="width:38%"></i></span><b>38%</b><span class="dim num">77k / 200k</span></span>
+  <span class="si">Лимиты <span class="meter"><i style="width:42%"></i></span><span class="num">42%</span><span class="dim">нед.</span><span class="meter warn"><i style="width:81%"></i></span><span class="num">81%</span></span>
+  <span class="si"><span class="num">0,42 $</span><span class="dim">· ход 3 мин</span></span>
+  <span class="sp"></span>
+  <span class="si"><i class="ic ic-bell s"></i><b>2</b></span>
+</footer>
+</div></div></div>
+</figure>
+<figure class="board" data-id="d1b">
+  <figcaption class="cap"><b>1b</b>Рейка: клик по значку проекта раскрывает его сессии списком поверх ленты — панели не сворачиваются, лента остаётся на месте. Выбор — клик или <kbd>⏎</kbd>, <kbd>Esc</kbd> закрывает<span>1440 × 900</span></figcaption>
+  <div class="zw"><div><div class="win both">
+  <nav class="act"><a class="ai on" title="Сессии"><i class="ic ic-sessions l"></i></a><a class="ai" title="Задачи"><i class="ic ic-tasks l"></i><b class="badge">3</b></a><a class="ai" title="База знаний"><i class="ic ic-kb l"></i></a><a class="ai" title="Поиск · Ctrl K"><i class="ic ic-search l"></i></a><span class="sp"></span><a class="ai" title="Настройки"><i class="ic ic-set l"></i></a></nav><aside class="rail">
+  <a class="ri" title="Новая сессия · Ctrl N" style="background:var(--accent-soft);color:var(--accent)"><i class="ic ic-plus"></i></a>
+  <a class="ri" title="Поиск по всему · Ctrl K"><i class="ic ic-search"></i></a>
+  <div class="sep"></div>
+  <a class="ri on" title="perimeter · VPS и ПК · 9 сессий"><span class="rt">pe</span><b class="cnt">9</b></a>
+  <a class="ri" title="Делой · VPS · 3 сессии · одна ждёт разрешения"><span class="rt">де</span><b class="cnt warn">1</b></a>
+  <a class="ri" title="конвейер · ПК · 1 сессия"><span class="rt">ко</span></a>
+  <span class="sp"></span>
+  <a class="ri" title="Архив · 48 сессий"><span class="rt"><i class="ic ic-box"></i></span><b class="cnt">48</b></a>
+</aside><div class="flyout">
+  <div class="fh"><i class="ic ic-git"></i><b>perimeter</b><span class="n">9 сессий · VPS и ПК</span><kbd>Esc</kbd></div>
+  <div class="fb">
+    <div class="grp-h"><i class="ic ic-d s"></i>perimeter<span class="pe">· VPS</span><span class="n">6</span></div>
+    
+    <div class="srow on"><div class="r1"><span class="nm">редизайн клиента</span><span class="st run"><i class="ic ic-act"></i>работает</span></div><div class="r2"><span>Claude · подписка · sonnet</span><span class="tm">сейчас</span></div></div>
+    <div class="srow"><div class="r1"><span class="nm">карточки приложений</span></div><div class="r2"><span>Codex · рабочий</span><span class="tm">12 мин</span></div></div>
+    <div class="srow"><div class="r1"><span class="nm">порты и проброс</span></div><div class="r2"><span>Claude · подписка · haiku</span><span class="tm">1 ч</span></div></div>
+    <div class="srow"><div class="r1"><span class="nm">стенд ленты</span><span class="st run"><i class="ic ic-act"></i>работает</span></div><div class="r2"><span>Claude · подписка · opus</span><span class="tm">2 ч</span></div></div>
+    <div class="srow"><div class="r1"><span class="nm">протокол v2</span></div><div class="r2"><span>Claude · подписка · opus</span><span class="tm">вчера</span></div></div>
+    <div class="srow"><div class="r1"><span class="nm">codex: типы протокола</span></div><div class="r2"><span>Codex · рабочий</span><span class="tm">вчера</span></div></div>
+    <div class="grp-h"><i class="ic ic-d s"></i>perimeter<span class="pe">· ПК</span><span class="n">3</span></div>
+    
+    <div class="srow"><div class="r1"><span class="nm">документация v2</span></div><div class="r2"><span>Claude · API</span><span class="tm">20 мин</span></div></div>
+    <div class="srow"><div class="r1"><span class="nm">макеты D</span></div><div class="r2"><span>Claude · подписка · sonnet</span><span class="tm">1 ч</span></div></div>
+    <div class="srow"><div class="r1"><span class="nm">codex: чистка ленты</span><span class="st idle"><i class="ic ic-refresh"></i>подгружается</span></div><div class="r2"><span>Codex · рабочий</span><span class="tm">4 ч</span></div></div>
+  </div>
+  <div class="ff"><span class="btn sm"><i class="ic ic-plus s"></i>Новая<kbd>Ctrl N</kbd></span><span class="btn sm ghost">Все проекты<i class="ic ic-r s"></i></span></div>
+</div>
+  <section class="center sm"><header class="head">
+  <div class="h-l"><span class="ttl">редизайн клиента</span><span class="st run"><i class="ic ic-act s"></i>работает</span></div>
+  <div class="h-r"><span class="btn ghost" title="Детализация ленты · Ctrl O — переключает Normal / Thinking / Verbose">Normal<kbd>Ctrl O</kbd></span>
+    <span class="btn ghost" title="Изменения за ход · 3"><i class="ic ic-diff"></i>Изменения<b class="cnt">3</b></span>
+    <span class="ib on" title="Панель «Приложение» · Alt 6"><i class="ic ic-app"></i></span>
+    <span class="ib on" title="Панель «Инструменты» · Alt 7"><i class="ic ic-panel"></i></span>
+    <span class="ib" title="Ещё"><i class="ic ic-more"></i></span>
+  </div>
+</header><div class="feed"><div class="col">
+    <div class="you"><div class="who"><i class="ic ic-user s"></i>ты<span class="tm">14:02</span></div><p>Посмотри, как устроен клиент. Пересобери — для этого нужно удалить старую сборку.</p></div>
+    <div class="think"><i class="ic ic-r s"></i><i class="ic ic-spark s"></i><b>Размышление</b><span class="dim">· 8 с</span></div>
+    <div class="grp">
+      <div class="grp-h"><i class="ic ic-d s"></i><b>12 шагов</b><span class="dim">· 3 мин 12 с · изменено 2 файла</span><span class="r"><b>+12</b> <i>−4</i></span></div>
+      <div class="steps">
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Поиск файлов</span><code class="o">apps/desktop/renderer/src/**/*.tsx</code><span class="res">61 файл</span></div></div>
+        
+        <div class="step open"><div class="l"><i class="ic ic-d s"></i><span class="v">Правка</span><code class="o">…/src/components/RightRail.tsx</code><span class="res"><b class="add">+6</b> <b class="del">−2</b> · строки 7–8</span></div><div class="diff"><pre><span class="dl"><i class="ln">6</i><i class="ln">6</i><i class="sg"> </i><span class="cd">  <span class="kw">if</span> (!d) <span class="kw">return</span> <span class="kw">null</span>;</span></span><span class="dl del"><i class="ln">7</i><i class="ln"></i><i class="sg">−</i><span class="cd">  <span class="kw">const</span> <i class="w">raw</i> = d[<span class="str">'usedPercentage'</span>] ?? d[<span class="str">'used_percentage'</span>];</span></span><span class="dl add"><i class="ln"></i><i class="ln">7</i><i class="sg">+</i><span class="cd">  <span class="kw">const</span> <i class="w">pct</i> = d[<span class="str">'percentage'</span>];</span></span><span class="dl del"><i class="ln">8</i><i class="ln"></i><i class="sg">−</i><span class="cd">  <span class="kw">if</span> (<span class="kw">typeof</span> <i class="w">raw</i> === <span class="str">'number'</span>) <span class="kw">return</span> { pct: <span class="fn">Math.round</span>(<i class="w">raw</i>) };</span></span><span class="dl add"><i class="ln"></i><i class="ln">8</i><i class="sg">+</i><span class="cd">  <span class="kw">if</span> (<span class="kw">typeof</span> <i class="w">pct</i> === <span class="str">'number'</span>) <span class="kw">return</span> { pct: <span class="fn">Math.round</span>(<i class="w">pct</i>) };</span></span></pre></div></div>
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Команда</span><code class="o">npm test -- RightRail</code><span class="res">14 passed · 6 с</span></div></div>
+        <div class="more"><i class="ic ic-d s"></i>ещё 9 шагов<span class="dim">· показать все</span></div>
+      </div>
+    </div>
+    <div class="agent">
+      <p>Нашёл причину: клиент читает <code>usedPercentage</code>, а SDK отдаёт <code>percentage</code>, <code>totalTokens</code> и <code>maxTokens</code>. Разбор поправил в <code>RightRail.tsx</code>, тест зелёный — 14 из 14.</p>
+      
+    </div>
+    <div class="agent typing"><p>Пересоберу клиент с нуля. Для этого удалю старую сборку в <code>apps/desktop/dist-renderer</code><span class="caret"></span></p></div>
+    <div class="perm">
+  <div class="ph"><i class="ic ic-lock warn"></i><b>Разрешить команду?</b><span class="tool">Bash</span><span class="when">ждёт 12 с</span></div>
+  <pre class="cmd"><b>$ </b>rm -rf apps/desktop/dist-renderer <b>&amp;&amp;</b> npm run build -w @perimeter/desktop</pre>
+  <p class="why">Удалить старую сборку и собрать клиент заново</p>
+  <div class="pa"><span class="btn primary"><kbd>Y</kbd>Разрешить</span><span class="btn"><kbd>N</kbd>Отклонить</span><span class="btn ghost"><kbd>A</kbd>Дальше не спрашивать<span class="dim">(Bash)</span></span></div>
+</div>
+  </div>
+</div><div class="plan"><span class="pt"><i class="ic ic-tasks s"></i>План <b>2/4</b></span><span class="pi done"><i class="ic ic-check s"></i>Причина</span><span class="pi done"><i class="ic ic-check s"></i>RightRail.tsx</span><span class="pi cur wait"><i class="ic ic-clock s"></i>Пересобрать<span class="dim">— ждёт разрешения</span></span><span class="pi"><i class="ic ic-ring s"></i>Стенд</span><span class="sp"></span></div><div class="comp sm">
+  
+  <div class="box">
+    <div class="tx"><span class="ph">Написать агенту — агент прочитает по ходу</span><span class="caret"></span></div>
+    <div class="bar">
+      <span class="inp sm sel">Claude · подписка · sonnet</span><span class="inp sm sel">усилие: среднее</span>
+      <span class="sp"></span>
+      <span class="hint"><kbd>⏎</kbd> отправить · <kbd>⇧⏎</kbd> строка</span>
+      <span class="btn danger"><i class="ic ic-stop"></i>Стоп<kbd>Esc</kbd></span>
+      <span class="btn primary icon"><i class="ic ic-up"></i></span>
+    </div>
+  </div>
+</div></section>
+  <aside class="rp rapp">
+  <div class="rp-h"><i class="ic ic-app"></i><b>Приложение</b><span class="n">3</span><span class="sp"></span><kbd>Alt 6</kbd><span class="ib" title="Свернуть"><i class="ic ic-r"></i></span></div>
+  
+  <div class="rp-b"><div class="app">
+  <div class="ah"><i class="ic ic-app"></i><b>vite</b><code>:5173</code><span class="st ok"><i class="ic ic-dot s"></i>работает</span></div>
+  <div class="am"><i class="ic ic-clock"></i>2 ч 14 мин<span class="sep">·</span><span class="num">84 МБ</span></div><div class="aa"><code>perimeter.pp.yan.dev/a/5173</code><span class="lnks"><i class="ic ic-copy s dim"></i></span></div><pre class="log ">VITE v7.1.2  <i>ready in 412 ms</i>
+<i>➜</i>  Local:   <b>http://localhost:5173/</b>
+14:03:21 [vite] <span class="ok">hmr update</span> /src/components/RightRail.tsx</pre><div class="af"><span class="btn sm primary"><i class="ic ic-ext s"></i>Открыть</span><span class="sp"></span><span class="btn sm"><i class="ic ic-restart s"></i></span><span class="btn sm danger"><i class="ic ic-stop s"></i></span></div></div><div class="app">
+  <div class="ah"><i class="ic ic-api"></i><b>api</b><code>:3000</code><span class="st warn"><i class="ic ic-half s"></i>поднимается</span></div>
+  <div class="am"><i class="ic ic-clock"></i>1 мин 12 с<span class="sep">·</span><span class="num">38 МБ</span></div><div class="aa"><code>127.0.0.1:3000</code><span class="lnks"><span class="dim xs">проба молчит 8 с</span></span></div><pre class="log t2"><i>&gt;</i> @perimeter/api dev
+14:01:44 <span class="wr">warn</span> slow import: prisma client 2,1 с</pre><div class="af"><span class="btn sm off"><i class="ic ic-ext s"></i>Открыть</span><span class="sp"></span><span class="btn sm"><i class="ic ic-restart s"></i></span><span class="btn sm danger"><i class="ic ic-stop s"></i></span></div></div><div class="app" data-k="db">
+  <div class="ah"><i class="ic ic-db"></i><b>postgres</b><code>:5432</code><span class="st ok"><i class="ic ic-dot s"></i>работает</span></div>
+  <div class="am"><i class="ic ic-box"></i>docker · 3 сут<span class="sep">·</span><span class="num">41 МБ</span></div><div class="aa"><code>127.0.0.1:5432</code><span class="lnks"><span class="dim xs">только TCP</span></span></div><div class="af"><span class="btn sm"><i class="ic ic-restart s"></i></span><span class="btn sm danger"><i class="ic ic-stop s"></i></span><span class="sp"></span><span class="dim xs">вне сессии</span></div></div>
+    <div class="sysp"><i class="ic ic-server s"></i>Системные<span class="n">4</span><span class="r lnk">показать</span></div>
+  </div>
+</aside><aside class="rp rtools"><div class="rp-h"><i class="ic ic-panel"></i><b>Инструменты</b><span class="n">сессия</span><span class="sp"></span><kbd>Alt 7</kbd><span class="ib" title="Свернуть"><i class="ic ic-r"></i></span></div>
+  <div class="tabs"><span class="on"><i class="ic ic-file s"></i>Файлы</span><span><i class="ic ic-diff s"></i>Изменения<b class="cnt">3</b></span><span><i class="ic ic-term s"></i>Терминал</span><span><i class="ic ic-globe s"></i>Браузер</span><span class="sp"></span></div>
+  <div class="split"><div class="pane" style="flex:1">
+    <div class="ftabs"><span class="ft on"><i class="ic ic-md s"></i>usage.md<i class="ic ic-x s"></i></span><span class="ft"><i class="ic ic-html s"></i>index.html<i class="ic ic-x s"></i></span><span class="sp"></span><span class="seg mini"><span class="on">Рендер</span><span>Исходник</span></span></div>
+    <div class="view" style="flex-direction:row">
+      <div class="ftree" style="width:168px">
+        <div><i class="ic ic-d s"></i><span class="nm">apps</span></div><div class="d1"><i class="ic ic-d s"></i><span class="nm">desktop</span></div><div class="d2"><i class="ic ic-d s"></i><span class="nm">renderer</span></div><div class="d1"><i class="ic ic-r s"></i><span class="nm">packages</span></div>
+        <div><i class="ic ic-d s"></i><span class="nm">docs</span></div><div class="d1"><i class="ic ic-file s"></i><span class="nm">notes.md</span><span class="m">рендер</span></div><div class="d1 on"><i class="ic ic-file s"></i><span class="nm">usage.md</span></div>
+        <div><i class="ic ic-file s"></i><span class="nm">AGENTS.md</span><span class="m k">старт</span></div><div><i class="ic ic-file s"></i><span class="nm">index.html</span><span class="m k">стр.</span></div>
+      </div>
+      <div class="viewb"><div class="mdr">
+        <h1>Usage в статусе</h1><p class="meta">docs/usage.md · 18 строк · обновлён 14:03</p>
+        <h2>Что отдаёт SDK</h2>
+        <ul><li><code>percentage</code> — доля контекста, 0–100;</li><li><code>totalTokens</code>, <code>maxTokens</code>;</li><li><code>cost_usd</code> — только за ход.</li></ul>
+        <h2>Откуда цена</h2>
+        <p><code>message.usage</code> умножается на курс аккаунта; для подписки — доля лимита.</p>
+      </div></div>
+    </div>
+  </div></div>
+</aside><footer class="status">
+  <span class="si"><i class="dot ok"></i>VPS · подключено</span>
+  <span class="si">Контекст <span class="meter"><i style="width:38%"></i></span><b>38%</b><span class="dim num">77k / 200k</span></span>
+  <span class="si">Лимиты <span class="meter"><i style="width:42%"></i></span><span class="num">42%</span><span class="dim">нед.</span><span class="meter warn"><i style="width:81%"></i></span><span class="num">81%</span></span>
+  <span class="si"><span class="num">0,42 $</span><span class="dim">· ход 3 мин</span></span>
+  <span class="sp"></span>
+  <span class="si"><i class="ic ic-bell s"></i><b>2</b></span>
+</footer>
+</div></div></div>
+</figure>
+<figure class="board" data-id="d2">
+  <figcaption class="cap"><b>2</b>Для чтения: обе панели свёрнуты в полоски иконок (<kbd>Ctrl \</kbd>), полный список сессий — 13 строк, группы по проекту и среде, «Ждут тебя» с командой прямо в строке. Лента — документ на 720 px<span>1440 × 900</span></figcaption>
+  <div class="zw"><div><div class="win read">
+  <nav class="act"><a class="ai on" title="Сессии"><i class="ic ic-sessions l"></i></a><a class="ai" title="Задачи"><i class="ic ic-tasks l"></i><b class="badge">3</b></a><a class="ai" title="База знаний"><i class="ic ic-kb l"></i></a><a class="ai" title="Поиск · Ctrl K"><i class="ic ic-search l"></i></a><span class="sp"></span><a class="ai" title="Настройки"><i class="ic ic-set l"></i></a></nav><aside class="side">
+  <div class="s-top">
+    <div class="search"><i class="ic ic-search"></i><span>Поиск по всему</span><kbd>Ctrl K</kbd></div>
+    <div class="btn primary w"><i class="ic ic-plus"></i>Новая сессия<kbd>Ctrl N</kbd></div>
+    <div class="seg envs"><span class="on">Все 13</span><span>VPS 9</span><span>ПК 4</span></div>
+  </div>
+  <div class="s-list">
+    <div class="grp-h need"><i class="ic ic-clock"></i>Ждут тебя<span class="n">1</span></div>
+    <div class="srow need">
+      <div class="r1"><span class="nm">Деплой на VPS</span><span class="st warn"><i class="ic ic-lock"></i>разрешение</span></div>
+      <div class="r2"><span>Делой · Claude · подписка</span><span class="tm">2 мин</span></div>
+      <div class="q"><b>Разрешить команду?</b><span class="c">rm -rf apps/desktop/dist-renderer &amp;&amp; npm run build</span></div>
+    </div>
+    <div class="grp-h"><i class="ic ic-d s"></i>perimeter<span class="pe">· VPS</span><span class="n">6</span></div>
+    
+    <div class="srow on">
+      <div class="r1"><span class="nm">редизайн клиента</span><span class="st run"><i class="ic ic-act"></i>работает</span></div>
+      <div class="r2"><span>Claude · подписка · sonnet</span><span class="tm">сейчас</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">карточки приложений</span></div>
+      <div class="r2"><span>Codex · рабочий</span><span class="tm">12 мин</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">порты и проброс</span></div>
+      <div class="r2"><span>Claude · подписка · haiku</span><span class="tm">1 ч</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">стенд ленты</span><span class="st run"><i class="ic ic-act"></i>работает</span></div>
+      <div class="r2"><span>Claude · подписка · opus</span><span class="tm">2 ч</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">протокол v2</span></div>
+      <div class="r2"><span>Claude · подписка · opus</span><span class="tm">вчера</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">codex: типы протокола</span></div>
+      <div class="r2"><span>Codex · рабочий</span><span class="tm">вчера</span></div>
+    </div>
+    <div class="grp-h"><i class="ic ic-d s"></i>perimeter<span class="pe">· ПК</span><span class="n">3</span></div>
+    
+    <div class="srow">
+      <div class="r1"><span class="nm">документация v2</span></div>
+      <div class="r2"><span>Claude · API</span><span class="tm">20 мин</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">макеты D</span></div>
+      <div class="r2"><span>Claude · подписка · sonnet</span><span class="tm">1 ч</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">codex: чистка ленты</span><span class="st idle"><i class="ic ic-refresh"></i>подгружается</span></div>
+      <div class="r2"><span>Codex · рабочий</span><span class="tm">4 ч</span></div>
+    </div>
+    <div class="grp-h"><i class="ic ic-d s"></i>Делой<span class="pe">· VPS</span><span class="n">3</span></div>
+    
+    <div class="srow">
+      <div class="r1"><span class="nm">перенос на xxl</span></div>
+      <div class="r2"><span>Claude · подписка</span><span class="tm">2 дня</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">деплой-скрипт</span></div>
+      <div class="r2"><span>Codex · рабочий</span><span class="tm">3 дня</span></div>
+    </div>
+    <div class="grp-h"><i class="ic ic-d s"></i>конвейер<span class="pe">· ПК</span><span class="n">1</span></div>
+    
+    <div class="srow">
+      <div class="r1"><span class="nm">черновик идеи</span></div>
+      <div class="r2"><span>Claude · подписка</span><span class="tm">3 дня</span></div>
+    </div>
+  </div>
+  <div class="keymap"><span>новая <kbd>Ctrl N</kbd></span><span>поиск <kbd>Ctrl K</kbd></span><span>панели <kbd>Ctrl \</kbd></span><span>разрешить <kbd>Y</kbd> / <kbd>N</kbd></span></div>
+  <div class="s-foot"><i class="ic ic-box"></i>Архив<span class="n">48</span><i class="ic ic-r s"></i></div>
+</aside>
+  <section class="center"><header class="head">
+  <div class="h-l"><span class="crumb">perimeter<i class="ic ic-r"></i></span><span class="ttl">редизайн клиента</span><span class="st run"><i class="ic ic-act s"></i>работает</span></div>
+  <div class="h-r"><span class="seg" title="Детализация ленты · Ctrl O"><span class="on">Normal</span><span>Thinking</span><span>Verbose</span></span><kbd>Ctrl O</kbd>
+    <span class="btn ghost" title="Изменения за ход · 3"><i class="ic ic-diff"></i>Изменения<b class="cnt">3</b></span>
+    <span class="ib" title="Панель «Приложение» · Alt 6"><i class="ic ic-app"></i></span>
+    <span class="ib" title="Панель «Инструменты» · Alt 7"><i class="ic ic-panel"></i></span>
+    <span class="ib" title="Ещё"><i class="ic ic-more"></i></span>
+  </div>
+</header><div class="feed"><div class="col">
+    <div class="you"><div class="who"><i class="ic ic-user s"></i>ты<span class="tm">14:02</span></div><p>Посмотри, как устроен клиент. Пересобери — для этого нужно удалить старую сборку.</p></div>
+    <div class="think"><i class="ic ic-r s"></i><i class="ic ic-spark s"></i><b>Размышление</b><span class="dim">· 8 с</span></div>
+    <div class="grp">
+      <div class="grp-h"><i class="ic ic-d s"></i><b>12 шагов</b><span class="dim">· 3 мин 12 с · изменено 2 файла</span><span class="r"><b>+12</b> <i>−4</i></span></div>
+      <div class="steps">
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Поиск файлов</span><code class="o">apps/desktop/renderer/src/**/*.tsx</code><span class="res">61 файл</span></div></div>
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Чтение</span><code class="o">…/src/components/RightRail.tsx</code><span class="res">строки 1–120</span></div></div>
+        <div class="step open"><div class="l"><i class="ic ic-d s"></i><span class="v">Правка</span><code class="o">…/src/components/RightRail.tsx</code><span class="res"><b class="add">+6</b> <b class="del">−2</b> · строки 7–8</span></div><div class="diff"><pre><span class="dl"><i class="ln">6</i><i class="ln">6</i><i class="sg"> </i><span class="cd">  <span class="kw">if</span> (!d) <span class="kw">return</span> <span class="kw">null</span>;</span></span><span class="dl del"><i class="ln">7</i><i class="ln"></i><i class="sg">−</i><span class="cd">  <span class="kw">const</span> <i class="w">raw</i> = d[<span class="str">'usedPercentage'</span>] ?? d[<span class="str">'used_percentage'</span>];</span></span><span class="dl add"><i class="ln"></i><i class="ln">7</i><i class="sg">+</i><span class="cd">  <span class="kw">const</span> <i class="w">pct</i> = d[<span class="str">'percentage'</span>];</span></span><span class="dl del"><i class="ln">8</i><i class="ln"></i><i class="sg">−</i><span class="cd">  <span class="kw">if</span> (<span class="kw">typeof</span> <i class="w">raw</i> === <span class="str">'number'</span>) <span class="kw">return</span> { pct: <span class="fn">Math.round</span>(<i class="w">raw</i>) };</span></span><span class="dl add"><i class="ln"></i><i class="ln">8</i><i class="sg">+</i><span class="cd">  <span class="kw">if</span> (<span class="kw">typeof</span> <i class="w">pct</i> === <span class="str">'number'</span>) <span class="kw">return</span> { pct: <span class="fn">Math.round</span>(<i class="w">pct</i>) };</span></span></pre></div></div>
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Команда</span><code class="o">npm test -- RightRail</code><span class="res">14 passed · 6 с</span></div></div>
+        <div class="more"><i class="ic ic-d s"></i>ещё 8 шагов<span class="dim">· показать все</span></div>
+      </div>
+    </div>
+    <div class="agent">
+      <p>Нашёл причину: клиент читает <code>usedPercentage</code>, а SDK отдаёт <code>percentage</code>, <code>totalTokens</code> и <code>maxTokens</code>. Разбор поправил в <code>RightRail.tsx</code>, тест зелёный — 14 из 14.</p>
+      <div class="code"><div class="ch"><span>ts</span><span class="r"><span class="btn ghost sm"><i class="ic ic-copy s"></i>Копировать</span></span></div><pre><span class="kw">const</span> pct = d[<span class="str">'percentage'</span>];
+<span class="kw">if</span> (<span class="kw">typeof</span> pct === <span class="str">'number'</span>) <span class="kw">return</span> { pct: <span class="fn">Math.round</span>(pct) };</pre></div>
+    </div>
+    <div class="agent typing"><p>Пересоберу клиент с нуля. Для этого удалю старую сборку в <code>apps/desktop/dist-renderer</code><span class="caret"></span></p></div>
+    <div class="perm">
+  <div class="ph"><i class="ic ic-lock warn"></i><b>Разрешить команду?</b><span class="tool">Bash</span><span class="when">ждёт 12 с</span></div>
+  <pre class="cmd"><b>$ </b>rm -rf apps/desktop/dist-renderer <b>&amp;&amp;</b> npm run build -w @perimeter/desktop</pre>
+  <p class="why">Удалить старую сборку и собрать клиент заново</p>
+  <div class="pa"><span class="btn primary"><kbd>Y</kbd>Разрешить</span><span class="btn"><kbd>N</kbd>Отклонить</span><span class="btn ghost"><kbd>A</kbd>Дальше не спрашивать<span class="dim">(Bash)</span></span><span class="hint">← → выбор · <kbd>⏎</kbd> подтвердить</span></div>
+</div>
+  </div>
+</div><div class="plan"><span class="pt"><i class="ic ic-tasks s"></i>План <b>2/4</b></span><span class="pi done"><i class="ic ic-check s"></i>Найти причину</span><span class="pi done"><i class="ic ic-check s"></i>Поправить RightRail.tsx</span><span class="pi cur wait"><i class="ic ic-clock s"></i>Пересобрать клиент<span class="dim">— ждёт разрешения</span></span><span class="pi"><i class="ic ic-ring s"></i>Проверить сборку на стенде</span><span class="sp"></span></div><div class="comp">
+  <div class="queue"><i class="ic ic-clock s"></i><b>В очереди 1</b><span class="dim">— отправится после ответа</span><span class="qt">После сборки прогони снимки стенда</span><span class="sp"></span><span class="btn ghost sm">Отправить сейчас<kbd>Ctrl ⏎</kbd></span><i class="ic ic-x s"></i></div>
+  <div class="box">
+    <div class="tx"><span class="ph">Написать агенту — дописать по ходу, агент прочитает</span><span class="caret"></span></div>
+    <div class="bar">
+      <span class="inp sm sel">Claude · подписка · sonnet</span><span class="inp sm sel">усилие: среднее</span><span class="inp sm sel">режим: по умолчанию</span>
+      <span class="sp"></span>
+      <span class="hint"><kbd>⏎</kbd> отправить · <kbd>⇧⏎</kbd> строка</span>
+      <span class="btn danger"><i class="ic ic-stop"></i>Стоп<kbd>Esc</kbd></span>
+      <span class="btn primary icon"><i class="ic ic-up"></i></span>
+    </div>
+  </div>
+</div></section>
+  <aside class="rp rapp strip" title="Приложение · 3 запущено · Alt 6 — раскрыть"><a class="sbi exp on"><i class="ic ic-app"></i><b class="bd">3</b></a><div class="sb-sep"></div>
+  <a class="sbi" title="vite :5173 · работает"><i class="ic ic-app"></i><i class="sd ok"></i></a>
+  <a class="sbi" title="api :3000 · поднимается"><i class="ic ic-api"></i><i class="sd warn"></i></a>
+  <a class="sbi" title="postgres :5432 · база"><i class="ic ic-db"></i></a>
+  <a class="sbi" title="Системные · 4"><i class="ic ic-server"></i></a>
+  <a class="sbi" title="Поделиться ссылкой со сроком"><i class="ic ic-link"></i></a></aside><aside class="rp rtools strip" title="Инструменты · Alt 7 — раскрыть"><a class="sbi exp"><i class="ic ic-panel"></i></a><div class="sb-sep"></div><a class="sbi" title="Файлы"><i class="ic ic-file"></i></a><a class="sbi on" title="Изменения · 3 — раскрыть"><i class="ic ic-diff"></i><b class="bd">3</b></a><a class="sbi" title="Терминал"><i class="ic ic-term"></i></a><a class="sbi" title="Браузер"><i class="ic ic-globe"></i></a></aside><footer class="status">
+  <span class="si"><i class="dot ok"></i>VPS · подключено</span>
+  <span class="si">Контекст <span class="meter"><i style="width:38%"></i></span><b>38%</b><span class="dim num">77k / 200k</span></span>
+  <span class="si">Лимиты <span class="meter"><i style="width:42%"></i></span><span class="num">42%</span><span class="dim">нед.</span><span class="meter warn"><i style="width:81%"></i></span><span class="num">81%</span></span>
+  <span class="si"><span class="num">0,42 $</span><span class="dim">· ход 3 мин</span></span>
+  <span class="sp"></span>
+  <span class="si"><i class="ic ic-bell s"></i><b>2</b></span>
+</footer>
+</div></div></div>
+</figure>
+<figure class="board" data-id="d3">
+  <figcaption class="cap"><b>3</b>«Приложение» раскрыто одной панелью (400 px) — список остаётся полным. Карточка: тип и порт, адреса шлюза и сервера, журнал, действия; «Поделиться» — ссылка со сроком на один порт, без входа в пульт. «Инструменты» свёрнуты<span>1440 × 900</span></figcaption>
+  <div class="zw"><div><div class="win appw">
+  <nav class="act"><a class="ai on" title="Сессии"><i class="ic ic-sessions l"></i></a><a class="ai" title="Задачи"><i class="ic ic-tasks l"></i><b class="badge">3</b></a><a class="ai" title="База знаний"><i class="ic ic-kb l"></i></a><a class="ai" title="Поиск · Ctrl K"><i class="ic ic-search l"></i></a><span class="sp"></span><a class="ai" title="Настройки"><i class="ic ic-set l"></i></a></nav><aside class="side">
+  <div class="s-top">
+    <div class="search"><i class="ic ic-search"></i><span>Поиск по всему</span><kbd>Ctrl K</kbd></div>
+    <div class="btn primary w"><i class="ic ic-plus"></i>Новая сессия<kbd>Ctrl N</kbd></div>
+    <div class="seg envs"><span class="on">Все 13</span><span>VPS 9</span><span>ПК 4</span></div>
+  </div>
+  <div class="s-list">
+    <div class="grp-h need"><i class="ic ic-clock"></i>Ждут тебя<span class="n">1</span></div>
+    <div class="srow need">
+      <div class="r1"><span class="nm">Деплой на VPS</span><span class="st warn"><i class="ic ic-lock"></i>разрешение</span></div>
+      <div class="r2"><span>Делой · Claude · подписка</span><span class="tm">2 мин</span></div>
+      <div class="q"><b>Разрешить команду?</b><span class="c">rm -rf apps/desktop/dist-renderer &amp;&amp; npm run build</span></div>
+    </div>
+    <div class="grp-h"><i class="ic ic-d s"></i>perimeter<span class="pe">· VPS</span><span class="n">6</span></div>
+    
+    <div class="srow on">
+      <div class="r1"><span class="nm">редизайн клиента</span><span class="st run"><i class="ic ic-act"></i>работает</span></div>
+      <div class="r2"><span>Claude · подписка · sonnet</span><span class="tm">сейчас</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">карточки приложений</span></div>
+      <div class="r2"><span>Codex · рабочий</span><span class="tm">12 мин</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">порты и проброс</span></div>
+      <div class="r2"><span>Claude · подписка · haiku</span><span class="tm">1 ч</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">стенд ленты</span><span class="st run"><i class="ic ic-act"></i>работает</span></div>
+      <div class="r2"><span>Claude · подписка · opus</span><span class="tm">2 ч</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">протокол v2</span></div>
+      <div class="r2"><span>Claude · подписка · opus</span><span class="tm">вчера</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">codex: типы протокола</span></div>
+      <div class="r2"><span>Codex · рабочий</span><span class="tm">вчера</span></div>
+    </div>
+    <div class="grp-h"><i class="ic ic-d s"></i>perimeter<span class="pe">· ПК</span><span class="n">3</span></div>
+    
+    <div class="srow">
+      <div class="r1"><span class="nm">документация v2</span></div>
+      <div class="r2"><span>Claude · API</span><span class="tm">20 мин</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">макеты D</span></div>
+      <div class="r2"><span>Claude · подписка · sonnet</span><span class="tm">1 ч</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">codex: чистка ленты</span><span class="st idle"><i class="ic ic-refresh"></i>подгружается</span></div>
+      <div class="r2"><span>Codex · рабочий</span><span class="tm">4 ч</span></div>
+    </div>
+    <div class="grp-h"><i class="ic ic-d s"></i>Делой<span class="pe">· VPS</span><span class="n">3</span></div>
+    
+    <div class="srow">
+      <div class="r1"><span class="nm">перенос на xxl</span></div>
+      <div class="r2"><span>Claude · подписка</span><span class="tm">2 дня</span></div>
+    </div>
+    <div class="srow">
+      <div class="r1"><span class="nm">деплой-скрипт</span></div>
+      <div class="r2"><span>Codex · рабочий</span><span class="tm">3 дня</span></div>
+    </div>
+    <div class="grp-h"><i class="ic ic-d s"></i>конвейер<span class="pe">· ПК</span><span class="n">1</span></div>
+    
+    <div class="srow">
+      <div class="r1"><span class="nm">черновик идеи</span></div>
+      <div class="r2"><span>Claude · подписка</span><span class="tm">3 дня</span></div>
+    </div>
+  </div>
+  <div class="keymap"><span>новая <kbd>Ctrl N</kbd></span><span>поиск <kbd>Ctrl K</kbd></span><span>панели <kbd>Ctrl \</kbd></span><span>разрешить <kbd>Y</kbd> / <kbd>N</kbd></span></div>
+  <div class="s-foot"><i class="ic ic-box"></i>Архив<span class="n">48</span><i class="ic ic-r s"></i></div>
+</aside>
+  <section class="center sm"><header class="head">
+  <div class="h-l"><span class="ttl">редизайн клиента</span><span class="st run"><i class="ic ic-act s"></i>работает</span></div>
+  <div class="h-r"><span class="btn ghost" title="Детализация ленты · Ctrl O — переключает Normal / Thinking / Verbose">Normal<kbd>Ctrl O</kbd></span>
+    <span class="btn ghost" title="Изменения за ход · 3"><i class="ic ic-diff"></i>Изменения<b class="cnt">3</b></span>
+    <span class="ib on" title="Панель «Приложение» · Alt 6"><i class="ic ic-app"></i></span>
+    <span class="ib" title="Панель «Инструменты» · Alt 7"><i class="ic ic-panel"></i></span>
+    <span class="ib" title="Ещё"><i class="ic ic-more"></i></span>
+  </div>
+</header><div class="feed"><div class="col">
+    <div class="agent prev"><p>Собрал клиент: 214 модулей, 1,8 МБ, предупреждений нет. Расхождения с макетом — только в отступах правой панели, снимки стенда покажу в конце.</p></div>
+    <div class="scrollmore">···</div>
+    <div class="grp">
+      <div class="grp-h"><i class="ic ic-d s"></i><b>12 шагов</b><span class="dim">· 3 мин 12 с · изменено 2 файла</span><span class="r"><b>+12</b> <i>−4</i></span></div>
+      <div class="steps">
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Правка</span><code class="o">…/src/components/RightRail.tsx</code><span class="res"><b class="add">+6</b> <b class="del">−2</b></span></div></div>
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Команда</span><code class="o">npm test -- RightRail</code><span class="res">14 passed · 6 с</span></div></div>
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Запуск</span><code class="o">vite · :5173</code><span class="res"><b class="add">up</b> · 340 мс</span></div></div>
+      </div>
+    </div>
+    <div class="agent">
+      <p>Нашёл причину: клиент читает <code>usedPercentage</code>, а SDK отдаёт <code>percentage</code>. Разбор поправил в <code>RightRail.tsx</code>, тест зелёный — 14 из 14.</p>
+      <div class="code"><div class="ch"><span>ts</span><span class="r"><span class="btn ghost sm"><i class="ic ic-copy s"></i>Копировать</span></span></div><pre><span class="kw">const</span> pct = d[<span class="str">'percentage'</span>];
+<span class="kw">if</span> (<span class="kw">typeof</span> pct === <span class="str">'number'</span>) <span class="kw">return</span> { pct: <span class="fn">Math.round</span>(pct) };</pre></div>
+    </div>
+    <div class="agent typing"><p>Пересоберу клиент с нуля. Для этого удалю старую сборку в <code>apps/desktop/dist-renderer</code><span class="caret"></span></p></div>
+    <div class="perm">
+  <div class="ph"><i class="ic ic-lock warn"></i><b>Разрешить команду?</b><span class="tool">Bash</span><span class="when">ждёт 12 с</span></div>
+  <pre class="cmd"><b>$ </b>rm -rf apps/desktop/dist-renderer <b>&amp;&amp;</b> npm run build -w @perimeter/desktop</pre>
+  <p class="why">Удалить старую сборку и собрать клиент заново</p>
+  <div class="pa"><span class="btn primary"><kbd>Y</kbd>Разрешить</span><span class="btn"><kbd>N</kbd>Отклонить</span><span class="btn ghost"><kbd>A</kbd>Дальше не спрашивать<span class="dim">(Bash)</span></span></div>
+</div>
+  </div>
+</div><div class="plan"><span class="pt"><i class="ic ic-tasks s"></i>План <b>2/4</b></span><span class="pi done"><i class="ic ic-check s"></i>Причина</span><span class="pi done"><i class="ic ic-check s"></i>RightRail.tsx</span><span class="pi cur wait"><i class="ic ic-clock s"></i>Пересобрать<span class="dim">— ждёт разрешения</span></span><span class="pi"><i class="ic ic-ring s"></i>Стенд</span><span class="sp"></span></div><div class="comp sm">
+  <div class="queue"><i class="ic ic-clock s"></i><b>В очереди 1</b><span class="dim">— отправится после ответа</span><span class="qt">После сборки прогони снимки стенда</span><span class="sp"></span><span class="btn ghost sm">Отправить сейчас<kbd>Ctrl ⏎</kbd></span><i class="ic ic-x s"></i></div>
+  <div class="box">
+    <div class="tx"><span class="ph">Написать агенту — агент прочитает по ходу</span><span class="caret"></span></div>
+    <div class="bar">
+      <span class="inp sm sel">Claude · подписка · sonnet</span><span class="inp sm sel">усилие: среднее</span>
+      <span class="sp"></span>
+      <span class="hint"><kbd>⏎</kbd> отправить · <kbd>⇧⏎</kbd> строка</span>
+      <span class="btn danger"><i class="ic ic-stop"></i>Стоп<kbd>Esc</kbd></span>
+      <span class="btn primary icon"><i class="ic ic-up"></i></span>
+    </div>
+  </div>
+</div></section>
+  <aside class="rp rapp">
+  <div class="rp-h"><i class="ic ic-app"></i><b>Приложение</b><span class="n">VPS · 3 запущено</span><span class="sp"></span><kbd>Alt 6</kbd><span class="ib" title="Свернуть"><i class="ic ic-r"></i></span></div>
+  <div class="tabs"><span class="on">Среда · 7</span><span>Этой сессии · 2</span><span>Системные · 4</span><span class="sp"></span><span class="lnk"><i class="ic ic-refresh s"></i>сейчас</span></div>
+  <div class="rp-b"><div class="app">
+  <div class="ah"><i class="ic ic-app"></i><b>vite</b><span class="tag acc">UI</span><code>:5173</code><span class="st ok"><i class="ic ic-dot s"></i>работает</span></div>
+  <div class="am"><i class="ic ic-clock"></i>2 ч 14 мин<span class="sep">·</span><i class="ic ic-sessions"></i>«редизайн клиента»<span class="sep">·</span><span class="num">84 МБ · 1,2 % CPU</span></div><div class="ar"><span class="l"><i class="ic ic-globe s"></i>шлюз</span><code>perimeter.pp.yan.dev/a/5173</code><span class="o">по токену</span></div>
+         <div class="ar"><span class="l"><i class="ic ic-server s"></i>на сервере</span><code>127.0.0.1:5173</code><span class="o">→ мой ПК · ssh -L</span></div><pre class="log ">VITE v7.1.2  <i>ready in 412 ms</i>
+<i>➜</i>  Local:   <b>http://localhost:5173/</b>
+14:03:21 [vite] <span class="ok">hmr update</span> /src/components/RightRail.tsx</pre><div class="af"><span class="btn sm primary"><i class="ic ic-ext s"></i>Открыть здесь</span><span class="btn sm"><i class="ic ic-panel s"></i>В панели</span><span class="btn sm"><i class="ic ic-globe s"></i>На сервере</span></div>
+         <div class="af"><span class="btn sm danger"><i class="ic ic-stop s"></i>Стоп</span><span class="btn sm"><i class="ic ic-restart s"></i>Рестарт</span><span class="btn sm"><i class="ic ic-term s"></i>Журнал</span><span class="sp"></span><span class="btn sm ghost"><i class="ic ic-link s"></i>Поделиться</span></div></div><div class="app">
+  <div class="ah"><i class="ic ic-api"></i><b>api</b><span class="tag acc">API</span><code>:3000</code><span class="st warn"><i class="ic ic-half s"></i>поднимается</span></div>
+  <div class="am"><i class="ic ic-clock"></i>1 мин 12 с<span class="sep">·</span><i class="ic ic-sessions"></i>сессия «редизайн клиента»<span class="sep">·</span><span class="num">38 МБ</span></div><div class="ar"><span class="l"><i class="ic ic-globe s"></i>шлюз</span><code>perimeter.pp.yan.dev/a/3000</code><span class="o">после старта</span></div>
+         <div class="ar"><span class="l"><i class="ic ic-server s"></i>на сервере</span><code>127.0.0.1:3000</code><span class="o">проба молчит 8 с</span></div><pre class="log "><i>&gt;</i> @perimeter/api dev
+14:01:44 <span class="wr">warn</span> slow import: prisma client 2,1 с</pre><div class="af"><span class="btn sm off"><i class="ic ic-ext s"></i>Открыть здесь</span><span class="btn sm"><i class="ic ic-globe s"></i>На сервере</span><span class="sp"></span><span class="btn sm danger"><i class="ic ic-stop s"></i>Стоп</span></div></div><div class="app" data-k="db">
+  <div class="ah"><i class="ic ic-db"></i><b>postgres</b><span class="tag acc">База</span><code>:5432</code><span class="st ok"><i class="ic ic-dot s"></i>работает</span></div>
+  <div class="am"><i class="ic ic-box"></i>docker · база perimeter<span class="sep">·</span><span class="num">3 сут · 41 МБ · 14 подключений</span></div><div class="ar"><span class="l"><i class="ic ic-server s"></i>на сервере</span><code>127.0.0.1:5432</code><span class="o">наружу не отдаётся</span></div><div class="af"><span class="btn sm"><i class="ic ic-term s"></i>Журнал</span><span class="btn sm"><i class="ic ic-restart s"></i>Рестарт</span><span class="btn sm danger"><i class="ic ic-stop s"></i>Стоп</span><span class="sp"></span><span class="dim xs">вне сессии</span></div></div>
+    <div class="sysp"><i class="ic ic-server s"></i>Системные<span class="n">4</span><span class="dim">ssh :22 · dns :53 · caddy :80, :443 · supervisor :8790</span><span class="r lnk">показать</span></div>
+  </div><div class="pop flip" style="--pop-top:232px"><div class="pt"><i class="ic ic-link"></i>Ссылка на 24 часа</div><div class="pu"><code>perimeter.pp.yan.dev/s/k3f9q2</code><span class="tag ok"><i class="ic ic-clock s"></i>до 14:06</span></div><p>Только <code>:5173</code>, без входа в пульт. Открывается с телефона и у команды.</p><div class="pr"><span class="btn sm"><i class="ic ic-copy s"></i>Копировать</span><span class="btn sm"><i class="ic ic-qr s"></i>Показать QR</span><span class="sp"></span><span class="btn sm danger">Выключить</span></div></div>
+</aside><aside class="rp rtools strip" title="Инструменты · Alt 7 — раскрыть"><a class="sbi exp"><i class="ic ic-panel"></i></a><div class="sb-sep"></div><a class="sbi" title="Файлы"><i class="ic ic-file"></i></a><a class="sbi on" title="Изменения · 3 — раскрыть"><i class="ic ic-diff"></i><b class="bd">3</b></a><a class="sbi" title="Терминал"><i class="ic ic-term"></i></a><a class="sbi" title="Браузер"><i class="ic ic-globe"></i></a></aside><footer class="status">
+  <span class="si"><i class="dot ok"></i>VPS · подключено</span>
+  <span class="si">Контекст <span class="meter"><i style="width:38%"></i></span><b>38%</b><span class="dim num">77k / 200k</span></span>
+  <span class="si">Лимиты <span class="meter"><i style="width:42%"></i></span><span class="num">42%</span><span class="dim">нед.</span><span class="meter warn"><i style="width:81%"></i></span><span class="num">81%</span></span>
+  <span class="si"><span class="num">0,42 $</span><span class="dim">· ход 3 мин</span></span>
+  <span class="sp"></span>
+  <span class="si"><i class="ic ic-bell s"></i><b>2</b></span>
+</footer>
+</div></div></div>
+</figure>
+<figure class="board" data-id="d3b">
+  <figcaption class="cap"><b>3b</b>«Инструменты» раскрыты широко (580 px) — Изменения по хункам сверху, Браузер — картинка серверного браузера снизу; список снова в рейке, лента держит 708 px. «Приложение» свёрнуто в полоску с счётчиком<span>1440 × 900</span></figcaption>
+  <div class="zw"><div><div class="win tools">
+  <nav class="act"><a class="ai on" title="Сессии"><i class="ic ic-sessions l"></i></a><a class="ai" title="Задачи"><i class="ic ic-tasks l"></i><b class="badge">3</b></a><a class="ai" title="База знаний"><i class="ic ic-kb l"></i></a><a class="ai" title="Поиск · Ctrl K"><i class="ic ic-search l"></i></a><span class="sp"></span><a class="ai" title="Настройки"><i class="ic ic-set l"></i></a></nav><aside class="rail">
+  <a class="ri" title="Новая сессия · Ctrl N" style="background:var(--accent-soft);color:var(--accent)"><i class="ic ic-plus"></i></a>
+  <a class="ri" title="Поиск по всему · Ctrl K"><i class="ic ic-search"></i></a>
+  <div class="sep"></div>
+  <a class="ri on" title="perimeter · VPS и ПК · 9 сессий"><span class="rt">pe</span><b class="cnt">9</b></a>
+  <a class="ri" title="Делой · VPS · 3 сессии · одна ждёт разрешения"><span class="rt">де</span><b class="cnt warn">1</b></a>
+  <a class="ri" title="конвейер · ПК · 1 сессия"><span class="rt">ко</span></a>
+  <span class="sp"></span>
+  <a class="ri" title="Архив · 48 сессий"><span class="rt"><i class="ic ic-box"></i></span><b class="cnt">48</b></a>
+</aside>
+  <section class="center sm"><header class="head">
+  <div class="h-l"><span class="crumb">perimeter<i class="ic ic-r"></i></span><span class="ttl">редизайн клиента</span><span class="st run"><i class="ic ic-act s"></i>работает</span></div>
+  <div class="h-r"><span class="btn ghost" title="Детализация ленты · Ctrl O — переключает Normal / Thinking / Verbose">Normal<kbd>Ctrl O</kbd></span>
+    <span class="btn ghost" title="Изменения за ход · 3"><i class="ic ic-diff"></i>Изменения<b class="cnt">3</b></span>
+    <span class="ib" title="Панель «Приложение» · Alt 6"><i class="ic ic-app"></i></span>
+    <span class="ib on" title="Панель «Инструменты» · Alt 7"><i class="ic ic-panel"></i></span>
+    <span class="ib" title="Ещё"><i class="ic ic-more"></i></span>
+  </div>
+</header><div class="feed"><div class="col">
+    <div class="agent prev"><p>Собрал клиент: 214 модулей, 1,8 МБ, предупреждений нет. Расхождения с макетом — только в отступах правой панели, снимки стенда покажу в конце.</p></div>
+    <div class="scrollmore">···</div>
+    <div class="grp">
+      <div class="grp-h"><i class="ic ic-d s"></i><b>12 шагов</b><span class="dim">· 3 мин 12 с · изменено 2 файла</span><span class="r"><b>+12</b> <i>−4</i></span></div>
+      <div class="steps">
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Правка</span><code class="o">…/src/components/RightRail.tsx</code><span class="res"><b class="add">+6</b> <b class="del">−2</b></span></div></div>
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Команда</span><code class="o">npm test -- RightRail</code><span class="res">14 passed · 6 с</span></div></div>
+        <div class="step"><div class="l"><i class="ic ic-r s"></i><span class="v">Запуск</span><code class="o">vite · :5173</code><span class="res"><b class="add">up</b> · 340 мс</span></div></div>
+      </div>
+    </div>
+    <div class="agent">
+      <p>Нашёл причину: клиент читает <code>usedPercentage</code>, а SDK отдаёт <code>percentage</code>. Разбор поправил в <code>RightRail.tsx</code>, тест зелёный — 14 из 14.</p>
+      <div class="code"><div class="ch"><span>ts</span><span class="r"><span class="btn ghost sm"><i class="ic ic-copy s"></i>Копировать</span></span></div><pre><span class="kw">const</span> pct = d[<span class="str">'percentage'</span>];
+<span class="kw">if</span> (<span class="kw">typeof</span> pct === <span class="str">'number'</span>) <span class="kw">return</span> { pct: <span class="fn">Math.round</span>(pct) };</pre></div>
+    </div>
+    <div class="agent typing"><p>Пересоберу клиент с нуля. Для этого удалю старую сборку в <code>apps/desktop/dist-renderer</code><span class="caret"></span></p></div>
+    <div class="perm">
+  <div class="ph"><i class="ic ic-lock warn"></i><b>Разрешить команду?</b><span class="tool">Bash</span><span class="when">ждёт 12 с</span></div>
+  <pre class="cmd"><b>$ </b>rm -rf apps/desktop/dist-renderer <b>&amp;&amp;</b> npm run build -w @perimeter/desktop</pre>
+  <p class="why">Удалить старую сборку и собрать клиент заново</p>
+  <div class="pa"><span class="btn primary"><kbd>Y</kbd>Разрешить</span><span class="btn"><kbd>N</kbd>Отклонить</span><span class="btn ghost"><kbd>A</kbd>Дальше не спрашивать<span class="dim">(Bash)</span></span></div>
+</div>
+  </div>
+</div><div class="plan"><span class="pt"><i class="ic ic-tasks s"></i>План <b>2/4</b></span><span class="pi done"><i class="ic ic-check s"></i>Причина</span><span class="pi done"><i class="ic ic-check s"></i>RightRail.tsx</span><span class="pi cur wait"><i class="ic ic-clock s"></i>Пересобрать<span class="dim">— ждёт разрешения</span></span><span class="pi"><i class="ic ic-ring s"></i>Стенд</span><span class="sp"></span></div><div class="comp sm">
+  <div class="queue"><i class="ic ic-clock s"></i><b>В очереди 1</b><span class="dim">— отправится после ответа</span><span class="qt">После сборки прогони снимки стенда</span><span class="sp"></span><span class="btn ghost sm">Отправить сейчас<kbd>Ctrl ⏎</kbd></span><i class="ic ic-x s"></i></div>
+  <div class="box">
+    <div class="tx"><span class="ph">Написать агенту — агент прочитает по ходу</span><span class="caret"></span></div>
+    <div class="bar">
+      <span class="inp sm sel">Claude · подписка · sonnet</span><span class="inp sm sel">усилие: среднее</span>
+      <span class="sp"></span>
+      <span class="hint"><kbd>⏎</kbd> отправить · <kbd>⇧⏎</kbd> строка</span>
+      <span class="btn danger"><i class="ic ic-stop"></i>Стоп<kbd>Esc</kbd></span>
+      <span class="btn primary icon"><i class="ic ic-up"></i></span>
+    </div>
+  </div>
+</div></section>
+  <aside class="rp rapp strip" title="Приложение · 3 запущено · Alt 6 — раскрыть"><a class="sbi exp on"><i class="ic ic-app"></i><b class="bd">3</b></a><div class="sb-sep"></div>
+  <a class="sbi" title="vite :5173 · работает"><i class="ic ic-app"></i><i class="sd ok"></i></a>
+  <a class="sbi" title="api :3000 · поднимается"><i class="ic ic-api"></i><i class="sd warn"></i></a>
+  <a class="sbi" title="postgres :5432 · база"><i class="ic ic-db"></i></a>
+  <a class="sbi" title="Системные · 4"><i class="ic ic-server"></i></a>
+  <a class="sbi" title="Поделиться ссылкой со сроком"><i class="ic ic-link"></i></a></aside><aside class="rp rtools"><div class="rp-h"><i class="ic ic-panel"></i><b>Инструменты</b><span class="n">2 файла из 3</span><span class="sp"></span><kbd>Alt 7</kbd><span class="ib" title="Свернуть"><i class="ic ic-r"></i></span></div>
+  <div class="split">
+    <div class="pane" style="flex:1.04">
+      <div class="tabs"><span><i class="ic ic-file s"></i>Файлы</span><span class="on"><i class="ic ic-diff s"></i>Изменения<b class="cnt">3</b></span><span><i class="ic ic-term s"></i>Терминал</span><span><i class="ic ic-globe s"></i>Браузер</span><span class="sp"></span><span class="dim xs">за ход · 2 файла из 3</span></div>
+      <div class="chg">
+        <div class="chg-f"><i class="ic ic-file s"></i><code>RightRail.tsx</code><span class="dim">renderer/src/components</span><span class="r"><b class="add">+6</b><b class="del">−2</b><span class="btn sm">Принять файл</span></span></div>
+        <div class="hunk">
+          <div class="hh"><span class="dim">Хунк 1 · строки 6–9</span><span class="r"><span class="btn sm primary"><i class="ic ic-check s"></i>Принять<kbd>⏎</kbd></span><span class="btn sm"><i class="ic ic-x s"></i>Отклонить<kbd>⌫</kbd></span></span></div>
+          <pre><span class="dl"><i class="ln">6</i><i class="ln">6</i><i class="sg"> </i><span class="cd">  <span class="kw">if</span> (!d) <span class="kw">return</span> <span class="kw">null</span>;</span></span><span class="dl del"><i class="ln">7</i><i class="ln"></i><i class="sg">−</i><span class="cd">  <span class="kw">const</span> <i class="w">raw</i> = d[<span class="str">'usedPercentage'</span>] ?? d[<span class="str">'used_percentage'</span>];</span></span><span class="dl add"><i class="ln"></i><i class="ln">7</i><i class="sg">+</i><span class="cd">  <span class="kw">const</span> <i class="w">pct</i> = d[<span class="str">'percentage'</span>];</span></span><span class="dl del"><i class="ln">8</i><i class="ln"></i><i class="sg">−</i><span class="cd">  <span class="kw">if</span> (<span class="kw">typeof</span> <i class="w">raw</i> === <span class="str">'number'</span>) <span class="kw">return</span> { pct: <span class="fn">Math.round</span>(<i class="w">raw</i>) };</span></span><span class="dl add"><i class="ln"></i><i class="ln">8</i><i class="sg">+</i><span class="cd">  <span class="kw">if</span> (<span class="kw">typeof</span> <i class="w">pct</i> === <span class="str">'number'</span>) <span class="kw">return</span> { pct: <span class="fn">Math.round</span>(<i class="w">pct</i>) };</span></span></pre>
+        </div>
+        <div class="hunk ok">
+          <div class="hh"><span class="st ok"><i class="ic ic-check s"></i>Хунк 2 · принят</span><span class="dim xs">строки 22–23</span><span class="r"><span class="lnk xs">вернуть</span></span></div>
+        </div>
+        <div class="chg-f" style="margin:0"><i class="ic ic-r s"></i><i class="ic ic-file s"></i><code>notes.md</code><span class="dim">docs</span><span class="r"><b class="add">+5</b></span></div>
+        <div class="chg-f" style="margin:0"><i class="ic ic-r s"></i><i class="ic ic-file s"></i><code>ctxNumbers.spec.ts</code><span class="dim">renderer/src/lib</span><span class="r"><b class="add">+14</b></span></div>
+      </div>
+    </div>
+    <div class="pane">
+      <div class="tabs"><span><i class="ic ic-file s"></i>Файлы</span><span><i class="ic ic-diff s"></i>Изменения<b class="cnt">3</b></span><span><i class="ic ic-term s"></i>Терминал</span><span class="on"><i class="ic ic-globe s"></i>Браузер</span><span class="sp"></span><span class="dim xs">профиль постоянный</span></div>
+      <div class="br">
+        <div class="br-bar"><i class="ic ic-back dim"></i><i class="ic ic-r dim"></i><i class="ic ic-restart dim"></i><div class="br-url"><i class="ic ic-lock s"></i>localhost:5173/status<span class="r"><i class="ic ic-more s dim"></i></span></div></div>
+        <div class="shot"><div class="pgmini">
+  <div class="mb"><b>Perimeter</b><span>Настройки › Статус</span><span class="sp"></span><span>VPS</span></div>
+  <div class="mg">
+    <div class="ms"><i class="k"></i><i></i><i></i><i class="s"></i><i></i><i class="s"></i><i></i><i></i><i class="s"></i><i></i></div>
+    <div class="mc">
+      <div class="tiles">
+        <div class="pt"><b>5</b><span>живых из 13</span><svg viewBox="0 0 60 12" preserveAspectRatio="none"><polyline points="0,8 10,6 20,7 30,4 40,6 50,3 60,5" fill="none" stroke="#2a78d6" stroke-width="1.5"/></svg></div>
+        <div class="pt"><b>6,7</b><span>ГБ память</span><svg viewBox="0 0 60 12" preserveAspectRatio="none"><polyline points="0,9 10,7 20,8 30,6 40,5 50,4 60,3" fill="none" stroke="#2a78d6" stroke-width="1.5"/></svg></div>
+        <div class="pt"><b>23</b><span>остывших</span><svg viewBox="0 0 60 12" preserveAspectRatio="none"><polyline points="0,4 10,5 20,4 30,6 40,5 50,7 60,6" fill="none" stroke="#a9a69c" stroke-width="1.5"/></svg></div>
+        <div class="pt"><b>2,1 с</b><span>подгрузка, медиана</span><svg viewBox="0 0 60 12" preserveAspectRatio="none"><polyline points="0,5 10,7 20,4 30,8 40,6 50,5 60,7" fill="none" stroke="#a9a69c" stroke-width="1.5"/></svg></div>
+      </div>
+      <div class="ln"><svg viewBox="0 0 220 34" preserveAspectRatio="none"><path d="M0 6.5H220M0 17.5H220M0 28.5H220" stroke="#e7e5df" stroke-width="1" vector-effect="non-scaling-stroke"/><polyline points="0,27 30,23 60,24 90,17 120,19 150,13 180,14 220,9" fill="none" stroke="#2a78d6" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg></div>
+      <div class="rows"><div class="rw"><b>редизайн клиента</b><span>живой</span><b>612 МБ</b></div><div class="rw"><b>Деплой на VPS</b><span>живой</span><b>384 МБ</b></div><div class="rw"><b>карточки приложений</b><span>остывшая</span><b>—</b></div><div class="rw"><b>codex: чистка ленты</b><span>подгружается</span><b>96 МБ</b></div><div class="rw"><b>порты и проброс</b><span>живой</span><b>1,6 ГБ</b></div></div>
+      <div class="lns"><i></i><i class="s"></i></div>
+    </div>
+  </div>
+</div><span class="tagcap">1280×800 · 14:03</span></div>
+        <div class="shot-cap"><span class="live"><i class="dot ok"></i>живой кадр</span><span>2 кадра/с · на сервере</span><span class="r"><span class="btn"><i class="ic ic-img s"></i>Поделиться картинкой</span><span class="btn primary"><i class="ic ic-ext s"></i>Открыть у меня</span></span></div>
+      </div>
+    </div>
+  </div>
+</aside><footer class="status">
+  <span class="si"><i class="dot ok"></i>VPS · подключено</span>
+  <span class="si">Контекст <span class="meter"><i style="width:38%"></i></span><b>38%</b><span class="dim num">77k / 200k</span></span>
+  <span class="si">Лимиты <span class="meter"><i style="width:42%"></i></span><span class="num">42%</span><span class="dim">нед.</span><span class="meter warn"><i style="width:81%"></i></span><span class="num">81%</span></span>
+  <span class="si"><span class="num">0,42 $</span><span class="dim">· ход 3 мин</span></span>
+  <span class="sp"></span>
+  <span class="si"><i class="ic ic-bell s"></i><b>2</b></span>
+</footer>
+</div></div></div>
+</figure>
+
+
+<section class="g-sec">Задачи и поиск</section>
+<figure class="board" data-id="d4">
+  <figcaption class="cap"><b>4</b>Доска задач проекта — раздел в activity bar. Колонки следуют за сессией; в карточке — исполнитель, ссылка на сессию и шаг пайплайна. «На проверке» — с итогом и кнопкой принятия<span>1440 × 900</span></figcaption>
+  <div class="zw"><div><div class="win full"><nav class="act"><a class="ai" title="Сессии"><i class="ic ic-sessions l"></i></a><a class="ai on" title="Задачи"><i class="ic ic-tasks l"></i><b class="badge">11</b></a><a class="ai" title="База знаний"><i class="ic ic-kb l"></i></a><a class="ai" title="Поиск · Ctrl K"><i class="ic ic-search l"></i></a><span class="sp"></span><a class="ai" title="Настройки"><i class="ic ic-set l"></i></a></nav><section class="pgfull">
+  <div class="pgh"><h1>Задачи<span> · perimeter</span></h1><div class="seg"><span class="on">Все 18</span><span>Мои 8</span><span>Пайплайны 2</span></div>
+    <span class="r"><span class="inp sm sel">Исполнитель: все</span><span class="btn primary"><i class="ic ic-plus"></i>Задача<kbd>Ctrl N</kbd></span><span class="note"><i class="ic ic-git s"></i> синк 12 с назад · без расхождений</span></span></div>
+  <div class="cols">
+    <div class="colk" data-s="todo"><div class="ch"><span class="sw"></span>К выполнению<span class="cnt">5</span><i class="ic ic-plus s"></i></div><div class="cl">
+      <div class="tc hi cur"><span class="id">pm-a1b2</span><div class="tct">Правая панель: две группы вместо семи вкладок</div><div class="tcm"><span class="st warn"><i class="ic ic-warn s"></i>высокий</span><span class="sp"></span><span class="dim">2 дня</span><span class="lnk">отправить…</span></div></div>
+      <div class="tc "><span class="id">pm-c3d4</span><div class="tct">Ресерч: проброс портов в вебе и на телефоне</div><div class="tcm"><span class="pipe">ресерч → постановка</span><span class="sp"></span><span class="dim">вчера</span></div></div>
+      <div class="tc "><span class="id">pm-e5f6</span><div class="tct">Обновить decisions.md по решениям v2</div><div class="tcm"><span class="dim">низкий</span><span class="sp"></span><span class="dim">5 дней</span></div></div>
+      <div class="tc "><span class="id">pm-g1h2</span><div class="tct">Спаривание по QR: код подтверждения в пульте</div><div class="tcm"><span class="dim">средний</span><span class="sp"></span><span class="dim">сегодня</span></div></div>
+      <div class="tc "><span class="id">pm-i2j3</span><div class="tct">Telegram-уведомитель: только сигналы и «разрешить / запретить»</div><div class="tcm"><span class="tag">потом · P2</span><span class="sp"></span></div></div>
+      <div class="tc ghost"><i class="ic ic-plus s"></i>Задача<kbd>Ctrl N</kbd></div>
+    </div></div>
+    <div class="colk" data-s="doing"><div class="ch"><span class="sw"></span>В работе<span class="cnt">3</span></div><div class="cl">
+      <div class="tc hi"><span class="id">pm-b7c8</span><div class="tct">Пересобрать клиент и починить цену в статусе</div><div class="tcm"><span class="av">cl</span>Claude · sonnet<span class="lnk">сессия «редизайн клиента»<i class="ic ic-arrow s"></i></span><span class="sp"></span><span class="st run"><i class="ic ic-act s"></i>3 мин</span></div><div class="tcm"><span class="pipe">сделать → ревью → поправить</span><span class="dim">шаг 1 из 3</span></div></div>
+      <div class="tc "><span class="id">pm-d9e0</span><div class="tct">Сжать журналирование хаба: батчинг дельт 30–50 мс</div><div class="tcm"><span class="av">cx</span>Codex · gpt-5<span class="lnk">сессия «codex: чистка ленты»<i class="ic ic-arrow s"></i></span><span class="sp"></span><span class="dim">2 ч</span></div></div>
+      <div class="tc "><span class="id">pm-k3l4</span><div class="tct">Диф в ленте: подсветка слов внутри строки</div><div class="tcm"><span class="av">cl</span>Claude · haiku<span class="lnk">сессия «макеты D»<i class="ic ic-arrow s"></i></span><span class="sp"></span><span class="dim">40 мин</span></div></div>
+      <div class="tc ghost"><i class="ic ic-plus s"></i>Взять в работу</div>
+    </div></div>
+    <div class="colk" data-s="review"><div class="ch"><span class="sw"></span>На проверке<span class="cnt">3</span><span class="wait">ждут тебя</span></div><div class="cl">
+      <div class="tc "><span class="id">pm-f1a2</span><div class="tct">Заметки по usage в docs/notes.md</div><div class="tcm"><span class="av">cl</span>Claude · sonnet<span class="lnk">сессия «стенд ленты»<i class="ic ic-arrow s"></i></span><span class="sp"></span><span class="dim">20 мин</span></div><div class="tcm"><span class="btn sm primary">Принять<kbd>⏎</kbd></span><span class="btn sm">Вернуть с правками…</span></div></div>
+      <div class="tc "><span class="id">pm-a3b4</span><div class="tct">Стенд: сценарий «длинная лента» на 10 000 элементов</div><div class="tcm"><span class="av">cl</span>Claude · opus<span class="lnk">сессия «стенд ленты»<i class="ic ic-arrow s"></i></span><span class="sp"></span><span class="dim">1 ч</span></div><div class="verdict">Итог: 56 fps, ни одного long task — бюджет раздела 4 соблюдён.<span class="lnk" style="margin-left:6px">смотреть</span></div><div class="tcm"><span class="btn sm primary">Принять<kbd>⏎</kbd></span><span class="btn sm">Вернуть с правками…</span></div></div>
+      <div class="tc "><span class="id">pm-m4n5</span><div class="tct">Архив: удаление выбранного с подтверждением</div><div class="tcm"><span class="av">cx</span>Codex · gpt-5<span class="lnk">сессия «деплой-скрипт»<i class="ic ic-arrow s"></i></span><span class="sp"></span><span class="dim">2 ч</span></div><div class="tcm"><span class="btn sm primary">Принять<kbd>⏎</kbd></span><span class="btn sm">Вернуть с правками…</span></div></div>
+      <div class="tc ghost"><i class="ic ic-plus s"></i>Задача</div>
+    </div></div>
+    <div class="colk" data-s="done"><div class="ch"><span class="sw"></span>Готово<span class="cnt">7</span></div><div class="cl">
+      <div class="tc done"><span class="id">pm-0a1b</span><div class="tct">Строка статуса: не больше пяти пунктов</div><div class="tcm"><span class="st ok"><i class="ic ic-check s"></i>принято</span><span class="sp"></span><span class="dim">yan · 2 дня</span></div></div>
+      <div class="tc done"><span class="id">pm-2c3d</span><div class="tct">Шкала контекста в статусе</div><div class="tcm"><span class="st ok"><i class="ic ic-check s"></i>принято</span><span class="sp"></span><span class="dim">yan · 3 дня</span></div></div>
+      <div class="tc done"><span class="id">pm-4e5f</span><div class="tct">Убрать SyncDialog: проект привязывается к среде по remote</div><div class="tcm"><span class="st ok"><i class="ic ic-check s"></i>принято</span><span class="sp"></span><span class="dim">yan · 4 дня</span></div></div>
+      <div class="tc done"><span class="id">pm-6f7a</span><div class="tct">Индикаторы теплоты — со списков на страницу «Статус»</div><div class="tcm"><span class="st ok"><i class="ic ic-check s"></i>принято</span><span class="sp"></span><span class="dim">yan · 6 дней</span></div></div>
+      <div class="tc mored"><span class="lnk">ещё 3 задачи<i class="ic ic-d s"></i></span></div>
+    </div></div>
+  </div>
+  
+</section><footer class="status">
+  <span class="si"><i class="dot ok"></i>VPS · подключено</span>
+  <span class="si">Контекст <span class="meter"><i style="width:38%"></i></span><b>38%</b><span class="dim num">77k / 200k</span></span>
+  <span class="si">Лимиты <span class="meter"><i style="width:42%"></i></span><span class="num">42%</span><span class="dim">нед.</span><span class="meter warn"><i style="width:81%"></i></span><span class="num">81%</span></span>
+  <span class="si"><span class="num">0,42 $</span><span class="dim">· ход 3 мин</span></span>
+  <span class="sp"></span>
+  <span class="si"><i class="ic ic-bell s"></i><b>2</b></span>
+</footer></div></div></div>
+</figure>
+<figure class="board" data-id="d4b">
+  <figcaption class="cap"><b>4b</b>Диалог «Отправить агенту» по <kbd>⏎</kbd> на выбранной карточке: кому, где, вводная, пайплайн. Внизу — ровно то, что получит агент. Доска остаётся за ним<span>1440 × 900</span></figcaption>
+  <div class="zw"><div><div class="win full"><nav class="act"><a class="ai" title="Сессии"><i class="ic ic-sessions l"></i></a><a class="ai on" title="Задачи"><i class="ic ic-tasks l"></i><b class="badge">11</b></a><a class="ai" title="База знаний"><i class="ic ic-kb l"></i></a><a class="ai" title="Поиск · Ctrl K"><i class="ic ic-search l"></i></a><span class="sp"></span><a class="ai" title="Настройки"><i class="ic ic-set l"></i></a></nav><section class="pgfull">
+  <div class="pgh"><h1>Задачи<span> · perimeter</span></h1><div class="seg"><span class="on">Все 18</span><span>Мои 8</span><span>Пайплайны 2</span></div>
+    <span class="r"><span class="inp sm sel">Исполнитель: все</span><span class="btn primary"><i class="ic ic-plus"></i>Задача<kbd>Ctrl N</kbd></span><span class="note"><i class="ic ic-git s"></i> синк 12 с назад · без расхождений</span></span></div>
+  <div class="cols">
+    <div class="colk" data-s="todo"><div class="ch"><span class="sw"></span>К выполнению<span class="cnt">5</span><i class="ic ic-plus s"></i></div><div class="cl">
+      <div class="tc hi cur"><span class="id">pm-a1b2</span><div class="tct">Правая панель: две группы вместо семи вкладок</div><div class="tcm"><span class="st warn"><i class="ic ic-warn s"></i>высокий</span><span class="sp"></span><span class="dim">2 дня</span><span class="lnk">отправить…</span></div></div>
+      <div class="tc "><span class="id">pm-c3d4</span><div class="tct">Ресерч: проброс портов в вебе и на телефоне</div><div class="tcm"><span class="pipe">ресерч → постановка</span><span class="sp"></span><span class="dim">вчера</span></div></div>
+      <div class="tc "><span class="id">pm-e5f6</span><div class="tct">Обновить decisions.md по решениям v2</div><div class="tcm"><span class="dim">низкий</span><span class="sp"></span><span class="dim">5 дней</span></div></div>
+      <div class="tc "><span class="id">pm-g1h2</span><div class="tct">Спаривание по QR: код подтверждения в пульте</div><div class="tcm"><span class="dim">средний</span><span class="sp"></span><span class="dim">сегодня</span></div></div>
+      <div class="tc "><span class="id">pm-i2j3</span><div class="tct">Telegram-уведомитель: только сигналы и «разрешить / запретить»</div><div class="tcm"><span class="tag">потом · P2</span><span class="sp"></span></div></div>
+      <div class="tc ghost"><i class="ic ic-plus s"></i>Задача<kbd>Ctrl N</kbd></div>
+    </div></div>
+    <div class="colk" data-s="doing"><div class="ch"><span class="sw"></span>В работе<span class="cnt">3</span></div><div class="cl">
+      <div class="tc hi"><span class="id">pm-b7c8</span><div class="tct">Пересобрать клиент и починить цену в статусе</div><div class="tcm"><span class="av">cl</span>Claude · sonnet<span class="lnk">сессия «редизайн клиента»<i class="ic ic-arrow s"></i></span><span class="sp"></span><span class="st run"><i class="ic ic-act s"></i>3 мин</span></div><div class="tcm"><span class="pipe">сделать → ревью → поправить</span><span class="dim">шаг 1 из 3</span></div></div>
+      <div class="tc "><span class="id">pm-d9e0</span><div class="tct">Сжать журналирование хаба: батчинг дельт 30–50 мс</div><div class="tcm"><span class="av">cx</span>Codex · gpt-5<span class="lnk">сессия «codex: чистка ленты»<i class="ic ic-arrow s"></i></span><span class="sp"></span><span class="dim">2 ч</span></div></div>
+      <div class="tc "><span class="id">pm-k3l4</span><div class="tct">Диф в ленте: подсветка слов внутри строки</div><div class="tcm"><span class="av">cl</span>Claude · haiku<span class="lnk">сессия «макеты D»<i class="ic ic-arrow s"></i></span><span class="sp"></span><span class="dim">40 мин</span></div></div>
+      <div class="tc ghost"><i class="ic ic-plus s"></i>Взять в работу</div>
+    </div></div>
+    <div class="colk" data-s="review"><div class="ch"><span class="sw"></span>На проверке<span class="cnt">3</span><span class="wait">ждут тебя</span></div><div class="cl">
+      <div class="tc "><span class="id">pm-f1a2</span><div class="tct">Заметки по usage в docs/notes.md</div><div class="tcm"><span class="av">cl</span>Claude · sonnet<span class="lnk">сессия «стенд ленты»<i class="ic ic-arrow s"></i></span><span class="sp"></span><span class="dim">20 мин</span></div><div class="tcm"><span class="btn sm primary">Принять<kbd>⏎</kbd></span><span class="btn sm">Вернуть с правками…</span></div></div>
+      <div class="tc "><span class="id">pm-a3b4</span><div class="tct">Стенд: сценарий «длинная лента» на 10 000 элементов</div><div class="tcm"><span class="av">cl</span>Claude · opus<span class="lnk">сессия «стенд ленты»<i class="ic ic-arrow s"></i></span><span class="sp"></span><span class="dim">1 ч</span></div><div class="verdict">Итог: 56 fps, ни одного long task — бюджет раздела 4 соблюдён.<span class="lnk" style="margin-left:6px">смотреть</span></div><div class="tcm"><span class="btn sm primary">Принять<kbd>⏎</kbd></span><span class="btn sm">Вернуть с правками…</span></div></div>
+      <div class="tc "><span class="id">pm-m4n5</span><div class="tct">Архив: удаление выбранного с подтверждением</div><div class="tcm"><span class="av">cx</span>Codex · gpt-5<span class="lnk">сессия «деплой-скрипт»<i class="ic ic-arrow s"></i></span><span class="sp"></span><span class="dim">2 ч</span></div><div class="tcm"><span class="btn sm primary">Принять<kbd>⏎</kbd></span><span class="btn sm">Вернуть с правками…</span></div></div>
+      <div class="tc ghost"><i class="ic ic-plus s"></i>Задача</div>
+    </div></div>
+    <div class="colk" data-s="done"><div class="ch"><span class="sw"></span>Готово<span class="cnt">7</span></div><div class="cl">
+      <div class="tc done"><span class="id">pm-0a1b</span><div class="tct">Строка статуса: не больше пяти пунктов</div><div class="tcm"><span class="st ok"><i class="ic ic-check s"></i>принято</span><span class="sp"></span><span class="dim">yan · 2 дня</span></div></div>
+      <div class="tc done"><span class="id">pm-2c3d</span><div class="tct">Шкала контекста в статусе</div><div class="tcm"><span class="st ok"><i class="ic ic-check s"></i>принято</span><span class="sp"></span><span class="dim">yan · 3 дня</span></div></div>
+      <div class="tc done"><span class="id">pm-4e5f</span><div class="tct">Убрать SyncDialog: проект привязывается к среде по remote</div><div class="tcm"><span class="st ok"><i class="ic ic-check s"></i>принято</span><span class="sp"></span><span class="dim">yan · 4 дня</span></div></div>
+      <div class="tc done"><span class="id">pm-6f7a</span><div class="tct">Индикаторы теплоты — со списков на страницу «Статус»</div><div class="tcm"><span class="st ok"><i class="ic ic-check s"></i>принято</span><span class="sp"></span><span class="dim">yan · 6 дней</span></div></div>
+      <div class="tc mored"><span class="lnk">ещё 3 задачи<i class="ic ic-d s"></i></span></div>
+    </div></div>
+  </div>
+  <div class="scrim"></div><div class="dlg" style="left:calc(50% - 320px);top:74px">
+  <div class="dlg-h"><i class="ic ic-send"></i>Отправить агенту<span class="id">pm-a1b2</span><span class="sp"></span><kbd>Esc</kbd><i class="ic ic-x"></i></div>
+  <div class="dlg-b">
+    <div class="frow"><label>Задача</label><div><b style="font-size:13.5px">Правая панель: две группы вместо семи вкладок</b><span class="dim sm"> · к выполнению · perimeter</span><div class="sub">Новая сессия получит имя задачи; итог вернётся в карточку</div></div></div>
+    <div class="frow"><label>Кому</label><div class="ctl"><span class="inp sel">Claude</span><span class="inp sel">подписка</span><span class="inp sel">sonnet</span><span class="inp sel">усилие: среднее</span></div></div>
+    <div class="frow"><label>Где</label><div>
+      <div class="ctl"><span class="inp sel">perimeter</span><span class="path">/home/yan/projects/perimeter · VPS velohost</span></div>
+      <div class="rads" style="margin-top:6px"><span class="rad on">Новая сессия — свежий контекст</span><span class="rad">В существующую<span class="inp sm sel">спокойные: 3</span></span></div>
+      <div class="ctl" style="margin-top:6px"><span class="chk"><i></i>в своей копии<span class="dim"> — ветка <span class="mono xs">perimeter/w-a1b2</span> от main</span></span></div>
+    </div></div>
+    <div class="frow"><label>Вводная</label><div><div class="area">Правая панель: две группы «Приложение» и «Инструменты» вместо семи вкладок. «Задачи» — в activity bar, «Контекст» — шкалой в статусе.<span class="caret"></span></div></div></div>
+    <div class="frow"><label>Пайплайн</label><div><span class="inp sel" style="min-width:236px">Сделать → Ревью → Поправить</span>
+      <div class="pipe"><span class="ps"><b>1</b>Сделать<i class="ic ic-dot s run"></i></span><i class="ic ic-arrow"></i><span class="ps human"><b>2</b>Ревью<i class="ic ic-clock warn s"></i></span><i class="ic ic-arrow"></i><span class="ps"><b>3</b>Поправить</span><span class="sub">после ревью — ждёт владельца</span></div>
+    </div></div>
+    <div class="preview"><b>Получит агент:</b> Задача: Правая панель: две группы… · Проект: perimeter (/home/yan/projects/perimeter) · Ветка: perimeter/w-a1b2
+Что вернуть в конце — одним сообщением: что сделано (файлы, ветка) · как проверено (команды и результат) · что осталось непроверенным.</div>
+  </div>
+  <div class="dlg-f"><span class="note">Запуск — кнопкой человека. Каждый шаг — сессия, которую видно в окне.</span><span class="sp"></span><span class="btn">Отменить</span><span class="btn primary">Отправить<kbd>⏎</kbd></span></div>
+</div>
+</section><footer class="status">
+  <span class="si"><i class="dot ok"></i>VPS · подключено</span>
+  <span class="si">Контекст <span class="meter"><i style="width:38%"></i></span><b>38%</b><span class="dim num">77k / 200k</span></span>
+  <span class="si">Лимиты <span class="meter"><i style="width:42%"></i></span><span class="num">42%</span><span class="dim">нед.</span><span class="meter warn"><i style="width:81%"></i></span><span class="num">81%</span></span>
+  <span class="si"><span class="num">0,42 $</span><span class="dim">· ход 3 мин</span></span>
+  <span class="sp"></span>
+  <span class="si"><i class="ic ic-bell s"></i><b>2</b></span>
+</footer></div></div></div>
+</figure>
+<figure class="board" data-id="d5">
+  <figcaption class="cap"><b>5</b>Сквозной поиск <kbd>Ctrl K</kbd> по всем средам: сессии и ленты (включая импорт), задачи, база знаний, среды — со сниппетами, подсветкой и маской секретов. Справа — где искать<span>1440 × 900</span></figcaption>
+  <div class="zw"><div><div class="win full"><nav class="act"><a class="ai" title="Сессии"><i class="ic ic-sessions l"></i></a><a class="ai" title="Задачи"><i class="ic ic-tasks l"></i><b class="badge">3</b></a><a class="ai" title="База знаний"><i class="ic ic-kb l"></i></a><a class="ai on" title="Поиск · Ctrl K"><i class="ic ic-search l"></i></a><span class="sp"></span><a class="ai" title="Настройки"><i class="ic ic-set l"></i></a></nav><section class="pgfull">
+  <div class="pgh"><h1>Поиск</h1><span class="sub">по всем средам, к которым есть доступ</span></div>
+  <div class="srch">
+    <div class="sres">
+      <div class="sq"><i class="ic ic-search"></i><b>проброс портов</b><span class="caret"></span><span class="sp"></span><span class="dim">2 среды · 84 мс · секреты в сниппетах скрыты</span><kbd>Esc</kbd></div>
+      <div class="sf"><span class="inp sm sel">Среда: все</span><span class="inp sm sel">Проект: все</span><span class="inp sm sel">Тип: всё</span><span class="inp sm sel">Время: всё</span><span class="sp"></span><span class="dim sm">Найдено 10</span><span class="dim xs">↑↓ выбор · ⏎ открыть</span></div>
+      <div class="rg"><div class="rg-h"><i class="ic ic-sessions s"></i>Сессии<b>4</b><span class="lnk">все</span></div>
+        <div class="rr sel"><i class="ic ic-sessions"></i><div><div class="rr-t">редизайн клиента<span class="tag">VPS</span><span class="dim">сегодня 14:02 · Claude</span></div><div class="rr-s">…для телефона без ssh нужен <mark>проброс</mark> <mark>портов</mark> через шлюз с токеном на своём домене, публичный <mark>порт</mark> — никогда…</div></div><span class="go">Открыть<kbd>⏎</kbd></span></div>
+        <div class="rr warm"><i class="ic ic-sessions"></i><div><div class="rr-t">Деплой на VPS<span class="tag">VPS</span><span class="dim">6 декабря · Claude</span></div><div class="rr-s">…вход в подписку шёл через серверный браузер: headless не пускал, <mark>проброса</mark> на сервере нет…</div></div><span class="go">Открыть<kbd>⏎</kbd></span></div>
+        <div class="rr "><i class="ic ic-ext"></i><div><div class="rr-t">nightly-refactor<span class="tag">Вне Perimeter</span><span class="tag">ПК</span><span class="dim">2 декабря · импорт, только читать</span></div><div class="rr-s">…джоба падает на шаге upload: <mark>порты</mark> 443 закрыты файрволом, <span class="mono">Bearer <span class="mask">▇▇▇▇▇▇▇▇</span></span>…</div></div><span class="go">Открыть<kbd>⏎</kbd></span></div>
+        <div class="rr "><i class="ic ic-sessions"></i><div><div class="rr-t">карточки приложений<span class="tag">VPS</span><span class="dim">сегодня 13:40 · Codex</span></div><div class="rr-s">…vite отдаёт сборку на :5173; <mark>проброс</mark> — только для своих устройств, для команды — шлюз…</div></div><span class="go">Открыть<kbd>⏎</kbd></span></div>
+      </div>
+      <div class="rg"><div class="rg-h"><i class="ic ic-tasks s"></i>Задачи<b>2</b><span class="lnk">все</span></div>
+        <div class="rr "><i class="ic ic-tasks"></i><div><div class="rr-t">Ресерч: проброс портов в вебе и на телефоне<span class="tag">к выполнению</span><span class="dim">perimeter</span></div><div class="rr-s">…основной путь — <span class="mono">ssh -L</span> на десктопе; вебу, PWA и телефону нужен шлюз в supervisor с токеном…</div></div><span class="go">Открыть<kbd>⏎</kbd></span></div>
+        <div class="rr "><i class="ic ic-tasks"></i><div><div class="rr-t">Шлюз по токену для приложений<span class="tag ok">готово</span><span class="dim">perimeter</span></div><div class="rr-s">…итог: адрес <span class="mono">perimeter.pp.yan.dev/a/5173</span>, срок ссылки — настройкой…</div></div><span class="go">Открыть<kbd>⏎</kbd></span></div>
+      </div>
+      <div class="rg"><div class="rg-h"><i class="ic ic-kb s"></i>База знаний<b>3</b><span class="lnk">все</span></div>
+        <div class="rr "><i class="ic ic-file"></i><div><div class="rr-t">Проброс портов и шлюз<span class="path">docs/kb · строка 14</span><span class="dim">perimeter</span></div><div class="rr-s">…<mark>проброс</mark> — только для своих устройств; для команды — именованный шлюз по токену на своём домене…</div></div><span class="go">Открыть<kbd>⏎</kbd></span></div>
+        <div class="rr warm"><i class="ic ic-file"></i><div><div class="rr-t">Веб-пульт: транспорт<span class="path">черновик от агента · docs/kb</span></div><div class="rr-s">…без ssh останутся варианты D / E / G, и это решение транспорта, а не браузера…</div></div><span class="go">Открыть<kbd>⏎</kbd></span></div>
+        <div class="rr "><i class="ic ic-file"></i><div><div class="rr-t">Правила работы в репозитории<span class="path">AGENTS.md · строка 31</span><span class="dim">perimeter</span></div><div class="rr-s">…Стенд <b>никогда</b> не подключается к прод <span class="mono">8790</span>; <mark>порты</mark> стенда останавливать по PID…</div></div><span class="go">Открыть<kbd>⏎</kbd></span></div>
+      </div>
+      <div class="rg"><div class="rg-h"><i class="ic ic-server s"></i>Среды<b>1</b><span class="lnk">все</span></div>
+        <div class="rr "><i class="ic ic-server"></i><div><div class="rr-t">VPS velohost<span class="tag acc">основная</span><span class="dim">supervisor 2.0.3 · 9 сессий</span></div><div class="rr-s"><span class="mono">открыты 22, 80, 443 · perimeter 127.0.0.1:8790 · vite :5173 · postgres :5432</span></div></div><span class="go">Открыть<kbd>⏎</kbd></span></div>
+      </div>
+    </div>
+    <div class="filters">
+      <h4>Среда</h4><div class="fgrp"><span class="on"><i class="ic ic-check s"></i>Все<span class="n">10</span></span><span><i class="dot ok"></i>VPS velohost<span class="n">7</span></span><span><i class="dot ok"></i>Этот компьютер<span class="n">3</span></span><span><i class="dot"></i>xxl<span class="st idle">не в линии</span></span></div>
+      <h4>Искать в</h4><div class="fgrp"><span class="on"><i class="ic ic-check s"></i>Сессии и ленты<span class="n">4</span></span><span class="on"><i class="ic ic-check s"></i>Задачи<span class="n">2</span></span><span class="on"><i class="ic ic-check s"></i>База знаний<span class="n">3</span></span><span class="on"><i class="ic ic-check s"></i>Среды<span class="n">1</span></span><span><i class="ic ic-dash s"></i>Файлы проекта<span class="n">—</span></span></div>
+      <h4>Время</h4><div class="fgrp"><span class="on"><i class="ic ic-check s"></i>Всё время</span><span><i class="ic ic-dash s"></i>Неделя</span><span><i class="ic ic-dash s"></i>С архивом<span class="n">вкл.</span></span></div>
+      <div class="fnote"><i class="ic ic-info"></i><span>Индекс — свой у каждой среды; запрос уходит только тем, к которым есть доступ. Чужое личное не покидает машину.</span></div>
+    </div>
+  </div>
+</section><footer class="status">
+  <span class="si"><i class="dot ok"></i>VPS · подключено</span>
+  <span class="si">Контекст <span class="meter"><i style="width:38%"></i></span><b>38%</b><span class="dim num">77k / 200k</span></span>
+  <span class="si">Лимиты <span class="meter"><i style="width:42%"></i></span><span class="num">42%</span><span class="dim">нед.</span><span class="meter warn"><i style="width:81%"></i></span><span class="num">81%</span></span>
+  <span class="si"><span class="num">0,42 $</span><span class="dim">· ход 3 мин</span></span>
+  <span class="sp"></span>
+  <span class="si"><i class="ic ic-bell s"></i><b>2</b></span>
+</footer></div></div></div>
+</figure>
+
+
+<section class="g-sec">Настройки</section>
+<figure class="board" data-id="d6">
+  <figcaption class="cap"><b>6</b>Настройки → «Статус»: единственное место, где видна теплота. Плитки-показатели, память по средам за 12 часов, политика N/M и таблица сессий: живой процесс, ждёт субагента, ждёт разрешения, подгружается, остывшая — с памятью и простоем<span>1440 × 900</span></figcaption>
+  <div class="zw"><div><div class="win set"><nav class="act"><a class="ai" title="Сессии"><i class="ic ic-sessions l"></i></a><a class="ai" title="Задачи"><i class="ic ic-tasks l"></i><b class="badge">3</b></a><a class="ai" title="База знаний"><i class="ic ic-kb l"></i></a><a class="ai" title="Поиск · Ctrl K"><i class="ic ic-search l"></i></a><span class="sp"></span><a class="ai on" title="Настройки"><i class="ic ic-set l"></i></a></nav><aside class="side"><div class="envpick"><i class="ic ic-server s"></i>VPS velohost<i class="ic ic-r"></i></div>
+<div class="snav"><a><i class="ic ic-set"></i>Общие</a><a><i class="ic ic-sun"></i>Внешний вид</a><a><i class="ic ic-key"></i>Горячие клавиши</a><a><i class="ic ic-bot"></i>Аккаунты и модели</a><a><i class="ic ic-server"></i>Серверы</a><a class="on"><i class="ic ic-act"></i>Статус</a><a><i class="ic ic-box"></i>Архив и хранение</a><a><i class="ic ic-shield"></i>Доступ</a><a><i class="ic ic-git"></i>Слой проекта</a></div></aside><section class="center"><div class="page one wide"><div class="page-in"><div class="inner">
+  <div class="pg-h"><div><h1 class="pg">Статус</h1><p>Живые процессы, память и подгрузки по всем средам · обновляется раз в 5 с</p></div>
+    <div class="h-act"><span class="inp sm sel">Среда: все</span><span class="inp sm sel">Период: 12 часов</span><span class="btn"><i class="ic ic-refresh"></i>Сейчас</span></div></div>
+  <div class="tiles">
+    <div class="tile"><div class="l"><i class="dot run"></i>Живые процессы</div><div class="v">5<small>из 13</small></div><div class="s">2 заняты ходом · 1 ждёт субагентов</div><svg viewBox="0 0 120 24" preserveAspectRatio="none"><polyline points="0,16 12,15 24,17 36,12 48,13 60,10 72,9 84,11 96,8 108,9 120,8" fill="none" class="spl" stroke-width="1.5" vector-effect="non-scaling-stroke"/><circle cx="120" cy="8" r="3" fill="var(--accent)"/></svg></div>
+    <div class="tile"><div class="l">Память живых</div><div class="v">6,7<small>ГБ</small></div><div class="s">из 8 ГБ · под правилом 2</div><svg viewBox="0 0 120 24" preserveAspectRatio="none"><polyline points="0,17 12,16 24,18 36,13 48,11 60,14 72,10 84,8 96,9 108,11 120,10" fill="none" class="spl" stroke-width="1.5" vector-effect="non-scaling-stroke"/><circle cx="120" cy="10" r="3" fill="var(--accent)"/></svg></div>
+    <div class="tile"><div class="l">Остывшие на диске</div><div class="v">23</div><div class="s">ленты 2,1 ГБ · поиск работает</div><svg viewBox="0 0 120 24" preserveAspectRatio="none"><polyline points="0,14 12,15 24,14 36,16 48,15 60,17 72,16 84,18 96,17 108,18 120,17" fill="none" class="spl" stroke-width="1.5" vector-effect="non-scaling-stroke"/><circle cx="120" cy="17" r="3" fill="var(--accent)"/></svg></div>
+    <div class="tile"><div class="l">Подгрузки за час</div><div class="v">3</div><div class="s">в среднем 2,1 с · дольше всех 4,8 с</div><svg viewBox="0 0 120 24" preserveAspectRatio="none"><polyline points="0,12 12,16 24,9 36,19 48,14 60,12 72,20 84,13 96,10 108,15 120,12" fill="none" class="spl" stroke-width="1.5" vector-effect="non-scaling-stroke"/><circle cx="120" cy="12" r="3" fill="var(--accent)"/></svg></div>
+  </div>
+  <div class="chart" style="margin-top:10px">
+    <div class="legend"><span class="t sm fg2">Память живых процессов по средам · за 12 ч · ГБ</span><span class="sp"></span><span class="li">VPS velohost <b>4,8</b></span><span class="li s2">Этот компьютер <b>1,9</b></span><span class="lim"><i></i>лимит машины, 8 ГБ</span></div>
+    <svg viewBox="0 0 1052 140" role="img" aria-label="Линейный график: память живых процессов, VPS выросла с 3,1 до 4,8 ГБ, Этот компьютер — с 1,2 до 1,9 ГБ">
+      <path class="gl" d="M44 14H940M44 44H940M44 74H940"/><path class="ax" d="M44 104H940"/>
+      <text x="36" y="17.5" text-anchor="end">6</text><text x="36" y="47.5" text-anchor="end">4</text><text x="36" y="77.5" text-anchor="end">2</text><text x="36" y="107.5" text-anchor="end">0</text>
+      <text x="44" y="128">03:00</text><text x="193" y="128" text-anchor="middle">06:00</text><text x="342" y="128" text-anchor="middle">09:00</text><text x="492" y="128" text-anchor="middle">12:00</text><text x="641" y="128" text-anchor="middle">15:00</text><text x="790" y="128" text-anchor="middle">18:00</text><text x="940" y="128" text-anchor="end">сейчас</text>
+      <text x="36" y="128" text-anchor="end" class="dim">ГБ</text>
+      <polyline class="s1" points="44,59.0 122,54.7 200,62.0 279,48.3 357,42.0 435,51.3 514,39.0 592,31.3 670,36.0 749,43.7 827,37.5 905,34.4 940,32.8"/>
+      <polyline class="s2" points="44,90.4 122,92.0 200,96.6 279,99.6 357,87.4 435,79.7 514,75.0 592,82.7 670,85.8 749,88.9 827,84.2 905,81.1 940,79.5"/>
+      <circle class="a1" cx="940" cy="32.8" r="4.5"/><circle class="a2" cx="940" cy="79.5" r="4.5"/>
+      <text x="950" y="36.6" class="gv">4,8</text><text x="950" y="83.3" class="gv">1,9</text>
+    </svg>
+    <div class="chart-f"><span>Шаг — час. В 09:00 по правилу памяти погашены две сессии, −0,6 ГБ</span><span class="sp"></span><span class="lnk">Таблица</span><span>·</span><span class="lnk">Гашения — в аудите</span></div>
+  </div>
+  <div class="two" style="grid-template-columns:minmax(0,1fr) 320px;gap:16px;margin-top:12px;align-items:start">
+    <div class="card"><div class="ch"><i class="ic ic-sessions"></i>Сессии<span class="h-act"><span class="csub">13 процессов · 2 под защитой · сначала тяжёлые</span><span class="inp sm sel">Среда: все</span></span></div>
+      <div class="cb tbl"><table class="t">
+        <tr><th>Сессия</th><th>Проект · среда</th><th>Состояние</th><th class="n">Память</th><th class="n">Простой</th><th class="n"></th></tr>
+        <tr class="prot"><td class="nw"><b>карточки приложений</b></td><td class="fg2 nw">perimeter · VPS</td><td><span class="st warn"><i class="ic ic-spark s"></i>ждёт субагентов · 2</span></td><td class="n">1,4 ГБ</td><td class="n">14 мин</td><td class="n dim xs">не гасим</td></tr>
+        <tr><td class="nw"><b>редизайн клиента</b></td><td class="fg2 nw">perimeter · VPS</td><td><span class="st run"><i class="ic ic-act s"></i>ход агента</span></td><td class="n">612 МБ</td><td class="n">—</td><td class="n dim xs">занята</td></tr>
+        <tr><td class="nw"><b>Деплой на VPS</b></td><td class="fg2 nw">Делой · VPS</td><td><span class="st run"><i class="ic ic-act s"></i>ждёт разрешения</span></td><td class="n">384 МБ</td><td class="n">2 мин</td><td class="n dim xs">ждёт вас</td></tr>
+        <tr><td class="nw"><b>документация v2</b></td><td class="fg2 nw">perimeter · ПК</td><td><span class="st run"><i class="ic ic-act s"></i>живой процесс</span></td><td class="n">1,6 ГБ</td><td class="n">20 мин</td><td class="n"><span class="lnk xs">погасить</span></td></tr>
+        <tr class="hi"><td class="nw"><b>codex: чистка ленты</b></td><td class="fg2 nw">perimeter · ПК</td><td><span class="st idle"><i class="ic ic-refresh s"></i>подгружается · 1,2 с</span></td><td class="n">96 МБ</td><td class="n">—</td><td class="n dim xs">вы разбудили</td></tr>
+        <tr><td class="nw"><b>протокол v2</b></td><td class="fg2 nw">perimeter · VPS</td><td><span class="st idle"><i class="ic ic-ring s"></i>остывшая · на диске</span></td><td class="n dim">41 МБ</td><td class="n">вчера</td><td class="n"><span class="lnk xs">разбудить</span></td></tr>
+        <tr><td class="nw"><b>перенос на xxl</b></td><td class="fg2 nw">Делой · VPS</td><td><span class="st idle"><i class="ic ic-ring s"></i>остывшая · на диске</span></td><td class="n dim">38 МБ</td><td class="n">2 дня</td><td class="n"><span class="lnk xs">разбудить</span></td></tr>
+      </table></div></div>
+    <div class="card pol"><div class="ch"><i class="ic ic-act"></i>Политика памяти<span class="h-act"><span class="btn sm primary">Сохранить<kbd>Ctrl S</kbd></span></span></div>
+      <div class="cb">
+        <div class="row"><label>Гасить сессию<small>Простой от N минут и памяти больше M.</small></label><div class="ctl"><span class="dim sm">простой ≥</span><span class="inp sel num-w">30 мин</span><span class="dim sm">и память &gt;</span><span class="inp sel num-w">1,5 ГБ</span></div></div>
+        <div class="row"><label>Держать живых до<small>Сверх лимита гасится старейшая по простою.</small></label><div class="ctl"><span class="inp sel num-w">12</span><span class="after">процессов на среду</span></div></div>
+        <div class="row"><label>Никогда не гасить<small>Ждущих субагентов и занятых — всегда.</small></label><div class="ctl"><span class="chk"><i></i>ждущих субагентов</span><span class="chk"><i></i>занятых ходом или карточкой</span></div></div>
+      </div>
+      <div class="foot"><div class="callout warn" style="padding:9px 12px"><div><div class="t">Под правило подходят 2 сессии</div><p>«документация v2» — 20 мин, 1,6 ГБ; «субагент 2» — 24 мин, 1,1 ГБ.</p></div></div></div>
+    </div>
+  </div>
+</div></div></div></section><footer class="status">
+  <span class="si"><i class="dot ok"></i>VPS · подключено</span>
+  <span class="si">Контекст <span class="meter"><i style="width:38%"></i></span><b>38%</b><span class="dim num">77k / 200k</span></span>
+  <span class="si">Лимиты <span class="meter"><i style="width:42%"></i></span><span class="num">42%</span><span class="dim">нед.</span><span class="meter warn"><i style="width:81%"></i></span><span class="num">81%</span></span>
+  <span class="si"><span class="num">0,42 $</span><span class="dim">· ход 3 мин</span></span>
+  <span class="sp"></span>
+  <span class="si"><i class="ic ic-bell s"></i><b>2</b></span>
+</footer></div></div></div>
+</figure>
+<figure class="board" data-id="d7a">
+  <figcaption class="cap"><b>7a</b>Настройки → «Архив и хранение»: автоматически только консервировать и сжимать; удаление — по выбору, по умолчанию никогда; вручную — только выбранное в архиве и с подтверждением<span>1440 × 900</span></figcaption>
+  <div class="zw"><div><div class="win set"><nav class="act"><a class="ai" title="Сессии"><i class="ic ic-sessions l"></i></a><a class="ai" title="Задачи"><i class="ic ic-tasks l"></i><b class="badge">3</b></a><a class="ai" title="База знаний"><i class="ic ic-kb l"></i></a><a class="ai" title="Поиск · Ctrl K"><i class="ic ic-search l"></i></a><span class="sp"></span><a class="ai on" title="Настройки"><i class="ic ic-set l"></i></a></nav><aside class="side"><div class="envpick"><i class="ic ic-server s"></i>VPS velohost<i class="ic ic-r"></i></div>
+<div class="snav"><a><i class="ic ic-set"></i>Общие</a><a><i class="ic ic-sun"></i>Внешний вид</a><a><i class="ic ic-key"></i>Горячие клавиши</a><a><i class="ic ic-bot"></i>Аккаунты и модели</a><a><i class="ic ic-server"></i>Серверы</a><a><i class="ic ic-act"></i>Статус</a><a class="on"><i class="ic ic-box"></i>Архив и хранение</a><a><i class="ic ic-shield"></i>Доступ</a><a><i class="ic ic-git"></i>Слой проекта</a></div></aside><section class="center"><div class="page"><div class="page-in"><div class="inner">
+  <div class="pg-h"><div><h1 class="pg">Архив и хранение</h1><p>Что хранится, сколько занимает и когда уходит в архив · VPS velohost</p></div><div class="h-act"><span class="inp sm sel">Среда: VPS velohost</span></div></div>
+  <div class="sec"><div class="sh"><h2 class="sec">Хранилище</h2><p>2,7 ГБ из 40 ГБ</p><span class="h-act"><span class="dim sm">своя лента — не зависит от харнеса</span></span></div>
+    <div class="sbar"><i class="seg1" style="width:66%"></i><i class="seg2" style="width:24%"></i><i class="seg3" style="width:8%"></i><i class="seg4" style="width:2%"></i></div>
+    <div class="sleg"><span><i class="seg1"></i>Ленты активных <b>1,8 ГБ</b><span class="dim"> · 13 сессий</span></span><span><i class="seg2"></i>Архив <b>640 МБ</b><span class="dim"> · 48</span></span><span><i class="seg3"></i>Холодный архив <b>210 МБ</b><span class="dim"> · 71</span></span><span><i class="seg4"></i>Индекс поиска <b>96 МБ</b></span></div>
+  </div>
+  <div class="sec"><div class="sh"><h2 class="sec">Автоматически</h2><p>пересчёт — раз в час</p><span class="h-act"><span class="btn sm">Сбросить</span><span class="btn sm primary">Сохранить<kbd>Ctrl S</kbd></span></span></div>
+    <div class="row wl"><label>Консервировать после<small>Сессия без активности уходит из списка в архив. Поиск и возврат одним кликом остаются.</small></label><div class="ctl"><span class="inp sel num-w">30 дней</span><span class="after">простоя</span></div></div>
+    <div class="row wl"><label>Сжимать после<small>Лента в zstd — в 6–8 раз меньше. Открытие дольше на секунду, поиск по заголовкам остаётся.</small></label><div class="ctl"><span class="inp sel num-w">180 дней</span><span class="after">в архиве</span></div></div>
+    <div class="row wl"><label>Удалять автоматически<small>Необратимо. По умолчанию выключено — только руками, строкой ниже.</small></label><div class="ctl"><span class="seg tone-warn"><span class="on">Никогда</span><span>Через год</span><span>Через 2 года</span></span><span class="tag warn"><i class="ic ic-warn s"></i>выключено</span></div></div>
+    <div class="row wl"><label>Или вручную — выбранное в архиве<small>Спрашивает подтверждение. Файлы харнеса не трогаем — их срок дело харнеса.</small></label><div class="ctl"><span class="tag"><i class="ic ic-box s"></i>выбрано 3 · 14 МБ</span><span class="btn danger"><i class="ic ic-x s"></i>Удалить безвозвратно</span><span class="dim sm">или одну сессию — в её меню</span></div></div>
+  </div>
+  <div class="sec"><div class="sh"><h2 class="sec">Что уходит в архив правилом</h2><p>чтобы список не загрязнялся</p></div>
+    <div class="rules"><span class="chk"><i></i>Пустые сессии без реплик</span><span class="chk"><i></i>Воркеры вне родителя</span><span class="chk"><i></i>Одноразовые старше месяца</span><span class="chk"><i></i>Покинутые при переезде</span></div>
+    <div class="callout" style="margin-top:10px"><i class="ic ic-bot dim"></i><div><div class="t">Файлы харнеса — его дело</div><p>Claude Code чистит свои транскрипты сам (<code>cleanupPeriodDays</code>, по умолчанию 30 дней). Perimeter хранит свою ленту и ставит в настройках аккаунта 3650 дней — чтобы харнес не удалил раньше нас.</p></div></div>
+  </div>
+  <div class="sec"><div class="sh"><h2 class="sec">Импорт старых сессий</h2><p>Claude Code и Codex — в свою ленту</p></div>
+    <div class="row" style="grid-template-columns:1fr;padding-top:4px"><div class="ctl"><span class="btn sm"><i class="ic ic-file s"></i>Найти сессии Claude</span><span class="btn sm"><i class="ic ic-file s"></i>Найти сессии Codex</span><span class="dim sm">два режима: «только читать» и «продолжить»</span></div></div>
+  </div>
+</div></div><nav class="ol"><p class="t">На этой странице</p><a class="on">Хранилище</a><a>Автоматически</a><a>Правила архива</a><a>Импорт</a></nav></div></section><footer class="status">
+  <span class="si"><i class="dot ok"></i>VPS · подключено</span>
+  <span class="si">Контекст <span class="meter"><i style="width:38%"></i></span><b>38%</b><span class="dim num">77k / 200k</span></span>
+  <span class="si">Лимиты <span class="meter"><i style="width:42%"></i></span><span class="num">42%</span><span class="dim">нед.</span><span class="meter warn"><i style="width:81%"></i></span><span class="num">81%</span></span>
+  <span class="si"><span class="num">0,42 $</span><span class="dim">· ход 3 мин</span></span>
+  <span class="sp"></span>
+  <span class="si"><i class="ic ic-bell s"></i><b>2</b></span>
+</footer></div></div></div>
+</figure>
+<figure class="board" data-id="d7b">
+  <figcaption class="cap"><b>7b</b>Настройки → «Доступ»: свой домен и TLS от установщика, второй вход «без забот» на выбор, устройства = ключи: спаривание по QR, права ступенью, отзыв одной кнопкой<span>1440 × 900</span></figcaption>
+  <div class="zw"><div><div class="win set"><nav class="act"><a class="ai" title="Сессии"><i class="ic ic-sessions l"></i></a><a class="ai" title="Задачи"><i class="ic ic-tasks l"></i><b class="badge">3</b></a><a class="ai" title="База знаний"><i class="ic ic-kb l"></i></a><a class="ai" title="Поиск · Ctrl K"><i class="ic ic-search l"></i></a><span class="sp"></span><a class="ai on" title="Настройки"><i class="ic ic-set l"></i></a></nav><aside class="side"><div class="envpick"><i class="ic ic-server s"></i>VPS velohost<i class="ic ic-r"></i></div>
+<div class="snav"><a><i class="ic ic-set"></i>Общие</a><a><i class="ic ic-sun"></i>Внешний вид</a><a><i class="ic ic-key"></i>Горячие клавиши</a><a><i class="ic ic-bot"></i>Аккаунты и модели</a><a><i class="ic ic-server"></i>Серверы</a><a><i class="ic ic-act"></i>Статус</a><a><i class="ic ic-box"></i>Архив и хранение</a><a class="on"><i class="ic ic-shield"></i>Доступ</a><a><i class="ic ic-git"></i>Слой проекта</a></div></aside><section class="center"><div class="page"><div class="page-in"><div class="inner">
+  <div class="pg-h"><div><h1 class="pg">Доступ</h1><p>Кто и как входит: домен, TLS, второй вход, устройства с правами</p></div><div class="h-act"><span class="inp sm sel">Среда: VPS velohost</span></div></div>
+  <div class="setcards">
+    <div class="card"><div class="ch"><i class="ic ic-key"></i>Вход<span class="sp"></span><span class="st ok"><i class="ic ic-shield s"></i>TLS действует</span></div><div class="cb" style="padding-top:10px">
+      <div class="srow2"><div class="tx"><b>Домен</b><span>пульт открывается по <code>perimeter.pp.yan.dev</code> — ставит установщик</span></div><span class="r"><span class="btn">Изменить</span></span></div>
+      <div class="srow2"><div class="tx"><b>TLS</b><span>Let’s Encrypt · до 12 марта 2027 · продлевает Caddy</span></div><span class="r"><span class="tag">ACME</span></span></div>
+      <div class="srow2"><div class="tx"><b>Прокси</b><span>Caddy 2.10 · <code>:443 → 127.0.0.1:8790</code> · HTTP/3 · supervisor слушает только loopback</span></div><span class="r"><span class="tag">установщик</span></span></div>
+      <div class="srow2"><div class="tx"><b>SSH</b><span>порт 22 · только ключи · запасной транспорт десктопа и проброс портов</span></div><span class="r"><span class="st ok"><i class="ic ic-dot s"></i>открыт</span></span></div>
+    </div></div>
+    <div class="card" style="display:flex;flex-direction:column"><div class="ch"><i class="ic ic-globe"></i>Второй вход «без забот»<span class="sp"></span><span class="st warn"><i class="ic ic-dash s"></i>выключен</span></div><div class="cb" style="display:flex;flex-direction:column;flex:1;padding-top:10px">
+      <div class="rads" style="gap:9px">
+        <span class="rad on">Выключен<span class="dim"> — только свой домен и TLS, третьих лиц в пути нет</span></span>
+        <span class="rad">Tailscale Funnel<span class="dim"> — без домена, имя *.ts.net, лимит полосы</span></span>
+        <span class="rad">Cloudflare Tunnel<span class="dim"> — нужен домен на Cloudflare; трафик видит Cloudflare</span></span>
+      </div>
+      <div class="note" style="margin:10px 0 0"><i class="ic ic-info"></i><span>Основной вход — всегда свой домен и TLS. Второй включается одной настройкой и остаётся запасным: когда домен недоступен, пульт открывается по имени <code>*.ts.net</code> или через туннель Cloudflare.</span></div>
+      <div style="margin-top:auto;display:flex;align-items:center;gap:10px;padding-top:10px"><span class="dim xs">Меняет окружение сервера — с десктопа или после подтверждения</span><span class="sp"></span><span class="btn sm off">Включить</span></div>
+    </div></div>
+  </div>
+  <div class="card" style="margin-top:20px"><div class="ch"><i class="ic ic-phone"></i>Устройства<span class="sp"></span><p>права — устройству, не каналу · отзыв действует сразу</p><span class="h-act"><span class="btn sm primary"><i class="ic ic-qr s"></i>Добавить по QR</span></span></div>
+    <div class="acc-grid">
+      <div class="qr" style="border:0;background:none;padding:0;text-align:center">
+        <svg class="qimg" viewBox="0 0 25 25" shape-rendering="crispEdges" role="img" aria-label="QR-код для спаривания устройства"><rect width="25" height="25" fill="#fff"/><path d="M0 0h1v1h-1zM1 0h1v1h-1zM2 0h1v1h-1zM3 0h1v1h-1zM4 0h1v1h-1zM5 0h1v1h-1zM6 0h1v1h-1zM8 0h1v1h-1zM9 0h1v1h-1zM10 0h1v1h-1zM15 0h1v1h-1zM18 0h1v1h-1zM19 0h1v1h-1zM20 0h1v1h-1zM21 0h1v1h-1zM22 0h1v1h-1zM23 0h1v1h-1zM24 0h1v1h-1zM0 1h1v1h-1zM6 1h1v1h-1zM12 1h1v1h-1zM13 1h1v1h-1zM14 1h1v1h-1zM16 1h1v1h-1zM18 1h1v1h-1zM24 1h1v1h-1zM0 2h1v1h-1zM2 2h1v1h-1zM3 2h1v1h-1zM4 2h1v1h-1zM6 2h1v1h-1zM10 2h1v1h-1zM12 2h1v1h-1zM15 2h1v1h-1zM18 2h1v1h-1zM20 2h1v1h-1zM21 2h1v1h-1zM22 2h1v1h-1zM24 2h1v1h-1zM0 3h1v1h-1zM2 3h1v1h-1zM3 3h1v1h-1zM4 3h1v1h-1zM6 3h1v1h-1zM9 3h1v1h-1zM11 3h1v1h-1zM15 3h1v1h-1zM16 3h1v1h-1zM18 3h1v1h-1zM20 3h1v1h-1zM21 3h1v1h-1zM22 3h1v1h-1zM24 3h1v1h-1zM0 4h1v1h-1zM2 4h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM6 4h1v1h-1zM10 4h1v1h-1zM13 4h1v1h-1zM14 4h1v1h-1zM16 4h1v1h-1zM18 4h1v1h-1zM20 4h1v1h-1zM21 4h1v1h-1zM22 4h1v1h-1zM24 4h1v1h-1zM0 5h1v1h-1zM6 5h1v1h-1zM10 5h1v1h-1zM11 5h1v1h-1zM12 5h1v1h-1zM13 5h1v1h-1zM15 5h1v1h-1zM18 5h1v1h-1zM24 5h1v1h-1zM0 6h1v1h-1zM1 6h1v1h-1zM2 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM6 6h1v1h-1zM8 6h1v1h-1zM10 6h1v1h-1zM12 6h1v1h-1zM14 6h1v1h-1zM16 6h1v1h-1zM18 6h1v1h-1zM19 6h1v1h-1zM20 6h1v1h-1zM21 6h1v1h-1zM22 6h1v1h-1zM23 6h1v1h-1zM24 6h1v1h-1zM11 7h1v1h-1zM12 7h1v1h-1zM13 7h1v1h-1zM14 7h1v1h-1zM1 8h1v1h-1zM3 8h1v1h-1zM6 8h1v1h-1zM9 8h1v1h-1zM12 8h1v1h-1zM13 8h1v1h-1zM16 8h1v1h-1zM17 8h1v1h-1zM19 8h1v1h-1zM20 8h1v1h-1zM22 8h1v1h-1zM24 8h1v1h-1zM1 9h1v1h-1zM5 9h1v1h-1zM7 9h1v1h-1zM8 9h1v1h-1zM9 9h1v1h-1zM11 9h1v1h-1zM12 9h1v1h-1zM14 9h1v1h-1zM15 9h1v1h-1zM16 9h1v1h-1zM18 9h1v1h-1zM2 10h1v1h-1zM6 10h1v1h-1zM9 10h1v1h-1zM12 10h1v1h-1zM15 10h1v1h-1zM19 10h1v1h-1zM20 10h1v1h-1zM0 11h1v1h-1zM2 11h1v1h-1zM5 11h1v1h-1zM9 11h1v1h-1zM10 11h1v1h-1zM12 11h1v1h-1zM16 11h1v1h-1zM20 11h1v1h-1zM22 11h1v1h-1zM24 11h1v1h-1zM0 12h1v1h-1zM1 12h1v1h-1zM3 12h1v1h-1zM6 12h1v1h-1zM7 12h1v1h-1zM10 12h1v1h-1zM12 12h1v1h-1zM13 12h1v1h-1zM16 12h1v1h-1zM17 12h1v1h-1zM24 12h1v1h-1zM0 13h1v1h-1zM5 13h1v1h-1zM8 13h1v1h-1zM9 13h1v1h-1zM10 13h1v1h-1zM15 13h1v1h-1zM17 13h1v1h-1zM18 13h1v1h-1zM19 13h1v1h-1zM21 13h1v1h-1zM22 13h1v1h-1zM23 13h1v1h-1zM0 14h1v1h-1zM2 14h1v1h-1zM4 14h1v1h-1zM6 14h1v1h-1zM13 14h1v1h-1zM16 14h1v1h-1zM17 14h1v1h-1zM23 14h1v1h-1zM1 15h1v1h-1zM4 15h1v1h-1zM9 15h1v1h-1zM11 15h1v1h-1zM12 15h1v1h-1zM14 15h1v1h-1zM15 15h1v1h-1zM18 15h1v1h-1zM19 15h1v1h-1zM22 15h1v1h-1zM24 15h1v1h-1zM1 16h1v1h-1zM3 16h1v1h-1zM5 16h1v1h-1zM6 16h1v1h-1zM7 16h1v1h-1zM8 16h1v1h-1zM9 16h1v1h-1zM10 16h1v1h-1zM11 16h1v1h-1zM12 16h1v1h-1zM20 16h1v1h-1zM21 16h1v1h-1zM13 17h1v1h-1zM16 17h1v1h-1zM17 17h1v1h-1zM18 17h1v1h-1zM19 17h1v1h-1zM22 17h1v1h-1zM0 18h1v1h-1zM1 18h1v1h-1zM2 18h1v1h-1zM3 18h1v1h-1zM4 18h1v1h-1zM5 18h1v1h-1zM6 18h1v1h-1zM10 18h1v1h-1zM12 18h1v1h-1zM19 18h1v1h-1zM20 18h1v1h-1zM22 18h1v1h-1zM23 18h1v1h-1zM0 19h1v1h-1zM6 19h1v1h-1zM8 19h1v1h-1zM10 19h1v1h-1zM12 19h1v1h-1zM14 19h1v1h-1zM18 19h1v1h-1zM20 19h1v1h-1zM21 19h1v1h-1zM22 19h1v1h-1zM24 19h1v1h-1zM0 20h1v1h-1zM2 20h1v1h-1zM3 20h1v1h-1zM4 20h1v1h-1zM6 20h1v1h-1zM12 20h1v1h-1zM14 20h1v1h-1zM16 20h1v1h-1zM17 20h1v1h-1zM20 20h1v1h-1zM21 20h1v1h-1zM23 20h1v1h-1zM24 20h1v1h-1zM0 21h1v1h-1zM2 21h1v1h-1zM3 21h1v1h-1zM4 21h1v1h-1zM6 21h1v1h-1zM8 21h1v1h-1zM10 21h1v1h-1zM11 21h1v1h-1zM13 21h1v1h-1zM14 21h1v1h-1zM16 21h1v1h-1zM17 21h1v1h-1zM18 21h1v1h-1zM19 21h1v1h-1zM0 22h1v1h-1zM2 22h1v1h-1zM3 22h1v1h-1zM4 22h1v1h-1zM6 22h1v1h-1zM8 22h1v1h-1zM9 22h1v1h-1zM10 22h1v1h-1zM11 22h1v1h-1zM12 22h1v1h-1zM13 22h1v1h-1zM14 22h1v1h-1zM0 23h1v1h-1zM6 23h1v1h-1zM8 23h1v1h-1zM9 23h1v1h-1zM10 23h1v1h-1zM11 23h1v1h-1zM12 23h1v1h-1zM14 23h1v1h-1zM15 23h1v1h-1zM16 23h1v1h-1zM17 23h1v1h-1zM20 23h1v1h-1zM23 23h1v1h-1zM24 23h1v1h-1zM0 24h1v1h-1zM1 24h1v1h-1zM2 24h1v1h-1zM3 24h1v1h-1zM4 24h1v1h-1zM5 24h1v1h-1zM6 24h1v1h-1zM8 24h1v1h-1zM10 24h1v1h-1zM12 24h1v1h-1zM15 24h1v1h-1zM16 24h1v1h-1zM18 24h1v1h-1zM19 24h1v1h-1zM22 24h1v1h-1zM23 24h1v1h-1z" fill="#111"/></svg>
+        <div style="font-size:13px;font-weight:600;margin-top:8px">Наведи камеру телефона</div>
+        <p style="margin:2px 0 0">ссылка живёт 5 минут · затем введи код</p>
+        <div class="code">482 139</div>
+        <div class="f"><span class="btn sm primary">Подтвердить</span><span class="btn sm">Отмена</span></div>
+      </div>
+      <table class="t" style="align-self:start;table-layout:fixed"><colgroup><col style="width:31%"><col style="width:31%"><col style="width:17%"><col></colgroup>
+        <tr><th>Устройство</th><th>Права</th><th>Последний вход</th><th class="n"></th></tr>
+        <tr class="hi"><td><b>Ноутбук Yan</b><div class="dim xs">десктоп · SSH-ключ · это устройство</div></td><td><span class="rights"><i class="on">ч</i><i class="on">з</i><i class="on">р</i><i class="on">а</i></span></td><td class="num">сейчас</td><td class="n"><span class="lnk xs">изменить</span></td></tr>
+        <tr><td><b>iPhone Yan</b><div class="dim xs">PWA · Safari · ключ устройства</div></td><td><span class="rights"><i class="on">ч</i><i class="on">з</i><i class="on">р</i><i class=" half">а</i></span><div class="dim xs">админ — после Face ID</div></td><td class="num">14:02</td><td class="n"><span class="lnk xs">изменить</span></td></tr>
+        <tr><td><b>ПК · офис</b><div class="dim xs">десктоп</div></td><td><span class="rights"><i class="on">ч</i><i class="on">з</i><i class="">р</i><i class="">а</i></span></td><td class="num">вчера</td><td class="n"><span class="lnk xs">изменить</span></td></tr>
+        <tr><td class="dim"><b>Старый телефон</b><div class="dim xs">отозван 5 декабря</div></td><td class="dim">—</td><td class="num">—</td><td class="n"><span class="lnk xs">удалить запись</span></td></tr>
+      </table>
+    </div>
+    <p class="tbl-note" style="margin:0 12px 12px">Права растут ступенью: запись включает чтение, разрешение — запись, админ с телефона — после Face ID. Отзыв действует сразу.</p>
+  </div>
+  <div class="card" style="margin-top:20px;padding:0"><div class="note info" style="margin:0;border:0;background:none"><i class="ic ic-shield"></i><span>Внешний канал всегда «вниз по доверию» относительно десктопа: всё, что меняет окружение, — с десктопа или после явного подтверждения. Утерял телефон — отзови ключ здесь, supervisor отрежет его на следующем кадре.</span></div></div>
+</div></div><nav class="ol"><p class="t">На этой странице</p><a class="on">Вход</a><a>Второй вход</a><a>Устройства</a></nav></div></section><footer class="status">
+  <span class="si"><i class="dot ok"></i>VPS · подключено</span>
+  <span class="si">Контекст <span class="meter"><i style="width:38%"></i></span><b>38%</b><span class="dim num">77k / 200k</span></span>
+  <span class="si">Лимиты <span class="meter"><i style="width:42%"></i></span><span class="num">42%</span><span class="dim">нед.</span><span class="meter warn"><i style="width:81%"></i></span><span class="num">81%</span></span>
+  <span class="si"><span class="num">0,42 $</span><span class="dim">· ход 3 мин</span></span>
+  <span class="sp"></span>
+  <span class="si"><i class="ic ic-bell s"></i><b>2</b></span>
+</footer></div></div></div>
+</figure>
+<section class="g-sec">База знаний</section>
+<figure class="board" data-id="d8">
+  <figcaption class="cap"><b>8</b>Раздел «База знаний»: дерево страниц проекта и глобальной базы — с пометками, что агент получает на старте; страница с рендером markdown; «черновик от агента — записать?» решает человек<span>1440 × 900</span></figcaption>
+  <div class="zw"><div><div class="win set"><nav class="act"><a class="ai" title="Сессии"><i class="ic ic-sessions l"></i></a><a class="ai" title="Задачи"><i class="ic ic-tasks l"></i><b class="badge">3</b></a><a class="ai on" title="База знаний"><i class="ic ic-kb l"></i></a><a class="ai" title="Поиск · Ctrl K"><i class="ic ic-search l"></i></a><span class="sp"></span><a class="ai" title="Настройки"><i class="ic ic-set l"></i></a></nav><aside class="side">
+  <div class="kbnav"><div class="search"><i class="ic ic-search"></i><span>Поиск по базе</span><kbd>Ctrl K</kbd></div><div class="kbproj"><i class="ic ic-git"></i>perimeter<span class="sp"></span><span class="st ok xs"><i class="ic ic-check s"></i>синк</span><i class="ic ic-r s"></i></div></div>
+  <div class="tree">
+    <div class="th"><i class="ic ic-d s"></i>Проект<span class="n">perimeter · main</span></div>
+    <div class="ti  "><i class="ic ic-fold"></i><span class="nm">.claude/skills</span><span class="mr ">4 скилла</span></div>
+    <div class="ti  "><i class="ic ic-file"></i><span class="nm">AGENTS.md</span><span class="mr ">старт</span></div>
+    <div class="ti  "><i class="ic ic-file"></i><span class="nm">docs/kb/INDEX.md</span><span class="mr ">оглавление</span></div>
+    <div class="ti d2 "><i class="ic ic-file"></i><span class="nm">Релизы и версии.md</span></div>
+    <div class="ti d2 "><i class="ic ic-file"></i><span class="nm">Стенд.md</span></div>
+    <div class="ti d2 "><i class="ic ic-file"></i><span class="nm">Быстрая лента.md</span></div>
+    <div class="ti d2 cur"><i class="ic ic-file"></i><span class="nm">Протокол ленты.md</span><i class="ic ic-draft s"></i></div>
+    <div class="th"><i class="ic ic-r s"></i>Глобальная база<span class="n">3</span></div>
+    <div class="ti  "><i class="ic ic-file"></i><span class="nm">CLAUDE.md</span><span class="mr ">старт</span></div>
+    <div class="ti  "><i class="ic ic-file"></i><span class="nm">Правила коммита и релиза.md</span></div>
+    <div class="ti  "><i class="ic ic-file"></i><span class="nm">Стенд и снимки.md</span></div>
+  </div>
+  <div class="s-foot"><i class="ic ic-git"></i>docs/kb<span class="n">8 страниц · 1 черновик</span><i class="ic ic-r s"></i></div>
+</aside><section class="center">
+  <div class="mdtool"><span class="crumb2"><i class="ic ic-d s"></i>perimeter › docs › kb › Протокол ленты.md</span><span class="seg mini"><span class="on">Рендер</span><span>Исходник</span></span><span class="btn sm"><i class="ic ic-git s"></i>История</span><span class="btn sm"><i class="ic ic-ext s"></i>В редакторе</span><span class="btn sm"><i class="ic ic-edit s"></i>Править<kbd>Ctrl E</kbd></span></div>
+  <div class="page"><div class="page-in" style="padding-top:4px"><div class="inner" style="max-width:780px">
+    <div class="callout warn"><i class="ic ic-draft warn"></i><div><div class="t">Черновик от агента — записать?</div><p>Сессия «протокол v2» предлагает страницу на 48 строк. В git её нет, в оглавление она не входит, агентам в контекст не попадает.</p></div>
+      <div class="acts"><span class="btn sm">Скрыть</span><span class="btn sm">Правка</span><span class="btn sm primary">Записать в docs/kb<kbd>⏎</kbd></span></div></div>
+    <div class="md" style="margin-top:18px">
+      <h1>Протокол ленты</h1>
+      <div class="meta"><span class="tag warn"><i class="ic ic-draft s"></i>черновик</span><span>агент · сессия «протокол v2»</span><span>·</span><span class="num">9 декабря, 14:10</span><span>·</span><span class="num">48 строк</span><span>·</span><span>в оглавление не входит</span></div>
+      <h2>Зачем</h2>
+      <p>Лента — единственная правда о ходе. Пока элементы живут в памяти окна, длинная сессия стоит <code>1,1 fps</code>. Протокол v2 делает элемент неизменяемым: у него есть версия и готовые хунки правки.</p>
+      <ul>
+        <li>элемент — <code>{id, v, kind, hunks?}</code>, версии только растут;</li>
+        <li>подписка на уровне блока: чужой поток не перерисовывает открытую ленту;</li>
+        <li>печать — отдельным компонентом, батч дельт 30–50 мс.</li>
+      </ul>
+      <h2 class="ins">Подписки <span class="tag warn"><i class="ic ic-spark s"></i>дописал агент</span></h2>
+      <p class="ins">Клиент подписывается на сессию явно. Без подписки приходят только сигналы: конец хода, карточка разрешения, сессия умерла.</p>
+      <table class="ins"><tr><th>Кадр</th><th>Куда</th><th>Что несёт</th></tr><tr><td><code>cmd:session.subscribe</code></td><td>→</td><td>id сессии и уровень: сигнал / лента / поток</td></tr><tr><td><code>event:snapshot</code></td><td>←</td><td>состояние, очередь, висящие карточки, хвост ленты</td></tr></table>
+      <h2>Размер кадра</h2>
+      <pre>кадр ≤ 256 КБ
+история — страницами по 200 элементов, назад от курсора</pre>
+      <p>Дальше — хранение: своя лента в <code>~/.perimeter/feeds/</code>, архив и сжатие по политике.</p>
+      <div class="rel"><i class="ic ic-git s"></i>Связанное<span class="chip">решение 009 · протокол</span><span class="chip"><i class="ic ic-file s"></i>Быстрая лента.md</span><span class="chip"><i class="ic ic-tasks s"></i>задача «Протокол v2: версии элементов»</span></div>
+    </div>
+  </div></div>
+  <nav class="ol"><p class="t">Содержание</p><a>Зачем</a><a class="on">Подписки</a><a>Размер кадра</a><a>Хранение</a></nav></div>
+</section><footer class="status">
+  <span class="si"><i class="dot ok"></i>VPS · подключено</span>
+  <span class="si">Контекст <span class="meter"><i style="width:38%"></i></span><b>38%</b><span class="dim num">77k / 200k</span></span>
+  <span class="si">Лимиты <span class="meter"><i style="width:42%"></i></span><span class="num">42%</span><span class="dim">нед.</span><span class="meter warn"><i style="width:81%"></i></span><span class="num">81%</span></span>
+  <span class="si"><span class="num">0,42 $</span><span class="dim">· ход 3 мин</span></span>
+  <span class="sp"></span>
+  <span class="si"><i class="ic ic-bell s"></i><b>2</b></span>
+</footer></div></div></div>
+</figure>
+
+<section class="g-sec">Телефон · PWA 390×844</section>
+
+<div class="phones">
+<figure class="board" data-id="m1">
+  <figcaption class="cap"><b>М1</b>Сессии: поиск по всему сверху, «Ждут тебя» — единственная тёплая полоса, действовать можно прямо из списка. Группы по проекту и среде; у сессий только время и дело, без теплоты<span>390 × 844</span></figcaption>
+  <div class="zw"><div><div class="phone"><div class="island"></div><div class="pstat"><span>9:41</span><div class="r"><svg viewBox="0 0 18 12" width="18" height="12"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="5" y="5" width="3" height="7" rx="1"/><rect x="10" y="2.5" width="3" height="9.5" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg><svg viewBox="0 0 16 12" width="16" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M1.5 4.4a9.5 9.5 0 0 1 13 0M4.5 7.6a5.5 5.5 0 0 1 7 0"/><circle cx="8" cy="10.6" r="1.2" fill="currentColor" stroke="none"/></svg><svg viewBox="0 0 25 12" width="25" height="12"><rect x=".5" y=".5" width="21" height="11" rx="3.5" fill="none" stroke="currentColor" opacity=".45"/><rect x="2" y="2" width="15" height="8" rx="2"/><rect x="22.5" y="4" width="2" height="4" rx="1" opacity=".45"/></svg></div></div>
+  <div class="phead h1"><div><h1>Сессии</h1><div class="psub"><span class="st ok"><i class="dot ok"></i>velohost на связи</span><span>· 13 сессий</span></div></div><span class="pillbtn"><i class="ic ic-server"></i>VPS<i class="ic ic-d"></i></span></div>
+  <div class="pbody">
+    <div class="psearch"><i class="ic ic-search"></i>Сессии, задачи, база знаний…</div>
+    <div class="youband">
+  <div class="h"><i class="ic ic-bell"></i>Ждут тебя · 1<span class="r">2 мин</span></div>
+  <div class="ycard"><b>Деплой на VPS<span class="tag">Claude</span><span class="ask">Разрешить команду?</span></b><div class="cmd">rm -rf apps/desktop/dist-renderer &amp;&amp; npm run build…</div><div class="btns"><span class="pbtn">Разрешить</span><span class="pbtn sec">Открыть</span></div></div>
+</div>
+    <div class="pslist">
+    <div class="pgrp"><div class="gh">perimeter<span class="tag">VPS</span><span class="n">6</span></div>
+      <a class="psrow on"><div class="t">редизайн клиента</div><div class="s">Пересобираю клиента, дальше — форматирование</div><div class="r"><span class="st run"><i class="dot run"></i>работает</span><span>2 мин</span></div></a>
+      <a class="psrow"><div class="t">codex: чистка ленты</div><div class="s">«Где копится дельта?» — загружаюсь</div><div class="r"><span class="st "><i class="ic ic-refresh s"></i>подгружается</span><span>вчера</span></div></a>
+      <a class="psrow"><div class="t">стенд ленты</div><div class="r"><span class="st run"><i class="dot run"></i>работает</span><span>2 ч</span></div></a>
+    </div>
+    <div class="pgrp"><div class="gh">perimeter<span class="tag">ПК</span><span class="n">3</span></div>
+      <a class="psrow"><div class="t">документация v2</div><div class="r"><span>20 мин</span></div></a>
+      <a class="psrow"><div class="t">макеты D</div><div class="r"><span>1 ч</span></div></a>
+    </div>
+    <div class="pgrp"><div class="gh">Делой<span class="tag">VPS</span><span class="n">3</span> · одна ждёт тебя</div>
+      <a class="psrow"><div class="t">перенос на xxl</div><div class="r"><span>2 дня</span></div></a>
+    </div>
+    </div>
+  </div><div class="ptabs">
+  <a class="ptab on"><i class="ic ic-sessions"></i>Сессии</a>
+  <a class="ptab"><i class="ic ic-act"></i>Лента</a>
+  <a class="ptab"><i class="ic ic-app"></i>Приложение<span class="b">1</span></a>
+  <a class="ptab"><i class="ic ic-more"></i>Ещё</a>
+</div></div></div></div>
+</figure>
+<figure class="board" data-id="m1d">
+  <figcaption class="cap"><b>М1</b>То же в тёмной теме<span>390 × 844</span></figcaption>
+  <div class="zw"><div data-theme="dark"><div class="phone"><div class="island"></div><div class="pstat"><span>9:41</span><div class="r"><svg viewBox="0 0 18 12" width="18" height="12"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="5" y="5" width="3" height="7" rx="1"/><rect x="10" y="2.5" width="3" height="9.5" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg><svg viewBox="0 0 16 12" width="16" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M1.5 4.4a9.5 9.5 0 0 1 13 0M4.5 7.6a5.5 5.5 0 0 1 7 0"/><circle cx="8" cy="10.6" r="1.2" fill="currentColor" stroke="none"/></svg><svg viewBox="0 0 25 12" width="25" height="12"><rect x=".5" y=".5" width="21" height="11" rx="3.5" fill="none" stroke="currentColor" opacity=".45"/><rect x="2" y="2" width="15" height="8" rx="2"/><rect x="22.5" y="4" width="2" height="4" rx="1" opacity=".45"/></svg></div></div>
+  <div class="phead h1"><div><h1>Сессии</h1><div class="psub"><span class="st ok"><i class="dot ok"></i>velohost на связи</span><span>· 13 сессий</span></div></div><span class="pillbtn"><i class="ic ic-server"></i>VPS<i class="ic ic-d"></i></span></div>
+  <div class="pbody">
+    <div class="psearch"><i class="ic ic-search"></i>Сессии, задачи, база знаний…</div>
+    <div class="youband">
+  <div class="h"><i class="ic ic-bell"></i>Ждут тебя · 1<span class="r">2 мин</span></div>
+  <div class="ycard"><b>Деплой на VPS<span class="tag">Claude</span><span class="ask">Разрешить команду?</span></b><div class="cmd">rm -rf apps/desktop/dist-renderer &amp;&amp; npm run build…</div><div class="btns"><span class="pbtn">Разрешить</span><span class="pbtn sec">Открыть</span></div></div>
+</div>
+    <div class="pslist">
+    <div class="pgrp"><div class="gh">perimeter<span class="tag">VPS</span><span class="n">6</span></div>
+      <a class="psrow on"><div class="t">редизайн клиента</div><div class="s">Пересобираю клиента, дальше — форматирование</div><div class="r"><span class="st run"><i class="dot run"></i>работает</span><span>2 мин</span></div></a>
+      <a class="psrow"><div class="t">codex: чистка ленты</div><div class="s">«Где копится дельта?» — загружаюсь</div><div class="r"><span class="st "><i class="ic ic-refresh s"></i>подгружается</span><span>вчера</span></div></a>
+      <a class="psrow"><div class="t">стенд ленты</div><div class="r"><span class="st run"><i class="dot run"></i>работает</span><span>2 ч</span></div></a>
+    </div>
+    <div class="pgrp"><div class="gh">perimeter<span class="tag">ПК</span><span class="n">3</span></div>
+      <a class="psrow"><div class="t">документация v2</div><div class="r"><span>20 мин</span></div></a>
+      <a class="psrow"><div class="t">макеты D</div><div class="r"><span>1 ч</span></div></a>
+    </div>
+    <div class="pgrp"><div class="gh">Делой<span class="tag">VPS</span><span class="n">3</span> · одна ждёт тебя</div>
+      <a class="psrow"><div class="t">перенос на xxl</div><div class="r"><span>2 дня</span></div></a>
+    </div>
+    </div>
+  </div><div class="ptabs">
+  <a class="ptab on"><i class="ic ic-sessions"></i>Сессии</a>
+  <a class="ptab"><i class="ic ic-act"></i>Лента</a>
+  <a class="ptab"><i class="ic ic-app"></i>Приложение<span class="b">1</span></a>
+  <a class="ptab"><i class="ic ic-more"></i>Ещё</a>
+</div></div></div></div>
+</figure>
+<figure class="board" data-id="m2">
+  <figcaption class="cap"><b>М2</b>Лента: твоя реплика — пузырь, агент — открытый текст, машина — моно. Шаги — одна карточка, карточка разрешения — с двумя большими кнопками; план и очередь над полем ввода<span>390 × 844</span></figcaption>
+  <div class="zw"><div><div class="phone"><div class="island"></div><div class="pstat"><span>9:41</span><div class="r"><svg viewBox="0 0 18 12" width="18" height="12"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="5" y="5" width="3" height="7" rx="1"/><rect x="10" y="2.5" width="3" height="9.5" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg><svg viewBox="0 0 16 12" width="16" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M1.5 4.4a9.5 9.5 0 0 1 13 0M4.5 7.6a5.5 5.5 0 0 1 7 0"/><circle cx="8" cy="10.6" r="1.2" fill="currentColor" stroke="none"/></svg><svg viewBox="0 0 25 12" width="25" height="12"><rect x=".5" y=".5" width="21" height="11" rx="3.5" fill="none" stroke="currentColor" opacity=".45"/><rect x="2" y="2" width="15" height="8" rx="2"/><rect x="22.5" y="4" width="2" height="4" rx="1" opacity=".45"/></svg></div></div>
+  <div class="phead"><span class="pillbtn ico"><i class="ic ic-back"></i></span><div class="tt"><b>редизайн клиента</b><div class="psub">perimeter · VPS · <span class="mono">sonnet</span></div></div><span class="pillbtn"><i class="ic ic-spark"></i>Normal<i class="ic ic-d"></i></span></div>
+  <div class="ctxm"><span>контекст</span><div class="bar"><i></i></div><span>38% · 77k / 200k</span></div>
+  <div class="pbody">
+    <div class="pfeed">
+      <div class="me"><div class="b">Посмотри, как устроен клиент. Пересобери — для этого нужно удалить старую сборку.</div></div>
+      <div class="stepsm"><div class="sh"><i class="ic ic-fold"></i>12 шагов<span class="c">3 мин · 2 файла</span></div>
+        <div class="stepm"><i class="ic ic-check"></i><span class="v">Субагент</span><span class="p">«сборка»</span><span class="r warn">ждёт разрешения</span></div></div>
+      <div class="permit">
+        <div class="ph1"><i class="ic ic-warn"></i>Разрешить команду?<span class="tag">Bash</span><span class="r">ждёт только это</span></div>
+        <div class="cmd"><b>$ </b>rm -rf apps/desktop/dist-renderer &amp;&amp; npm run build</div>
+        <div class="why">Удалить старую сборку и собрать клиент заново.</div>
+        <span class="pbtn">Разрешить</span><span class="pbtn sec">Отклонить</span>
+        <div class="never"><i></i>Дальше не спрашивать для Bash</div>
+      </div>
+      <div class="ag" style="margin-bottom:2px">Пока «сборка» ждёт, поправлю форматирование<span class="cur"></span></div>
+    </div>
+    <div class="compose">
+      <div class="planm"><span class="t">План 2/4</span><span class="pl done"><i class="ic ic-check"></i>Причина</span><span class="pl done"><i class="ic ic-check"></i>Правка</span><span class="pl now"><i class="dot"></i>Сборка</span><span class="pl">Стенд</span></div>
+      <div class="queuem"><i class="ic ic-clock"></i><span>В очереди: после сборки прогони тесты</span><i class="ic ic-x"></i></div>
+      <div class="cbox"><span class="plus"><i class="ic ic-plus"></i></span><div class="ph-in">Ответить или дать новую задачу…</div><span class="send"><i class="ic ic-up"></i></span></div>
+    </div>
+  </div><div class="ptabs">
+  <a class="ptab"><i class="ic ic-sessions"></i>Сессии</a>
+  <a class="ptab on"><i class="ic ic-act"></i>Лента</a>
+  <a class="ptab"><i class="ic ic-app"></i>Приложение<span class="b">1</span></a>
+  <a class="ptab"><i class="ic ic-more"></i>Ещё</a>
+</div></div></div></div>
+</figure>
+<figure class="board" data-id="m3">
+  <figcaption class="cap"><b>М3</b>Приложения: карточки во всю ширину — состояние значком и словом, адрес через шлюз, хвост журнала. Действия — нижней шторкой; ссылка со сроком и QR — в ней же<span>390 × 844</span></figcaption>
+  <div class="zw"><div><div class="phone"><div class="island"></div><div class="pstat"><span>9:41</span><div class="r"><svg viewBox="0 0 18 12" width="18" height="12"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="5" y="5" width="3" height="7" rx="1"/><rect x="10" y="2.5" width="3" height="9.5" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg><svg viewBox="0 0 16 12" width="16" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M1.5 4.4a9.5 9.5 0 0 1 13 0M4.5 7.6a5.5 5.5 0 0 1 7 0"/><circle cx="8" cy="10.6" r="1.2" fill="currentColor" stroke="none"/></svg><svg viewBox="0 0 25 12" width="25" height="12"><rect x=".5" y=".5" width="21" height="11" rx="3.5" fill="none" stroke="currentColor" opacity=".45"/><rect x="2" y="2" width="15" height="8" rx="2"/><rect x="22.5" y="4" width="2" height="4" rx="1" opacity=".45"/></svg></div></div>
+  <div class="phead h1"><div><h1>Приложение</h1><div class="psub">perimeter · VPS · <span class="mono">3 запущено</span></div></div><span class="pillbtn"><i class="ic ic-plus"></i>Запустить</span></div>
+  <div class="pbody">
+    <div class="chips"><span class="pill on">Все · 3</span><span class="pill">UI · 1</span><span class="pill">API · 1</span><span class="pill">База · 1</span></div>
+    <div class="plist">
+      <div class="appc"><div class="r1"><b>vite</b><span class="tag acc">UI</span><span class="port">:5173</span><span class="st run"><i class="dot run"></i>работает</span></div><div class="meta"><span>2 ч 14 мин</span><span>·</span><span>сессия «редизайн клиента»</span></div><div class="addr"><i class="ic ic-link"></i>perimeter.pp.yan.dev/a/5173</div><div class="log">VITE v7.1.2  <em>ready in 412 ms</em><br>➜&nbsp; Local: &nbsp;<b>http://localhost:5173/</b><br>[vite] hmr update /src/components/RightRail.tsx</div><div class="acts"><span class="pbtn">Открыть</span><span class="pbtn sec">Журнал</span><span class="pbtn sec sm">⋯</span></div></div>
+      <div class="appc"><div class="r1"><b>api</b><span class="tag acc">API</span><span class="port">:3000</span><span class="st warn"><i class="ic ic-half s"></i>поднимается</span></div><div class="meta"><span>1 мин 12 с</span><span>·</span><span>проба молчит 8 с</span></div><div class="addr"><i class="ic ic-link"></i>perimeter.pp.yan.dev/a/3000</div><div class="log"><em>&gt;</em> @perimeter/api dev<br>load env… ok<br>listening on <b>:3000</b> <em>сейчас</em></div><div class="acts"><span class="pbtn off">Открыть</span><span class="pbtn sec">Журнал</span></div></div>
+      <div class="appc"><div class="r1"><b>postgres</b><span class="tag acc">База</span><span class="port">:5432</span><span class="st run"><i class="dot run"></i>работает</span></div><div class="meta"><span>6 дней</span><span>·</span><span>docker · база perimeter</span></div><div class="addr"><i class="ic ic-link"></i>127.0.0.1:5432 · наружу не отдаётся</div><div class="acts"><span class="pbtn sec">Журнал</span><span class="pbtn sec">Рестарт</span></div></div>
+    </div>
+  </div>
+  <div class="scrim"></div>
+  <div class="sheet">
+    <div class="grab"></div>
+    <div class="sh"><b>vite</b><span class="mono" style="color:var(--accent)">:5173</span><span class="st run"><i class="dot run"></i>работает</span><span class="x"><i class="ic ic-x"></i></span></div>
+    <div class="sb">
+      <div class="shaddr"><i class="ic ic-link"></i>perimeter.pp.yan.dev/a/5173<span class="pbtn sec">Копировать</span></div>
+      <div class="shlink"><i class="ic ic-link"></i><code>…/s/k3f9q2</code><span>до 14:06 завтра</span><span class="r"><span class="tag">QR</span><span class="tag">Выключить</span></span></div>
+      <a class="mrow"><i class="ic ic-ext"></i>Открыть здесь<span class="r">в браузере</span></a>
+      <a class="mrow"><i class="ic ic-globe"></i>Открыть на сервере<span class="r">браузер агента</span></a>
+      <div class="msep"></div>
+      <a class="mrow"><i class="ic ic-restart"></i>Рестарт<span class="sm">в терминале сессии</span></a>
+      <a class="mrow danger"><i class="ic ic-stop"></i>Остановить<span class="sm">с подтверждением</span></a>
+    </div>
+  </div><div class="ptabs">
+  <a class="ptab"><i class="ic ic-sessions"></i>Сессии</a>
+  <a class="ptab"><i class="ic ic-act"></i>Лента</a>
+  <a class="ptab on"><i class="ic ic-app"></i>Приложение<span class="b">1</span></a>
+  <a class="ptab"><i class="ic ic-more"></i>Ещё</a>
+</div></div></div></div>
+</figure>
+<figure class="board" data-id="m4">
+  <figcaption class="cap"><b>М4</b>Картинка серверного браузера: кадр идёт с VPS, открывается у себя или делится снимком; ниже — снимки вкладки и история того, что агент сделал<span>390 × 844</span></figcaption>
+  <div class="zw"><div><div class="phone"><div class="island"></div><div class="pstat"><span>9:41</span><div class="r"><svg viewBox="0 0 18 12" width="18" height="12"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="5" y="5" width="3" height="7" rx="1"/><rect x="10" y="2.5" width="3" height="9.5" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg><svg viewBox="0 0 16 12" width="16" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M1.5 4.4a9.5 9.5 0 0 1 13 0M4.5 7.6a5.5 5.5 0 0 1 7 0"/><circle cx="8" cy="10.6" r="1.2" fill="currentColor" stroke="none"/></svg><svg viewBox="0 0 25 12" width="25" height="12"><rect x=".5" y=".5" width="21" height="11" rx="3.5" fill="none" stroke="currentColor" opacity=".45"/><rect x="2" y="2" width="15" height="8" rx="2"/><rect x="22.5" y="4" width="2" height="4" rx="1" opacity=".45"/></svg></div></div>
+  <div class="phead"><span class="pillbtn ico"><i class="ic ic-back"></i></span><div class="tt"><b>Серверный браузер</b><div class="psub">сессия «редизайн клиента»</div></div><span class="pillbtn ico"><i class="ic ic-refresh"></i></span></div>
+  <div class="pbody">
+    <div class="br-top"><span class="br-tab"><i class="ic ic-globe"></i>localhost:5173<i class="ic ic-x"></i></span><span class="pillbtn ico" style="height:30px"><i class="ic ic-plus"></i></span><span class="mono" style="margin-left:auto;font-size:12px;color:var(--dim)">1280 × 800</span></div>
+    <div class="br-live"><span class="st run"><i class="dot run"></i>снимок обновляется</span><span>2 с назад</span></div>
+    <div class="pic"><div class="bpage">
+  <div class="mtop"><b>Perimeter</b><span>Настройки › Статус</span><span style="margin-left:auto">perimeter / VPS velohost</span></div>
+  <div class="mside"><div class="bt">Новая сессия</div>
+    <div class="sr on">редизайн клиента<span class="st run">работает</span></div>
+    <div class="sr">карточки приложений<span class="st run">работает</span></div>
+    <div class="sr">Деплой на VPS<span class="st warn"><i class="ic ic-bell s"></i>ждёт</span></div>
+    <div class="sr">codex: чистка ленты<span class="st idle"><i class="ic ic-refresh s"></i>загружаюсь</span></div>
+    <div class="grp">конвейер</div><div class="sr">черновик идеи</div><div class="grp">Делой · VPS</div><div class="sr">перенос на xxl</div>
+  </div>
+  <div class="mmain">
+    <div class="mh">Статус<span class="st ok"><i class="dot ok"></i>хаб и хост движков на связи</span><span class="dim">обновлено 2 с назад</span></div>
+    <div class="mrow2">
+      <div class="mtile"><div class="l">Живые процессы</div><div class="v">5 <span style="font-size:13px;color:var(--dim);font-weight:400">из 13</span></div></div>
+      <div class="mtile"><div class="l">Память живых</div><div class="v">6,7 <span style="font-size:13px;color:var(--dim);font-weight:400">ГБ</span></div></div>
+      <div class="mtile"><div class="l">Подгрузки за час</div><div class="v">3 <span style="font-size:13px;color:var(--dim);font-weight:400">в среднем 2,1 с</span></div></div>
+    </div>
+    <div class="mchart"><div class="t">Память живых процессов по средам · за 12 ч · ГБ</div>
+      <svg viewBox="0 0 880 250" preserveAspectRatio="none"><g class="mgrid"><path d="M0 40H880M0 100H880M0 160H880M0 220H880"/></g><polyline points="0,190 80,170 160,180 240,130 320,140 400,110 480,120 560,90 640,100 720,70 800,80 880,60" fill="none" class="ml1"/><polyline points="0,215 80,216 160,218 240,210 320,205 400,200 480,204 560,198 640,200 720,194 800,196 880,192" fill="none" class="ml2"/></svg>
+    </div>
+  </div>
+  <div class="msbar"><span class="m"><i></i>38% · 77k/200k</span><span>5ч 42% · нед 81%</span><span>0,42 $</span><span style="margin-left:auto">v2.0.3</span></div>
+</div><div class="pcap"><i></i>localhost:5173/status · снимок 12:03:08</div></div>
+    <div class="hist"><div class="lbl">Снимки вкладки</div>
+      <div class="film" style="padding:0"><div class="thumb"><i></i><div><b></b><b></b><b></b><b></b></div></div><div class="thumb"><i></i><div><b></b><b></b><b></b><b></b></div></div><div class="thumb on"><i></i><div><b></b><b></b><b></b><b></b></div></div></div>
+    </div>
+    <div class="hist"><div class="lbl">История вкладки</div>
+      <div class="r"><span class="mono">12:02</span>агент открыл <b>localhost:5173/status</b></div>
+      <div class="r"><span class="mono">12:03</span>нажал «Обновить» и сделал снимок</div>
+    </div>
+    <div class="br-acts"><span class="pbtn"><i class="ic ic-ext"></i>Открыть на моём устройстве</span><span class="pbtn sec"><i class="ic ic-img"></i>Поделиться картинкой</span></div>
+    <div class="br-hint">Кадр идёт с VPS, ввод уходит назад. Ввод с телефона отключён, пока агент ведёт страницу.</div>
+  </div><div class="ptabs">
+  <a class="ptab"><i class="ic ic-sessions"></i>Сессии</a>
+  <a class="ptab"><i class="ic ic-act"></i>Лента</a>
+  <a class="ptab on"><i class="ic ic-app"></i>Приложение<span class="b">1</span></a>
+  <a class="ptab"><i class="ic ic-more"></i>Ещё</a>
+</div></div></div></div>
+</figure>
+<figure class="board" data-id="m5">
+  <figcaption class="cap"><b>М5</b>Палитра: одно поле из любой вкладки ищет команды, сессии, задачи, базу знаний и среды — со сниппетами и подсветкой; секреты закрыты<span>390 × 844</span></figcaption>
+  <div class="zw"><div><div class="phone"><div class="island"></div><div class="pstat"><span>9:41</span><div class="r"><svg viewBox="0 0 18 12" width="18" height="12"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="5" y="5" width="3" height="7" rx="1"/><rect x="10" y="2.5" width="3" height="9.5" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg><svg viewBox="0 0 16 12" width="16" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M1.5 4.4a9.5 9.5 0 0 1 13 0M4.5 7.6a5.5 5.5 0 0 1 7 0"/><circle cx="8" cy="10.6" r="1.2" fill="currentColor" stroke="none"/></svg><svg viewBox="0 0 25 12" width="25" height="12"><rect x=".5" y=".5" width="21" height="11" rx="3.5" fill="none" stroke="currentColor" opacity=".45"/><rect x="2" y="2" width="15" height="8" rx="2"/><rect x="22.5" y="4" width="2" height="4" rx="1" opacity=".45"/></svg></div></div>
+  <div class="phead h1"><div><h1>Сессии</h1><div class="psub"><span class="st ok"><i class="dot ok"></i>velohost на связи</span><span>· 13 сессий</span></div></div><span class="pillbtn"><i class="ic ic-server"></i>VPS<i class="ic ic-d"></i></span></div>
+  <div class="pbody">
+    <div class="psearch focus"><i class="ic ic-search"></i>настройка стенда</div>
+    <div class="youband">
+  <div class="h"><i class="ic ic-bell"></i>Ждут тебя · 1<span class="r">2 мин</span></div>
+  <div class="ycard"><b>Деплой на VPS<span class="tag">Claude</span><span class="ask">Разрешить команду?</span></b><div class="cmd">rm -rf apps/desktop/dist-renderer &amp;&amp; npm run build…</div></div>
+</div>
+  </div>
+  <div class="scrim"></div>
+  <div class="sheet" style="height:664px">
+    <div class="grab"></div>
+    <div style="padding:2px 16px 10px"><div class="pal-q"><i class="ic ic-search"></i><span>настройка стенда</span><span style="width:2px;height:26px;background:var(--accent);margin-left:-8px"></span><span class="x"><i class="ic ic-x"></i></span></div></div>
+    <div class="chips" style="padding:0 16px 6px"><span class="pill on">Всё · 9</span><span class="pill">Команды · 2</span><span class="pill">Сессии · 2</span><span class="pill">Задачи · 1</span><span class="pill">База · 3</span><span class="pill">Среды · 1</span></div>
+    <div class="pal-res">
+      <div class="rh">Команды<span class="n">2</span></div><a class="pritem"><span class="icw"><i class="ic ic-plus"></i></span><b>Новая сессия в perimeter</b></a><a class="pritem"><span class="icw"><i class="ic ic-set"></i></span><b>Открыть: Настройки → Статус</b></a>
+      <div class="rh">Сессии<span class="n">2</span></div><a class="pritem"><span class="icw"><i class="ic ic-sessions"></i></span><b>редизайн клиента</b><span class="m">2 мин</span><span class="s">…Поднял <mark>стенд</mark> на :5173 и :8899, снимки кладу во временную папку…</span></a><a class="pritem"><span class="icw"><i class="ic ic-sessions"></i></span><b>протокол v2</b><span class="m">вчера</span><span class="s">…«длинная лента» на 10 000 элементов; <mark>настройка</mark> <mark>стенда</mark> — в ui-shot.ts…</span></a>
+      <div class="rh">Задачи<span class="n">1</span></div><a class="pritem"><span class="icw"><i class="ic ic-tasks"></i></span><b>Настроить автосинк слоя проекта</b><span class="m">к выполнению</span><span class="s">…слой проекта — файлы в git, синк без кнопок; <mark>настройка</mark> — в Настройки → Слой…</span></a>
+      <div class="rh">База знаний<span class="n">3</span></div><a class="pritem on"><span class="icw"><i class="ic ic-kb"></i></span><b>Стенд</b><span class="m">docs/kb/stand.md</span><span class="s">## Съёмки экрана — <span class="mono">npx tsx packages/supervisor/scripts/ui-shot.ts</span>…</span></a><a class="pritem"><span class="icw"><i class="ic ic-kb"></i></span><b>AGENTS.md</b><span class="m">правила</span><span class="s">…<mark>Стенд</mark> — визуальная проверка любого изменения UI. Никогда не подключается к прод…</span></a>
+      <div class="rh">Среды<span class="n">1</span></div><a class="pritem"><span class="icw"><i class="ic ic-server"></i></span><b>VPS · velohost</b><span class="m">supervisor 2.0.3</span><span class="s">…инструменты: node 24, chromium для снимков; <mark>стенд</mark>-демо на :8899…</span></a>
+    </div>
+    <div class="pal-f"><i class="ic ic-shield"></i>Секреты в сниппетах закрыты<span class="r">VPS + ПК · 84 мс</span></div>
+  </div><div class="ptabs">
+  <a class="ptab on"><i class="ic ic-sessions"></i>Сессии</a>
+  <a class="ptab"><i class="ic ic-act"></i>Лента</a>
+  <a class="ptab"><i class="ic ic-app"></i>Приложение<span class="b">1</span></a>
+  <a class="ptab"><i class="ic ic-more"></i>Ещё</a>
+</div></div></div></div>
+</figure>
+<figure class="board" data-id="m6">
+  <figcaption class="cap"><b>М6</b>«Ещё»: задачи, база знаний, поиск, уведомления, настройки и архив; сверху — кто и на какой среде, переключение среды здесь же<span>390 × 844</span></figcaption>
+  <div class="zw"><div><div class="phone"><div class="island"></div><div class="pstat"><span>9:41</span><div class="r"><svg viewBox="0 0 18 12" width="18" height="12"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="5" y="5" width="3" height="7" rx="1"/><rect x="10" y="2.5" width="3" height="9.5" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg><svg viewBox="0 0 16 12" width="16" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M1.5 4.4a9.5 9.5 0 0 1 13 0M4.5 7.6a5.5 5.5 0 0 1 7 0"/><circle cx="8" cy="10.6" r="1.2" fill="currentColor" stroke="none"/></svg><svg viewBox="0 0 25 12" width="25" height="12"><rect x=".5" y=".5" width="21" height="11" rx="3.5" fill="none" stroke="currentColor" opacity=".45"/><rect x="2" y="2" width="15" height="8" rx="2"/><rect x="22.5" y="4" width="2" height="4" rx="1" opacity=".45"/></svg></div></div>
+  <div class="phead h1"><div><h1>Сессии</h1><div class="psub"><span class="st ok"><i class="dot ok"></i>velohost на связи</span><span>· 13 сессий</span></div></div><span class="pillbtn"><i class="ic ic-server"></i>VPS<i class="ic ic-d"></i></span></div>
+  <div class="pbody"><div class="psearch"><i class="ic ic-search"></i>Сессии, задачи, база знаний…</div><div class="youband">
+  <div class="h"><i class="ic ic-bell"></i>Ждут тебя · 1<span class="r">2 мин</span></div>
+  <div class="ycard"><b>Деплой на VPS<span class="tag">Claude</span><span class="ask">Разрешить команду?</span></b><div class="cmd">rm -rf apps/desktop/dist-renderer &amp;&amp; npm run build…</div></div>
+</div></div>
+  <div class="scrim"></div>
+  <div class="sheet">
+    <div class="grab"></div>
+    <div class="sh"><b>Ещё</b><span class="x"><i class="ic ic-x"></i></span></div>
+    <div class="me-card"><div class="av">Я</div><div><b>Ян</b><span><span class="st ok"><i class="dot ok"></i>velohost · VPS на связи</span></span></div><span class="pillbtn"><i class="ic ic-restart"></i>ПК</span></div>
+    <div class="more-grid" style="margin-top:6px">
+      <a class="more-it"><span class="icw"><i class="ic ic-tasks"></i></span><span>Задачи<span class="sm">2 ждут тебя</span></span></a>
+      <a class="more-it"><span class="icw"><i class="ic ic-kb"></i></span><span>База знаний<span class="sm">1 черновик ждёт</span></span></a>
+      <a class="more-it"><span class="icw"><i class="ic ic-search"></i></span><span>Поиск<span class="sm">по всем средам</span></span></a>
+      <a class="more-it"><span class="icw"><i class="ic ic-bell"></i></span><span>Уведомления<span class="sm">1 новое</span></span></a>
+      <a class="more-it"><span class="icw"><i class="ic ic-set"></i></span><span>Настройки<span class="sm">архив и доступ</span></span></a>
+      <a class="more-it"><span class="icw"><i class="ic ic-box"></i></span><span>Архив<span class="sm">48 сессий</span></span></a>
+    </div>
+    <div class="sb" style="padding-top:12px"><div class="msep" style="margin:0 0 4px"></div><a class="mrow" style="height:40px;font-size:14px;color:var(--fg2)"><i class="ic ic-qr"></i>Спарить устройство по QR</a></div>
+  </div><div class="ptabs">
+  <a class="ptab"><i class="ic ic-sessions"></i>Сессии</a>
+  <a class="ptab"><i class="ic ic-act"></i>Лента</a>
+  <a class="ptab"><i class="ic ic-app"></i>Приложение<span class="b">1</span></a>
+  <a class="ptab on"><i class="ic ic-more"></i>Ещё</a>
+</div></div></div></div>
+</figure>
+</div>
+<section class="g-note">
+  <p><b>Как смотреть.</b> Тема переключается вверху страницы и действует на все кадры, кроме пары «светлая / тёмная» в начале и телефона <code>m1d</code>.
+  Любой кадр можно открыть по одному в истинном размере: <code>index.html?only=d1&amp;theme=dark&amp;zoom=1</code>
+  (id кадра — <code>d1</code>, <code>d1d</code>, <code>d1b</code>, <code>d2</code>, <code>d3</code>, <code>d3b</code>, <code>d4</code>, <code>d4b</code>, <code>d5</code>, <code>d6</code>,
+  <code>d7a</code>, <code>d7b</code>, <code>d8</code>, <code>m1</code>–<code>m6</code>, <code>m1d</code>).</p>
+  <p>Принципы, токены, что откуда взято и осознанные компромиссы — в <code>README.md</code> рядом. Горячие клавиши на макетах подписаны как <kbd>Ctrl</kbd>; на macOS — <kbd>⌘</kbd>.</p>
+</section>
+</body>
+</html>

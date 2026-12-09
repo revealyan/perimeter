@@ -86,3 +86,6 @@ npm run desktop          # окно; локальный supervisor на :8791 п
 ## Статус
 
 Ранняя разработка, делается для себя. Задачи — `docs/backlog.md`, флоу (поставка, релизы, выкладка, перенос) — `docs/flows.md`, решения и история — `docs/decisions.md` и АДР.
+
+Как устроена программа — [карта](docs/architecture/README.md): слои, дорога сообщения, состояния сессии, кадры протокола, что на диске и где уже ломалось (числа в ней собираются из кода). Разборы чужих CLI — Claude Code, Codex, Gemini, ACP — в `research/`.
+Что дальше — v2 с нуля: [требования](docs/design/v2/requirements.md), [развилки](docs/design/v2/forks.md), [функциональный объём v1](docs/design/v2/scope-v1.md), [исследования](docs/design/v2/research/)

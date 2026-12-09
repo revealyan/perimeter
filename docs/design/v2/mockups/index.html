@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Макеты Perimeter v2 — G «Стекло», D2, смесь и три направления</title>
+<style>
+  :root { color-scheme: dark; --bg: #141311; --card: #1c1b19; --line: #2c2b28; --fg: #ecebe6; --dim: #a3a19a; --acc: #5fd9cb; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px 40px 64px; background: var(--bg); color: var(--fg); font: 16px/1.55 system-ui, sans-serif; }
+  h1 { margin: 0 0 6px; font-size: 26px; }
+  .lead { color: var(--dim); margin: 0 0 28px; max-width: 900px; }
+  .dirs { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin-bottom: 32px; }
+  .dir { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+  .dir h2 { margin: 0 0 4px; font-size: 20px; }
+  .dir .tag { color: var(--acc); font-size: 13px; letter-spacing: .04em; text-transform: uppercase; }
+  .dir p { color: var(--dim); margin: 10px 0 14px; }
+  .dir a.open { display: inline-block; background: var(--acc); color: #0e1d1b; font-weight: 600; text-decoration: none; padding: 9px 16px; border-radius: 9px; }
+  .dir ul { margin: 14px 0 0; padding-left: 18px; color: var(--fg); font-size: 14px; }
+  .dir li { margin: 2px 0; }
+  .dir li a { color: var(--fg); }
+  h3 { margin: 36px 0 10px; font-size: 18px; }
+  .box { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; max-width: 1100px; }
+  .box p { margin: 8px 0; }
+  .box ol { margin: 8px 0 0; padding-left: 22px; }
+  .beta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .beta figure { margin: 0; width: 300px; }
+  .beta img { width: 100%; border: 1px solid var(--line); border-radius: 8px; display: block; }
+  .beta figcaption { color: var(--dim); font-size: 13px; margin-top: 4px; }
+  @media (max-width: 900px) { .dirs { grid-template-columns: 1fr; } body { padding: 20px; } }
+</style>
+</head>
+<body>
+<h1>Макеты Perimeter v2 — G «Стекло», D2, смесь и три направления</h1>
+<p class="lead"><b>Смотреть сначала G «Стекло»</b> — D2 в стилистике референса (glasscode): тёмное стекло, воздух, крупные радиусы, один синий.
+Внутри — та же раскладка: колонка карточек справа, проект один на все среды («здесь» и VPS), невидимый синк, переезд одним действием.
+Ниже — D2 (та же раскладка в токенах смеси D), сама смесь D и три направления, из которых она собрана.</p>
+
+<div class="dirs">
+  <div class="dir">
+    <div class="tag">Направление G · актуально</div>
+    <h2>Стекло</h2>
+    <p>Стиль по скринам glasscode: окно mac-приложения над тёмными обоями, сайдбар-навигация, композер-стекло с кольцом контекста,
+      колонка карточек, плитки в настройках. Светлая и тёмная темы, шрифт Inter.</p>
+    <a class="open" href="/d3-glass/">Открыть галерею</a>
+    <ul>
+      <li><a href="/d3-glass/index.html?only=g1&amp;zoom=1">Главное окно</a> · <a href="/d3-glass/index.html?only=g1l&amp;zoom=1">светлое</a> · <a href="/d3-glass/index.html?only=g2&amp;zoom=1">настройка колонки</a> · <a href="/d3-glass/index.html?only=g3&amp;zoom=1">новая сессия</a></li>
+      <li><a href="/d3-glass/index.html?only=g4&amp;zoom=1">продолжить здесь</a> · <a href="/d3-glass/index.html?only=g4b&amp;zoom=1">после переезда</a> · <a href="/d3-glass/index.html?only=g5&amp;zoom=1">настройки сред</a></li>
+      <li>Остальные экраны: <a href="/d3-glass/index.html?only=g7&amp;zoom=1">задачи</a> · <a href="/d3-glass/index.html?only=g7b&amp;zoom=1">отправить агенту</a> · <a href="/d3-glass/index.html?only=g8&amp;zoom=1">поиск</a> · <a href="/d3-glass/index.html?only=g9&amp;zoom=1">база знаний</a> · <a href="/d3-glass/index.html?only=g6&amp;zoom=1">внешний вид</a> · <a href="/d3-glass/index.html?only=g10&amp;zoom=1">аккаунты и модели</a> · <a href="/d3-glass/index.html?only=g11&amp;zoom=1">доступ</a> · <a href="/d3-glass/index.html?only=g12&amp;zoom=1">архив и хранение</a> · <a href="/d3-glass/index.html?only=g13&amp;zoom=1">статус</a></li>
+      <li>Телефон: <a href="/d3-glass/index.html?only=gm1&amp;zoom=1">сессии</a> · <a href="/d3-glass/index.html?only=gm2&amp;zoom=1">лента с разрешением</a> · <a href="/d3-glass/index.html?only=gm3&amp;zoom=1">ещё</a></li>
+      <li>Референс: <a href="/_ref/glasscode-main-1440.png">главная</a> · <a href="/_ref/glasscode-thread-1440.png">поток</a></li>
+      <li>Палитры: <a href="/d3-glass/index.html?only=t0&amp;zoom=1">все восемь рядом</a> · <a href="/d3-glass/index.html?only=t-beta&amp;zoom=1">как сейчас</a> · <a href="/d3-glass/index.html?only=t-betal&amp;zoom=1">как сейчас, светлая</a> · <a href="/d3-glass/index.html?only=t-mint&amp;zoom=1">мята</a> · <a href="/d3-glass/index.html?only=t-violet&amp;zoom=1">ультрафиолет</a> · <a href="/d3-glass/index.html?only=t-sunset&amp;zoom=1">закат</a> · <a href="/d3-glass/index.html?only=t-rose&amp;zoom=1">роза</a> · <a href="/d3-glass/index.html?only=t-lime&amp;zoom=1">лайм</a> · <a href="/d3-glass/index.html?only=t-graphite&amp;zoom=1">графит</a></li>
+    </ul>
+  </div>
+  <div class="dir">
+    <div class="tag">Направление D2</div>
+    <h2>Парящая колонка</h2>
+    <p>Смесь D после обратной связи: справа — стек независимых карточек (Изменения, Терминал, Приложение, Браузер…), каждую можно убрать, переставить,
+      вынести в плавающее окно; список сессий всегда полный. Среда — свойство сессии: проект один на «здесь» и VPS, синк невидим, пока в порядке;
+      переезд — одно действие из шапки.</p>
+    <a class="open" href="/d2-float/">Открыть галерею</a>
+    <ul>
+      <li><a href="/d2-float/index.html?only=e1&amp;zoom=1">Главное окно</a> · <a href="/d2-float/index.html?only=e1d&amp;zoom=1">тёмное</a> · <a href="/d2-float/index.html?only=e2&amp;zoom=1">настройка колонки</a> · <a href="/d2-float/index.html?only=e3&amp;zoom=1">карточка в окне</a> · <a href="/d2-float/index.html?only=e4&amp;zoom=1">окно 1280</a> · <a href="/d2-float/index.html?only=e9&amp;zoom=1">развёрнутая карточка</a> · <a href="/d2-float/index.html?only=e10&amp;zoom=1">поделиться ссылкой</a></li>
+      <li>Среды: <a href="/d2-float/index.html?only=e5&amp;zoom=1">новая сессия</a> · <a href="/d2-float/index.html?only=e5b&amp;zoom=1">ноутбук не в сети</a> · <a href="/d2-float/index.html?only=e6&amp;zoom=1">продолжить здесь</a> · <a href="/d2-float/index.html?only=e6b&amp;zoom=1">после переезда</a> · <a href="/d2-float/index.html?only=e7&amp;zoom=1">исключения</a> · <a href="/d2-float/index.html?only=e8&amp;zoom=1">настройки сред</a></li>
+      <li>Телефон: <a href="/d2-float/index.html?only=em1&amp;zoom=1">сессии со средами</a> · <a href="/d2-float/index.html?only=em2&amp;zoom=1">фильтр «здесь»</a></li>
+    </ul>
+  </div>
+  <div class="dir">
+    <div class="tag">Направление D</div>
+    <h2>Смесь</h2>
+    <p>Внешний вид, обе темы и лента — из A, две правые панели и плотный список — из B, телефон — из C, но в цветах A.
+      При двух открытых панелях список сжимается в рейку проектов, лента остаётся не уже 640 px.</p>
+    <a class="open" href="/d-mix/">Открыть галерею</a>
+    <ul>
+      <li><a href="/d-mix/index.html?only=d1&amp;zoom=1">Главное окно</a> · <a href="/d-mix/index.html?only=d1d&amp;zoom=1">тёмное</a> · <a href="/d-mix/index.html?only=d1b&amp;zoom=1">рейка проектов</a> · <a href="/d-mix/index.html?only=d2&amp;zoom=1">чтение</a></li>
+      <li><a href="/d-mix/index.html?only=d3&amp;zoom=1">Приложение</a> · <a href="/d-mix/index.html?only=d3b&amp;zoom=1">Инструменты</a> · <a href="/d-mix/index.html?only=d4&amp;zoom=1">Задачи</a> · <a href="/d-mix/index.html?only=d4b&amp;zoom=1">Отправить агенту</a> · <a href="/d-mix/index.html?only=d5&amp;zoom=1">Поиск</a></li>
+      <li><a href="/d-mix/index.html?only=d6&amp;zoom=1">Статус</a> · <a href="/d-mix/index.html?only=d7a&amp;zoom=1">Архив</a> · <a href="/d-mix/index.html?only=d7b&amp;zoom=1">Доступ</a> · <a href="/d-mix/index.html?only=d8&amp;zoom=1">База знаний</a></li>
+      <li>Семь телефонных кадров: <a href="/d-mix/index.html?only=m1&amp;zoom=1">сессии</a>, <a href="/d-mix/index.html?only=m2&amp;zoom=1">лента с разрешением</a>, <a href="/d-mix/index.html?only=m3&amp;zoom=1">приложения</a>, <a href="/d-mix/index.html?only=m4&amp;zoom=1">браузер</a>, <a href="/d-mix/index.html?only=m5&amp;zoom=1">палитра</a>, <a href="/d-mix/index.html?only=m6&amp;zoom=1">Ещё</a></li>
+        <li>Смесь D — как была 09.12: настройки, задачи, поиск, база знаний и телефон из неё переешли в D2 без изменений.</li>
+</ul>
+  </div>
+  <div class="dir">
+    <div class="tag">Направление A</div>
+    <h2>Редактор</h2>
+    <p>Спокойный и текстоцентричный. Лента одной колонкой читается как документ, панель инструментов закрыта, пока не нужна.
+      Светлая и тёмная темы. Лучше всех для долгого чтения сессий; на экране меньше информации сразу.</p>
+    <a class="open" href="/a-editor/">Открыть галерею</a>
+    <ul>
+      <li><a href="/a-editor/index.html?only=a1&amp;zoom=1">Главное окно</a> · <a href="/a-editor/index.html?only=a1d&amp;zoom=1">тёмное</a></li>
+      <li><a href="/a-editor/index.html?only=a2&amp;zoom=1">Приложение</a> · <a href="/a-editor/index.html?only=a3a&amp;zoom=1">Инструменты</a> · <a href="/a-editor/index.html?only=a3b&amp;zoom=1">Изменения и браузер</a></li>
+      <li><a href="/a-editor/index.html?only=a4&amp;zoom=1">Задачи</a> · <a href="/a-editor/index.html?only=a5&amp;zoom=1">Поиск</a></li>
+      <li><a href="/a-editor/index.html?only=a6&amp;zoom=1">Статус</a> · <a href="/a-editor/index.html?only=a7a&amp;zoom=1">Архив</a> · <a href="/a-editor/index.html?only=a7b&amp;zoom=1">Доступ</a> · <a href="/a-editor/index.html?only=a8&amp;zoom=1">База знаний</a></li>
+    </ul>
+  </div>
+  <div class="dir">
+    <div class="tag">Направление B</div>
+    <h2>Пульт</h2>
+    <p>Плотная консоль на десять сессий сразу. Две правые панели видны одновременно, моноширинные акценты, хоткеи подписаны у каждого действия.
+      Лучше всех для работы с приложениями, терминалом и многими сессиями; центр при двух панелях узкий, только тёмная тема.</p>
+    <a class="open" href="/b-console/">Открыть галерею</a>
+    <ul>
+      <li>Главное окно, «Приложение», «Инструменты» в двух видах</li>
+      <li>Доска задач с «Отправить агенту», сквозной поиск</li>
+      <li>«Статус», архив и доступ, база знаний, четыре телефонных кадра</li>
+    </ul>
+  </div>
+  <div class="dir">
+    <div class="tag">Направление C</div>
+    <h2>Свой язык</h2>
+    <p>Новая идентичность, телефон спроектирован раньше десктопа. Лента как разговор: твоя реплика — пузырь, агент — текст.
+      Тёплый графит и одна аква. Лучше всех для мобильного сценария; только тёмная тема, широкая панель сворачивает список сессий.</p>
+    <a class="open" href="/c-fresh/">Открыть галерею</a>
+    <ul>
+      <li>Шесть телефонных кадров: вкладки, шторки, палитра</li>
+      <li>Главное окно, «Приложение», широкий «Инструменты»</li>
+      <li>Задачи, поиск, «Статус», архив, доступ, база знаний</li>
+    </ul>
+  </div>
+</div>
+
+<h3>На что смотреть при выборе</h3>
+<div class="box">
+  <ol>
+    <li>Главное окно с открытой панелью: где легче читать длинный ход и добираться до инструментов.</li>
+    <li>Телефон: что удобнее — вкладки и шторки C, компактные списки B или спокойный список A.</li>
+    <li>Страница «Статус»: где подробности читаются лучше — плитки и таблицы B, график с подсказкой C, две линии и таблица A.</li>
+    <li>G — стиль glasscode одобрен («пушка»). Теперь — палитра: «Как сейчас» (цвета беты) и ещё семь; светлая тема у трёх.</li>
+    <li>D2 — смесь D после твоей обратной связи: колонка карточек вместо двух панелей, одна группа на проект, среды «здесь» и VPS с невидимым синком. Смотри: не тяжело ли читать ленту рядом с колонкой; понятно ли, у какой сессии какая среда; хватает ли карточке «Изменения» ширины.</li>
+    <li>Смесь D — как она была: две панели, рейка проектов, поповер поверх ленты (то, что показалось тяжёлым) — для сравнения.</li>
+  </ol>
+</div>
+
+<h3>Для сравнения — как выглядит бета сегодня</h3>
+<div class="beta">
+  <figure><a href="/_beta/01-session-steps-diff.webp"><img src="/_beta/01-session-steps-diff.webp" alt="Бета: сессия с шагами и дифом"></a><figcaption>Сессия: шаги и раскрытый диф</figcaption></figure>
+  <figure><a href="/_beta/02-session-permission.webp"><img src="/_beta/02-session-permission.webp" alt="Бета: карточка разрешения"></a><figcaption>Карточка разрешения</figcaption></figure>
+  <figure><a href="/_beta/03-settings.webp"><img src="/_beta/03-settings.webp" alt="Бета: настройки"></a><figcaption>Настройки</figcaption></figure>
+  <figure><a href="/_beta/04-panel-ports.webp"><img src="/_beta/04-panel-ports.webp" alt="Бета: панель с портами"></a><figcaption>Панель: порты</figcaption></figure>
+</div>
+</body>
+</html>

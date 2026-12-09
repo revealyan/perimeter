@@ -1,0 +1,1029 @@
+// Протокол v2 — срез 0 (docs/design/v2/protocol-v2.md). Черновик схем: только новые кадры и переговоры.
+//
+// Главные правила (почему — в спецификации, §2 и §12):
+//  • конверт кадра не меняется: `v` остаётся 1, как в frames.ts. Версия v2 — «уровень протокола» (поле `proto`
+//    в hello), и он согласуется в рукопожатии: старый клиент и старый сервер видят прежний поток;
+//  • неизвестный type не роняет приёмник, неизвестные поля отбрасываются (инвариант 5);
+//  • новые значения — только в новых полях и новых кадрах; существующие кадры меняются аддитивно.
+//
+// Общие фигуры (состояния сессии, сводка, карточка разрешения, блоки контента) берутся из frames.js — чтобы
+// правда была в одном месте; из index.ts ничего не импортируется (index.ts будет перепродавать этот файл).
+
+import { z } from 'zod';
+// Имена своих экспортов не пересекаются с frames.ts: index.ts перепродаёт оба файла через `export *`.
+import {
+  PROTOCOL_VERSION, eventPermissionRequest, eventSessionCreated, projectInfoSchema, sanitizeLastSeq,
+} from './frames.js';
+
+// ─── Уровень протокола ─────────────────────────────────────────────────────
+
+/** Поле `v` кадра: конверт. В v2 не меняется. */
+export const ENVELOPE_VERSION = PROTOCOL_VERSION;
+
+/** Уровень протокола v2: что клиент просит в `cmd:hello.proto` и что сервер объявляет в ack. */
+export const PROTOCOL_LEVEL = 2 as const;
+export const MIN_PROTOCOL_LEVEL = 1 as const;
+export const PROTOCOL_LEVELS: readonly number[] = [MIN_PROTOCOL_LEVEL, PROTOCOL_LEVEL];
+
+/**
+ * Согласование уровня: минимум из того, что говорит клиент, и того, что умеет сервер. Клиент без `proto`
+ * (старый окно-клиент) — уровень 1; клиент из будущего (`proto: 7`) — 2; мусор — 1.
+ */
+export function negotiateLevel(clientProto: unknown, serverMax: number = PROTOCOL_LEVEL): number {
+  const c = typeof clientProto === 'number' && Number.isInteger(clientProto) ? clientProto : MIN_PROTOCOL_LEVEL;
+  return Math.max(MIN_PROTOCOL_LEVEL, Math.min(c, serverMax));
+}
+
+// ─── Лимиты (единое место: сервер режет по ним, тесты проверяют по ним) ─────
+
+/** Кадр на проводе (JSON, UTF-8) — не больше. Больше — режется на странице, батче и кусках. */
+export const MAX_FRAME_BYTES = 256 * 1024;
+/** Страница истории и хвост снапшота: элементов не больше (default — сколько просить по умолчанию). */
+export const FEED_PAGE_DEFAULT = 50;
+export const FEED_PAGE_MAX = 200;
+/**
+ * Бюджет полезной нагрузки страницы под конверт: 256 КБ минус запас на обёртку (страница с элементами на
+ * пределе — около 200,2 КБ на проводе).
+ */
+export const FEED_PAGE_BUDGET_BYTES = 200 * 1024;
+/**
+ * Один элемент не тяжелее — в страницу всегда влезает хотя бы один. Складывается из подлимитов с запасом:
+ * превью JSON (input, result) до 32 КБ каждое + хунки до 48 КБ + текст до 16K символов (≤ 48 КБ) = 160 КБ.
+ * Элемент, прошедший полевые лимиты, проходит и этот; проверяется там, где элемент едет по проводу.
+ */
+export const FEED_ITEM_MAX_BYTES = 176 * 1024;
+export const FEED_PREVIEW_MAX_BYTES = 32 * 1024;
+export const FEED_EDIT_MAX_BYTES = 48 * 1024;
+/** Символов в одном текстовом поле элемента (превью): текст, результат, строка хунка, вывод. */
+export const FEED_TEXT_MAX = 16 * 1024;
+/** Кусок полной полезной нагрузки (cmd:feed.item): символов не больше — на проводе ≤ 192 КБ при 3-байтных. */
+export const FEED_CHUNK_MAX_CHARS = 64 * 1024;
+/**
+ * Очередь на проводе v2: реплик не больше, текст каждой — превью не длиннее (целиком реплика вернётся элементом
+ * user, когда её возьмут). Худший кадр очереди — 50 × 1536 × 3 байта и служебное — меньше кадра.
+ */
+export const FEED_QUEUE_MAX = 50;
+export const FEED_QUEUE_TEXT_MAX = 1536;
+/**
+ * Бюджет хвоста ленты в снапшоте — меньше страницы истории: рядом едут карточки, печать (до FEED_TEXT_MAX символов,
+ * ≤ 48 КБ) и сводка. Худший снапшот: первый элемент на пределе (176 КБ, берётся всегда) + печать 48 КБ + карточки и
+ * сводка несколько КБ — около 230 КБ, в кадр влезает.
+ */
+export const SNAPSHOT_PAGE_BUDGET_BYTES = 160 * 1024;
+
+/** Батч дельт: окно накопления по времени и потолок по размеру. */
+export const DELTA_WINDOW_MS = 40;
+export const DELTA_WINDOW_MIN_MS = 30;
+export const DELTA_WINDOW_MAX_MS = 50;
+export const DELTA_BATCH_MAX_BYTES = 32 * 1024;
+export const DELTA_BATCH_MAX_PARTS = 2000;
+
+/** Догон из журнала: больше столько журнальных событий — снапшот. */
+export const CATCHUP_MAX_EVENTS = 5000;
+
+/** Медленный клиент: мягкий порог (пропускаем дельты) и жёсткий (закрываем). */
+export const CLIENT_BUFFER_SOFT_BYTES = 1024 * 1024;
+export const CLIENT_BUFFER_HARD_BYTES = 8 * 1024 * 1024;
+/** Выше жёсткого дольше этого — закрыть (иначе всплеск страницы истории рвёт живого клиента). */
+export const CLIENT_HARD_GRACE_MS = 5_000;
+
+/** Пульс: интервалы и таймауты — обнаружение мёртвого канала не дольше 25 с с каждой стороны. */
+export const PING_CLIENT_MS = 10_000;
+export const PING_CLIENT_TIMEOUT_MS = 10_000;
+export const PING_CLIENT_MISSES_MAX = 2;
+export const PING_SERVER_MS = 20_000;
+export const PONG_TIMEOUT_MS = 25_000;
+
+/** Вызов рукопожатия (event:auth.challenge): живёт столько и годится один раз. */
+export const AUTH_NONCE_TTL_MS = 60_000;
+
+/** Подписок в режиме live/watch на одно соединение — не больше. */
+export const SUBSCRIPTION_MAX = 32;
+
+/** Коды закрытия сокета сервером (кроме 1008 «чужой Origin» из v1). */
+export const CLOSE_CODES = {
+  /** внешний клиент без ключа устройства или с плохой подписью */
+  UNAUTHORIZED: 4401,
+  /** устройство отозвано — соединение режется сразу */
+  DEVICE_REVOKED: 4402,
+  /** клиент не вычитывает: буфер выше жёсткого порога */
+  SLOW_CONSUMER: 4403,
+  /** поток битых кадров */
+  PROTOCOL_ERROR: 4404,
+  /** сервер останавливается: подключиться снова */
+  SHUTDOWN: 4405,
+} as const;
+
+// ─── Конверт ───────────────────────────────────────────────────────────────
+
+const frameBase = z.object({
+  v: z.literal(ENVELOPE_VERSION),
+  ts: z.number().int().nonnegative(),
+});
+
+/** id команды и id элемента ленты: непрозрачная строка. */
+const idSchema = z.string().min(1).max(80);
+const sessionIdSchema = z.string().uuid();
+
+/** Команда клиент → сервер: подтверждается ack/err по id. */
+const cmdBase = frameBase.extend({ id: idSchema });
+/** Команда к сессии: в шапке sessionId (как в v1 — панели и команды сессии берут корень из шапки). */
+const sessionCmd = cmdBase.extend({ sessionId: sessionIdSchema });
+
+/** Событие сервер → клиент: seq — номер события в потоке сессии (0 — вне потока: рассылка всем). */
+const eventBase = frameBase.extend({ seq: z.number().int().nonnegative() });
+const sessionEvent = eventBase.extend({ sessionId: sessionIdSchema });
+
+const int = z.number().int().nonnegative();
+
+// ─── Вес кадра ─────────────────────────────────────────────────────────────
+
+const encoder = new TextEncoder();
+
+/** Размер на проводе: JSON в UTF-8 (без сжатия — лимит считается до permessage-deflate). */
+export function frameBytes(value: unknown): number {
+  return encoder.encode(JSON.stringify(value) ?? '').length;
+}
+
+export function fitsFrame(frame: unknown): boolean {
+  return frameBytes(frame) <= MAX_FRAME_BYTES;
+}
+
+/** Элемент влезает в свой лимит: проверяется там, где элемент едет по проводу (страница, снапшот, upsert). */
+export function fitsItem(item: unknown): boolean {
+  return frameBytes(item) <= FEED_ITEM_MAX_BYTES;
+}
+
+/** Превью JSON на проводе (input, result): сервер режет длинные строки, целиком — cmd:feed.item. */
+const previewSchema = z.unknown().refine(
+  (v) => frameBytes(v) <= FEED_PREVIEW_MAX_BYTES,
+  `превью больше ${FEED_PREVIEW_MAX_BYTES} байт: обрезать, целиком отдать через cmd:feed.item`,
+);
+
+/** Список элементов там, где он едет по проводу: каждый — в пределах лимита элемента. */
+const feedItems = () => z.array(feedItemSchema).max(FEED_PAGE_MAX).refine(
+  (items) => items.every(fitsItem),
+  `элемент тяжелее ${FEED_ITEM_MAX_BYTES} байт`,
+);
+
+// ─── Рукопожатие ───────────────────────────────────────────────────────────
+
+/** Кто подключился: имя и версия сборки; features — что умеет клиент (сервер не шлёт лишнего неумеющему). */
+export const clientInfoSchema = z.object({
+  name: z.string().min(1).max(40),
+  version: z.string().min(1).max(40),
+  platform: z.string().max(40).optional(),
+  features: z.array(z.string().min(1).max(40)).max(50).optional(),
+});
+export type ClientInfo = z.infer<typeof clientInfoSchema>;
+
+/**
+ * Ключ устройства в рукопожатии: устройство = пара ключей (WebCrypto, неотъемлемая), в реестре — отпечаток
+ * публичного ключа. Подпись — ECDSA P-256 (ES256, DER, base64) над UTF-8 `perimeter-hello-v2:<nonce>`; nonce
+ * выдаёт сервер кадром event:auth.challenge на этом соединении — один раз и на AUTH_NONCE_TTL_MS.
+ */
+export const DEVICE_AUTH_MESSAGE = 'perimeter-hello-v2';
+export const deviceAuthSchema = z.object({
+  /** sha-256 публичного ключа (SPKI), hex */
+  device: z.string().regex(/^[a-f0-9]{64}$/, 'отпечаток ключа — 64 hex-символа'),
+  nonce: z.string().min(16).max(128),
+  alg: z.enum(['ES256']).optional(),
+  /** подпись base64 (DER) */
+  sig: z.string().min(32).max(512),
+});
+export type DeviceAuth = z.infer<typeof deviceAuthSchema>;
+
+/**
+ * cmd:hello v2 — тот же кадр, что в v1, с добавками. Поле proto — высший уровень, который говорит клиент:
+ * старый сервер его отбросит (zod вырезает незнакомые поля) и ответит как раньше. auth — только для внешних
+ * соединений (за обратным прокси); локальные (ssh-туннель, ретранслятор «без портов») рукопожатие проходят
+ * без ключа. lastSeq — подсказка догона уровня 1; на уровне 2 курсоры уходят в cmd:session.subscribe.
+ */
+export const cmdHelloSchema = cmdBase.extend({
+  type: z.literal('cmd:hello'),
+  // число, не literal: клиент из будущего с proto: 7 не должен ронять рукопожатие
+  proto: z.number().int().min(1).max(1000).optional(),
+  lastSeq: z.preprocess(sanitizeLastSeq, z.record(z.string(), z.number().int().nonnegative())),
+  client: clientInfoSchema.optional(),
+  auth: deviceAuthSchema.optional(),
+});
+export type CmdHello = z.infer<typeof cmdHelloSchema>;
+
+/**
+ * Возможности сервера — ack на hello, аддитивно. Уровень 1 знает только `ping` (0.3.17); остальные — уровень 2.
+ * Незнакомая возможность не роняет ack: клиент проверяет `has('имя')`.
+ */
+export const SERVER_FEATURES = [
+  'ping',           // отвечает на cmd:ping (уровень 1, 0.3.17)
+  'subscribe',      // cmd:session.subscribe/unsubscribe, режимы live/watch
+  'snapshot',       // cmd:snapshot.get
+  'feed.versions',  // event:feed.item с версией элемента и готовыми хунками правок
+  'feed.pages',     // cmd:feed.page, cmd:feed.item
+  'delta.batch',    // event:feed.delta батчами окна 30–50 мс
+  'journal',        // журнал на диске: догон без дельт переживает рестарт
+  'device.auth',    // ключ устройства в рукопожатии, реестр устройств
+  'panels',         // терминал, файлы, git, порты (кадры v1)
+  'rb',             // удалённый браузер (кадры v1)
+] as const;
+export type ServerFeature = typeof SERVER_FEATURES[number];
+
+/** Возможности клиента: что он умеет принимать (не то же, что права устройства). */
+export const CLIENT_FEATURES = [
+  'watch',          // умеет режим watch: фоновой вкладке дельты не нужны
+] as const;
+
+export const helloAckDataSchema = z.object({
+  features: z.array(z.string().min(1).max(40)).max(100).optional(),
+  /** уровень, который выбрал сервер; нет поля — сервер уровня 1 */
+  proto: z.number().int().positive().optional(),
+});
+export type HelloAckData = z.infer<typeof helloAckDataSchema>;
+
+/** Данные ack на hello: пустой или битый ack — старый сервер (возможностей нет, уровень 1). */
+export function helloAck(data: unknown): { level: number; features: string[] } {
+  const parsed = helloAckDataSchema.safeParse(data);
+  if (!parsed.success) return { level: MIN_PROTOCOL_LEVEL, features: [] };
+  return { level: negotiateLevel(parsed.data.proto), features: parsed.data.features ?? [] };
+}
+
+/**
+ * Вызов рукопожатия: первое, что шлёт сервер внешнему соединению. Уровень 1 его не знает и игнорирует
+ * (незнакомый тип), рукопожатие проходит как раньше.
+ */
+export const eventAuthChallenge = eventBase.extend({
+  type: z.literal('event:auth.challenge'),
+  nonce: z.string().min(16).max(128),
+  ttlMs: int.optional(),
+  methods: z.array(z.string().min(1).max(40)).optional(),
+});
+export type EventAuthChallenge = z.infer<typeof eventAuthChallenge>;
+
+// ─── Сессия: сводка и очередь без тяжёлых payloads ─────────────────────────
+
+/**
+ * Реплика в очереди на проводе v2: картинки — числом, не base64 (кадр очереди уходит при каждом изменении,
+ * hello и ответ на отправку — мегабайты каждому клиенту, engine-5 из кросс-ревью 06.12).
+ */
+export const queuedMessageSchemaV2 = z.object({
+  id: idSchema,
+  /** превью текста; truncated — реплика длиннее, целиком — элементом user, когда её возьмут */
+  text: z.string().min(1).max(FEED_QUEUE_TEXT_MAX),
+  truncated: z.boolean().optional(),
+  /** сколько картинок в реплике; сами картинки — по cmd:feed.item (part: input), когда реплика станет элементом */
+  images: int.optional(),
+  ts: z.number().int(),
+  sent: z.boolean(),
+});
+export type QueuedMessageV2 = z.infer<typeof queuedMessageSchemaV2>;
+const queueV2 = z.array(queuedMessageSchemaV2).max(FEED_QUEUE_MAX);
+
+/**
+ * Сводка сессии v2 без очереди — для списка сессий и снапшота: очередь тяжелее и меняется чаще сводки, она едет
+ * своим кадром (event:session.queue) и в сводке при создании и изменении сведений. harness — кто крутит сессию
+ * (claude | codex | gemini | acp:<id>): строкой в новом поле, не новым значением строгого enum provider.
+ */
+export const sessionSummarySchemaV2 = eventSessionCreated.shape.session.omit({ queue: true }).extend({
+  harness: z.string().min(1).max(80).optional(),
+});
+export type SessionSummaryV2 = z.infer<typeof sessionSummarySchemaV2>;
+
+/** Сводка с очередью (создание сессии, изменение сведений): очередь — превью без картинок, не больше FEED_QUEUE_MAX реплик. */
+export const sessionSummaryWithQueueSchemaV2 = sessionSummarySchemaV2.extend({ queue: queueV2.optional() });
+export type SessionSummaryWithQueueV2 = z.infer<typeof sessionSummaryWithQueueSchemaV2>;
+
+/**
+ * Очередь на уровне 2 — своей формой: картинки числом, текст превью (в v1 — base64 и текст целиком, кадр очереди
+ * мог уйти за мегабайты). Разбирается парсером v2, форма v1 от старого сервера — запасным.
+ */
+export const eventSessionQueueV2 = eventBase.extend({
+  type: z.literal('event:session.queue'),
+  sessionId: sessionIdSchema.optional(),
+  queue: queueV2,
+});
+/** Событие создания сессии на уровне 2: сводка с очередью в форме v2. */
+export const eventSessionCreatedV2 = eventBase.extend({
+  type: z.literal('event:session.created'),
+  session: sessionSummaryWithQueueSchemaV2,
+});
+
+// ─── Карточка разрешения ───────────────────────────────────────────────────
+
+/** Висящая карточка: форма event:permission.request плюс добавки харнесов (docs/design/harness.md §7). */
+export const permissionCardSchema = eventPermissionRequest
+  .omit({ v: true, ts: true, seq: true, sessionId: true, type: true, input: true })
+  .extend({
+    /** ввод — превью до FEED_PREVIEW_MAX_BYTES: агент может подать на разрешение целый файл, кадр — ≤ 256 КБ */
+    input: previewSchema,
+    kind: z.enum(['tool', 'command', 'file_change', 'network', 'mcp', 'question', 'delegate']).optional(),
+    title: z.string().max(400).optional(),
+    options: z.array(z.object({ id: z.string().min(1).max(80), label: z.string().min(1).max(200), description: z.string().max(400).optional() })).max(20).optional(),
+    timeoutMs: int.optional(),
+    /** когда агент спросил (epoch ms) */
+    askedAt: z.number().int(),
+    /** seq кадра события permission.request */
+    seq: int,
+  });
+export type PermissionCard = z.infer<typeof permissionCardSchema>;
+
+/**
+ * event:permission.request на уровне 2: карточка с добавками харнесов. Разбирается парсером v2 — запасной
+ * парсер v1 вырезал бы options/kind/title до того, как они в него переедут. Уровень 1 видит прежний кадр.
+ */
+export const eventPermissionRequestV2 = sessionEvent.extend({
+  type: z.literal('event:permission.request'),
+  requestId: z.string().min(1),
+  toolName: z.string(),
+  input: previewSchema,
+  questions: eventPermissionRequest.shape.questions.optional(),
+  kind: permissionCardSchema.shape.kind,
+  title: permissionCardSchema.shape.title,
+  options: permissionCardSchema.shape.options,
+  timeoutMs: int.optional(),
+  /** когда агент спросил (epoch ms) — карточка не двигает порядок сессии в сайдбаре; нет — время кадра (ts) */
+  askedAt: z.number().int().optional(),
+});
+
+// ─── Лента: элементы с версиями ────────────────────────────────────────────
+
+/**
+ * Виды элементов — те же слова, что у ленты окна (renderer FeedItem) и читателя журнала (TranscriptItem):
+ * user, text, thinking, tool, turn, subagent, permission, error, notice, compact. Из v1 склеены tool-use и
+ * tool-result в один tool (результат приклеивает сервер, а не окно); state → notice, permission-log → permission.
+ * Одна модель для всех харнесов: адаптер мапит своё в эти виды, окно не знает, кто крутил сессию.
+ */
+export const FEED_KINDS = ['user', 'text', 'thinking', 'tool', 'turn', 'subagent', 'permission', 'error', 'notice', 'compact'] as const;
+export const feedKindSchema = z.enum(FEED_KINDS);
+
+/** id элемента: назначает сервер при рождении блока; символы — чтобы курсор `seq:id` разбирался однозначно. */
+export const itemIdSchema = z.string().regex(/^[A-Za-z0-9_.@-]{1,80}$/, 'id элемента: латиница, цифры, _ . @ -');
+
+const textMax = z.string().max(FEED_TEXT_MAX);
+const flag = z.boolean().optional();
+
+/** Обязательная часть элемента. */
+const feedItemBase = z.object({
+  id: itemIdSchema,
+  /** версия элемента: 1 при рождении, +1 на каждое изменение; у одного элемента — только рост */
+  v: z.number().int().positive(),
+  /** seq события, которым элемент родился: порядок в ленте и позиция курсора */
+  seq: int,
+  ts: z.number().int().nonnegative(),
+});
+
+const permissionKindSchema = z.enum(['tool', 'command', 'file_change', 'network', 'mcp', 'question', 'delegate']);
+
+/** Строка хунка: контекст, удалённая или добавленная; текст — превью до FEED_TEXT_MAX. */
+export const diffLineSchema = z.object({ t: z.enum(['ctx', 'del', 'add']), text: textMax });
+/** Готовый хунок правки (как structuredPatch SDK): сервер считает один раз, окно не делает LCS. */
+export const hunkSchema = z.object({
+  oldStart: int,
+  oldLines: int,
+  newStart: int,
+  newLines: int,
+  lines: z.array(diffLineSchema).max(5000),
+});
+/** Правка файла: путь и хунки; truncated — хунки обрезаны, целиком — cmd:feed.item (part: diff). */
+export const editSchema = z.object({
+  path: z.string().min(1).max(1024),
+  hunks: z.array(hunkSchema).max(2000),
+  added: int,
+  removed: int,
+  truncated: flag,
+}).refine((e) => frameBytes(e) <= FEED_EDIT_MAX_BYTES, `хунки больше ${FEED_EDIT_MAX_BYTES} байт: обрезать с truncated, целиком — cmd:feed.item (part: diff)`);
+export type EditHunks = z.infer<typeof editSchema>;
+
+const userItem = feedItemBase.extend({
+  kind: z.literal('user'),
+  data: z.object({
+    text: textMax,
+    truncated: flag,
+    /** сколько картинок; сами — по cmd:feed.item (part: input) */
+    images: int.optional(),
+    /** queued — в очереди сервера; sent — агент взял (взятое не убрать); dropped — снята из очереди до взятия */
+    status: z.enum(['queued', 'sent', 'dropped']),
+    /** реплика делегирования, не человека: в ленте свернута */
+    internal: flag,
+  }),
+});
+
+const textItem = feedItemBase.extend({
+  kind: z.literal('text'),
+  data: z.object({ text: textMax, truncated: flag }),
+});
+
+const thinkingItem = feedItemBase.extend({
+  kind: z.literal('thinking'),
+  data: z.object({ text: textMax, truncated: flag }),
+});
+
+/**
+ * Вызов инструмента: рождается в status=running (ввод известен), результат приклеивает вторая версия.
+ * input/result — превью JSON (длинные строки обрезаны до FEED_TEXT_MAX); full перечисляет, что доступно целиком.
+ */
+const toolItem = feedItemBase.extend({
+  kind: z.literal('tool'),
+  data: z.object({
+    callId: z.string().min(1).max(80),
+    tool: z.string().min(1).max(200),
+    kind: permissionKindSchema.optional(),
+    /** человекочитаемое: команда, путь файла */
+    title: z.string().max(400).optional(),
+    status: z.enum(['running', 'done', 'error']),
+    input: previewSchema.optional(),
+    result: previewSchema.optional(),
+    durationMs: int.optional(),
+    edit: editSchema.optional(),
+    /** живой вывод команды (хвост) — приходит дельтами kind=output, в финале обрезан до превью */
+    output: textMax.optional(),
+    /** что обрезано и доступно целиком через cmd:feed.item */
+    full: z.array(z.enum(['text', 'input', 'result', 'output', 'diff'])).max(8).optional(),
+  }),
+});
+
+/** Итог хода: та же форма, что клиент окна хранит в lastResult. */
+const turnItem = feedItemBase.extend({
+  kind: z.literal('turn'),
+  data: z.object({
+    subtype: z.string().max(80).optional(),
+    interrupted: flag,
+    isError: flag,
+    costUsd: z.number().nonnegative().optional(),
+    numTurns: int.optional(),
+    durationMs: int.optional(),
+    error: textMax.optional(),
+  }),
+});
+
+const subagentItem = feedItemBase.extend({
+  kind: z.literal('subagent'),
+  data: z.object({
+    phase: z.enum(['start', 'stop']),
+    /** toolUseId вызова, породившего субагента */
+    parent: z.string().min(1).max(80),
+    agentType: z.string().max(80).optional(),
+    title: z.string().max(200).optional(),
+    status: z.string().max(80).optional(),
+  }),
+});
+
+/** Запись о решении по карточке (бывший permission-log). */
+const permissionItem = feedItemBase.extend({
+  kind: z.literal('permission'),
+  data: z.object({
+    behavior: z.enum(['allow', 'deny', 'timeout']),
+    toolName: z.string().max(200).optional(),
+    reason: textMax.optional(),
+    /** кто решил: с локального клиента или с устройства */
+    from: z.enum(['local', 'device']).optional(),
+  }),
+});
+
+const errorItem = feedItemBase.extend({
+  kind: z.literal('error'),
+  data: z.object({ code: z.string().min(1).max(80), text: textMax }),
+});
+
+/** Служебная строка («сессия готова · модель · инструментов N»). */
+const noticeItem = feedItemBase.extend({
+  kind: z.literal('notice'),
+  data: z.object({ text: textMax }),
+});
+
+/** Сжатие контекста: раскрытая запись с цифрами; изложение (summary) приходит следующей версией. */
+const compactItem = feedItemBase.extend({
+  kind: z.literal('compact'),
+  data: z.object({
+    phase: z.enum(['done', 'failed']),
+    trigger: z.enum(['manual', 'auto']).optional(),
+    preTokens: int.optional(),
+    postTokens: int.optional(),
+    durationMs: int.optional(),
+    error: textMax.optional(),
+    summary: textMax.optional(),
+    truncated: flag,
+  }),
+});
+
+export const feedItemSchema = z.discriminatedUnion('kind', [
+  userItem, textItem, thinkingItem, toolItem, turnItem, subagentItem, permissionItem, errorItem, noticeItem, compactItem,
+]);
+export type FeedItem = z.infer<typeof feedItemSchema>;
+export type FeedItemOf<K extends FeedItem['kind']> = Extract<FeedItem, { kind: K }>;
+
+/**
+ * Правило применения upsert: элемент применяется, только если он новее (v больше) или его ещё нет.
+ * Иначе — stale, ничего не меняется: дубль догона, догон поверх живого кадра, повтор после реконнекта.
+ */
+export type UpsertResult = 'created' | 'updated' | 'stale';
+export function applyUpsert(store: Map<string, FeedItem>, incoming: FeedItem): UpsertResult {
+  const cur = store.get(incoming.id);
+  if (cur === undefined) {
+    store.set(incoming.id, incoming);
+    return 'created';
+  }
+  if (incoming.v <= cur.v) return 'stale';
+  store.set(incoming.id, incoming);
+  return 'updated';
+}
+
+/** Элементы ленты по порядку: по seq рождения (он уникален в сессии). */
+export function sortFeed<T extends { seq: number }>(items: readonly T[]): T[] {
+  return [...items].sort((a, b) => a.seq - b.seq);
+}
+
+// ─── Курсор, страница истории, снапшот ─────────────────────────────────────
+
+const CURSOR_RE = /^(\d{1,15}):([A-Za-z0-9_.@-]{1,80})$/;
+
+/** Курсор страницы: `seq:id` первого элемента страницы; следующая страница — всё, что старше него. */
+export function encodeFeedCursor(seq: number, id: string): string {
+  return `${seq}:${id}`;
+}
+
+export function decodeFeedCursor(cursor: string): { seq: number; id: string } | null {
+  const m = CURSOR_RE.exec(cursor);
+  return m ? { seq: Number(m[1]), id: m[2]! } : null;
+}
+
+export const feedCursorSchema = z.string().regex(CURSOR_RE, 'курсор страницы: seq:id');
+
+/** Страница истории — ответ cmd:feed.page и хвост снапшота. */
+export const feedPageDataSchema = z.object({
+  sessionId: sessionIdSchema,
+  /** старые → новые; не больше FEED_PAGE_MAX и каждый элемент в пределах лимита элемента */
+  items: feedItems(),
+  /** курсор следующей, более старой страницы; null — лента показана до начала */
+  next: feedCursorSchema.nullable(),
+  /** последний seq сессии на момент страницы */
+  lastSeq: int,
+}).refine(fitsFrame, `страница больше ${MAX_FRAME_BYTES} байт: резать fitFeedPage`);
+export type FeedPageData = z.infer<typeof feedPageDataSchema>;
+
+/**
+ * Резать страницу по двум лимитам сразу — числу элементов и байтам: первый элемент берётся всегда (элемент
+ * по схеме не тяжелее FEED_ITEM_MAX_BYTES, а бюджет страницы больше), дальше — пока страница влезает в кадр.
+ * На вход — проекция новыми вперёд; на выходе старые → новые и курсор продолжения.
+ */
+export function fitFeedPage(
+  newestFirst: readonly FeedItem[],
+  opts: { limit?: number; budgetBytes?: number } = {},
+): { items: FeedItem[]; next: string | null; bytes: number } {
+  const limit = Math.min(Math.max(1, opts.limit ?? FEED_PAGE_DEFAULT), FEED_PAGE_MAX);
+  const budget = opts.budgetBytes ?? FEED_PAGE_BUDGET_BYTES;
+  const taken: FeedItem[] = [];
+  let bytes = 2; // []
+  for (const it of newestFirst) {
+    if (taken.length >= limit) break;
+    const add = frameBytes(it) + (taken.length > 0 ? 1 : 0);
+    if (taken.length > 0 && bytes + add > budget) break;
+    taken.push(it);
+    bytes += add;
+  }
+  const items = taken.reverse();
+  const oldest = items[0];
+  return { items, next: oldest ? encodeFeedCursor(oldest.seq, oldest.id) : null, bytes };
+}
+
+/** Текущая печать сессии: блок, который ещё не стал элементом; itemId — какой элемент родится, дельты продолжают его. */
+export const partialSchema = z.object({
+  itemId: itemIdSchema,
+  kind: z.enum(['text', 'thinking', 'input_json']),
+  /** накопленный текст (превью) */
+  text: textMax,
+  truncated: flag,
+});
+export type FeedPartial = z.infer<typeof partialSchema>;
+
+/** Какая карточка висит на границе снапшота: сама карточка приходит кадром event:permission.request после ack подписки. */
+export const pendingCardSchema = z.object({ requestId: z.string().min(1), seq: int });
+export type PendingCard = z.infer<typeof pendingCardSchema>;
+
+/**
+ * Снапшот сессии — способ открыть сессию и вернуться после долгого перерыва. lastSeq — граница: всё с seq ≤
+ * lastSeq уже учтено здесь, живые кадры после снапшота идут с seq > lastSeq. Элементы в items — с их версиями:
+ * опоздавшие upsertы применяются по правилу applyUpsert (v больше — применить, иначе отбросить).
+ * Хвост режется с бюджетом SNAPSHOT_PAGE_BUDGET_BYTES; лимит кадра держит схема.
+ */
+export const snapshotSchema = z.object({
+  sessionId: sessionIdSchema,
+  lastSeq: int,
+  /** без очереди: очередь и сами карточки приходят текущими фактами после ack подписки (спецификация §4.1) */
+  session: sessionSummarySchemaV2,
+  /** какие карточки висят (клиент гасит те, кого здесь нет); ввод — в кадрах permission.request */
+  permissions: z.array(pendingCardSchema).max(50),
+  /** хвост ленты, старые → новые */
+  items: feedItems(),
+  /** более старая страница; null — лента короче хвоста */
+  next: feedCursorSchema.nullable(),
+  partial: partialSchema.nullable(),
+}).refine(fitsFrame, `снапшот больше ${MAX_FRAME_BYTES} байт: хвост резать с бюджетом ${SNAPSHOT_PAGE_BUDGET_BYTES}`);
+export type Snapshot = z.infer<typeof snapshotSchema>;
+// ─── Подписки ─────────────────────────────────────────────────────────────
+
+/**
+ * live — человек смотрит: элементы ленты и батчи дельт; watch — вкладка в фоне: элементы без дельт (лента
+ * строится, печати не видно); без подписки — только сигналы (смена состояния, очередь, карточки, итог хода).
+ */
+export const subscribeModeSchema = z.enum(['live', 'watch']);
+export type SubscribeMode = z.infer<typeof subscribeModeSchema>;
+
+/** последний seq сессии: −1 — событий ещё не было (перенесённая или новорождённая сессия) */
+const lastSeqSchema = z.number().int().min(-1);
+
+export const cmdSessionSubscribe = sessionCmd.extend({
+  type: z.literal('cmd:session.subscribe'),
+  mode: subscribeModeSchema.default('live'),
+  /** последний применённый клиентом seq сессии (журнальный или дельтовый); нет — клиент без состояния */
+  since: int.optional(),
+});
+export const cmdSessionUnsubscribe = sessionCmd.extend({ type: z.literal('cmd:session.unsubscribe') });
+
+/** Чем закончилась подписка: клиент на уровне, догон из журнала или нужен снапшот (и почему). */
+export const resumeSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('live'), fromSeq: int }),
+  z.object({ kind: z.literal('catchup'), fromSeq: int, toSeq: int, events: int }),
+  z.object({ kind: z.literal('snapshot'), reason: z.enum(['no-cursor', 'ahead', 'hole', 'too-far', 'no-journal']) }),
+]);
+export type Resume = z.infer<typeof resumeSchema>;
+export type SnapshotReason = Extract<Resume, { kind: 'snapshot' }>['reason'];
+
+export const subscribeAckDataSchema = z.object({
+  sessionId: sessionIdSchema,
+  mode: subscribeModeSchema,
+  lastSeq: lastSeqSchema,
+  resume: resumeSchema,
+  /** текущая печать (только в live); null — сессия не печатает */
+  partial: partialSchema.nullable(),
+});
+export type SubscribeAckData = z.infer<typeof subscribeAckDataSchema>;
+
+// ─── Журнал на диске и решение «догон или снапшот» ────────────────────────
+
+/** Полезная запись журнала тяжелее — обрезается с пометкой (как в журнале ленты H0.4). */
+export const JOURNAL_RECORD_MAX_BYTES = 256 * 1024;
+
+/**
+ * Строка журнала `<данные>/feeds/<sessionId>.jsonl` — append, по записи на строку. В журнал идёт всё, что
+ * получает seq, кроме дельт, терминала и браузера; реплика человека — запись u со своим seq. Дельты номера
+ * получают (единый счётчик потока), но в журнал не пишутся — «дыры» между seq журнала это дельты, не потери.
+ */
+export const journalRecordSchema = z.discriminatedUnion('t', [
+  z.object({
+    t: z.literal('e'),
+    seq: int,
+    ts: z.number().int().nonnegative(),
+    /** кадр события, как он ушёл в поток (проверен схемой v1 до выдачи seq) */
+    f: z.object({ type: z.string().min(1) }).passthrough(),
+  }),
+  z.object({
+    t: z.literal('u'),
+    seq: int,
+    ts: z.number().int().nonnegative(),
+    text: z.string().max(JOURNAL_RECORD_MAX_BYTES),
+    images: int.optional(),
+    clientTag: z.string().min(1).max(80).optional(),
+    internal: z.boolean().optional(),
+    status: z.enum(['queued', 'sent', 'dropped']).optional(),
+  }),
+]);
+export type JournalRecord = z.infer<typeof journalRecordSchema>;
+
+/** Что сервер знает о журнале сессии к моменту подписки. */
+export interface JournalState {
+  /** файл читается целиком, без битых строк */
+  ok: boolean;
+  /** seq первой записи; null — журнала нет */
+  firstSeq: number | null;
+  /**
+   * верхняя граница потерянного хвоста: после kill -9 реестр успел записать lastSeq больше, чем дошло до
+   * журнала. Номера из (журнал, hole] не переиспользуются, но их событий в журнале нет — старый курсор не догнать
+   */
+  hole: number | null;
+}
+
+export interface ResumeInput {
+  /** курсор клиента; undefined — клиент без состояния */
+  since: number | undefined;
+  /** текущий последний seq сессии (−1 — событий не было) */
+  lastSeq: number;
+  journal: JournalState;
+  /** сколько журнальных записей лежит в (since, lastSeq] — сервер считает по своей проекции */
+  pending: number;
+}
+
+/**
+ * Решение подписки — чистая функция, одна на сервер и тесты. Порядок проверок существен: сначала всё, из-за
+ * чего догонить нельзя в принципе, потом объём, потом «нечего догонять».
+ */
+export function resumeDecision(i: ResumeInput): Resume {
+  const { since, lastSeq, journal } = i;
+  if (since === undefined) return { kind: 'snapshot', reason: 'no-cursor' };
+  if (since > lastSeq) return { kind: 'snapshot', reason: 'ahead' };
+  if (!journal.ok || journal.firstSeq === null) {
+    // журнала нет, а события были — их не догнать; событий не было или клиент и так на уровне — live
+    if (since >= lastSeq) return { kind: 'live', fromSeq: since };
+    return { kind: 'snapshot', reason: 'no-journal' };
+  }
+  if (journal.hole !== null && since < journal.hole) return { kind: 'snapshot', reason: 'hole' };
+  if (since + 1 < journal.firstSeq) return { kind: 'snapshot', reason: 'too-far' };
+  if (i.pending > CATCHUP_MAX_EVENTS) return { kind: 'snapshot', reason: 'too-far' };
+  if (i.pending === 0 || since >= lastSeq) return { kind: 'live', fromSeq: since };
+  return { kind: 'catchup', fromSeq: since, toSeq: lastSeq, events: i.pending };
+}
+
+// ─── События v2 ────────────────────────────────────────────────────────────
+
+/** Сводка сессии изменилась (имя, архив, модель, настройки) — всем, вместо «только ack» (proto-6, 06.12). */
+export const eventSessionUpdated = eventBase.extend({
+  type: z.literal('event:session.updated'),
+  session: sessionSummaryWithQueueSchemaV2,
+});
+export const eventSessionDeleted = eventBase.extend({
+  type: z.literal('event:session.deleted'),
+  sessionId: sessionIdSchema,
+});
+/** Проекты изменились (создан, переезд) — всем; hello их больше не тащит. */
+export const eventProjects = eventBase.extend({
+  type: z.literal('event:projects'),
+  projects: z.array(projectInfoSchema),
+});
+
+/**
+ * Элемент ленты — upsert целиком с версией; только подписчикам (live и watch). seq в шапке — seq события,
+ * которым элемент изменился (не меньше seq рождения внутри item). Правило применения — applyUpsert.
+ */
+export const eventFeedItem = sessionEvent.extend({
+  type: z.literal('event:feed.item'),
+  item: feedItemSchema.refine(fitsItem, `элемент тяжелее ${FEED_ITEM_MAX_BYTES} байт`),
+});
+export type EventFeedItem = z.infer<typeof eventFeedItem>;
+
+export const deltaKindSchema = z.enum(['text', 'thinking', 'input_json', 'output']);
+export type DeltaKind = z.infer<typeof deltaKindSchema>;
+/** Часть батча: дельта одного блока; tool — имя инструмента в первом input_json вызова («готовит Write…»). */
+export const deltaPartSchema = z.object({
+  itemId: itemIdSchema,
+  kind: deltaKindSchema,
+  delta: z.string().max(DELTA_BATCH_MAX_BYTES),
+  tool: z.string().min(1).max(200).optional(),
+});
+export type DeltaPart = z.infer<typeof deltaPartSchema>;
+
+/**
+ * Батч дельт — только подписчикам в режиме live. seq в шапке — номер последней дельты батча: батч всегда
+ * идёт до следующего неделтового события сессии. gap — часть дельт пропущена (медленный клиент, перегрузка):
+ * печать неполна, полный блок придёт элементом.
+ */
+export const eventFeedDelta = sessionEvent.extend({
+  type: z.literal('event:feed.delta'),
+  parts: z.array(deltaPartSchema).min(1).max(DELTA_BATCH_MAX_PARTS),
+  gap: z.boolean().optional(),
+});
+export type EventFeedDelta = z.infer<typeof eventFeedDelta>;
+
+/** Рамка догона: start — пошли элементы из журнала, end — догон закончен, дальше живое; abort — не вышло, нужен снапшот. */
+export const eventFeedSync = sessionEvent.extend({
+  type: z.literal('event:feed.sync'),
+  phase: z.enum(['start', 'end', 'abort']),
+  fromSeq: int.optional(),
+  toSeq: int.optional(),
+  reason: z.string().max(200).optional(),
+});
+export type EventFeedSync = z.infer<typeof eventFeedSync>;
+
+// ─── Команды v2 ────────────────────────────────────────────────────────────
+
+/** Снапшот сессии: состояние, очередь, висящие карточки, lastSeq, хвост ленты. limit — элементов в хвосте. */
+export const cmdSnapshotGet = sessionCmd.extend({
+  type: z.literal('cmd:snapshot.get'),
+  limit: z.number().int().positive().max(FEED_PAGE_MAX).optional(),
+});
+
+/** Страница истории: до `limit` элементов старее курсора; без курсора — новейшая страница (хвост). */
+export const cmdFeedPage = sessionCmd.extend({
+  type: z.literal('cmd:feed.page'),
+  before: feedCursorSchema.optional(),
+  limit: z.number().int().positive().max(FEED_PAGE_MAX).optional(),
+});
+
+/** Часть элемента, обрезанная до превью (full у элемента): кусками по offset в символах от начала. */
+export const feedPartSchema = z.enum(['text', 'input', 'result', 'output', 'diff']);
+export const cmdFeedItem = sessionCmd.extend({
+  type: z.literal('cmd:feed.item'),
+  itemId: itemIdSchema,
+  part: feedPartSchema,
+  offset: int.optional(),
+});
+export const feedChunkDataSchema = z.object({
+  sessionId: sessionIdSchema,
+  itemId: itemIdSchema,
+  part: feedPartSchema,
+  offset: int,
+  /** всего символов в части */
+  total: int,
+  chunk: z.string().max(FEED_CHUNK_MAX_CHARS),
+  eof: z.boolean(),
+});
+export type FeedChunkData = z.infer<typeof feedChunkDataSchema>;
+
+/** Профили аккаунтов — отдельным запросом: hello их больше не возит (тяжесть), изменения — event:profiles. */
+export const cmdProfileList = cmdBase.extend({ type: z.literal('cmd:profile.list') });
+
+// Устройства: реестр и отзыв — черновик среза 2 (спаривание по QR там же отрабатывается на стенде).
+export const deviceRightSchema = z.enum(['read', 'write', 'perm', 'admin']);
+export type DeviceRight = z.infer<typeof deviceRightSchema>;
+const fingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/, 'отпечаток ключа — 64 hex-символа');
+export const deviceInfoSchema = z.object({
+  id: fingerprintSchema,
+  name: z.string().min(1).max(60),
+  platform: z.string().max(40).optional(),
+  rights: z.array(deviceRightSchema).min(1),
+  pairedAt: z.number().int(),
+  lastSeenAt: z.number().int().optional(),
+  /** это соединение — с этого устройства */
+  current: z.boolean().optional(),
+});
+export const cmdDeviceList = cmdBase.extend({ type: z.literal('cmd:device.list') });
+export const cmdDeviceRevoke = cmdBase.extend({ type: z.literal('cmd:device.revoke'), deviceId: fingerprintSchema });
+/** Начать спаривание: ack { pairId, url, code, expiresAt } — ссылка для QR и код сверки; подтвердить — cmd:device.pair.confirm. */
+export const cmdDevicePairStart = cmdBase.extend({ type: z.literal('cmd:device.pair.start'), name: z.string().min(1).max(60).optional() });
+export const cmdDevicePairConfirm = cmdBase.extend({ type: z.literal('cmd:device.pair.confirm'), pairId: idSchema });
+export const devicePairDataSchema = z.object({
+  pairId: idSchema,
+  url: z.string().url().max(500),
+  /** короткий код сверки: телефон показывает, владелец сверяет в пульте */
+  code: z.string().regex(/^\d{6}$/),
+  expiresAt: z.number().int(),
+});
+export type DevicePairData = z.infer<typeof devicePairDataSchema>;
+
+// ─── Батч дельт: правило накопления, исполняется этим классом ─────────────
+
+export type DeltaReason = 'window' | 'size' | 'block-end' | 'turn-end' | 'before-event' | 'shutdown';
+export interface DeltaBatchOut { sessionId: string; parts: DeltaPart[]; reason: DeltaReason }
+
+/**
+ * Копит дельты сессии окном (30–50 мс, по умолчанию 40) или до N КБ и отдаёт одним батчем. Сброс раньше окна:
+ * конец блока, конец хода и перед любым неделитовым событием сессии — так батч никогда не встаёт после
+ * события, случившегося позже его дельт. Таймер один на сессию; окно отсчитывается от первой дельты.
+ */
+export class DeltaBatcher {
+  private pending = new Map<string, { parts: DeltaPart[]; bytes: number; timer: ReturnType<typeof setTimeout> | null }>();
+  private readonly windowMs: number;
+  private readonly maxBytes: number;
+
+  constructor(
+    private readonly send: (batch: DeltaBatchOut) => void,
+    opts: { windowMs?: number; maxBytes?: number } = {},
+  ) {
+    this.windowMs = Math.min(DELTA_WINDOW_MAX_MS, Math.max(DELTA_WINDOW_MIN_MS, opts.windowMs ?? DELTA_WINDOW_MS));
+    this.maxBytes = Math.max(1024, opts.maxBytes ?? DELTA_BATCH_MAX_BYTES);
+  }
+
+  /** Дельта в батч; батч достиг потолка по байтам — уходит сразу (reason: size). */
+  push(sessionId: string, part: DeltaPart): void {
+    let p = this.pending.get(sessionId);
+    if (!p) {
+      p = { parts: [], bytes: 0, timer: null };
+      this.pending.set(sessionId, p);
+      p.timer = setTimeout(() => this.flush(sessionId, 'window'), this.windowMs);
+    }
+    p.parts.push(part);
+    p.bytes += encoder.encode(part.delta).length;
+    if (p.bytes >= this.maxBytes || p.parts.length >= DELTA_BATCH_MAX_PARTS) this.flush(sessionId, 'size');
+  }
+
+  /** Сброс одной сессии: конец блока, конец хода, перед неделитовым событием. */
+  flush(sessionId: string, reason: DeltaReason): void {
+    const p = this.pending.get(sessionId);
+    if (!p) return;
+    this.pending.delete(sessionId);
+    if (p.timer !== null) clearTimeout(p.timer);
+    if (p.parts.length > 0) this.send({ sessionId, parts: p.parts, reason });
+  }
+
+  flushAll(reason: DeltaReason): void {
+    for (const sid of [...this.pending.keys()]) this.flush(sid, reason);
+  }
+
+  /** Сессия ушла (удалена, отписка) — несброшенное выбрасывается. */
+  drop(sessionId: string): void {
+    const p = this.pending.get(sessionId);
+    if (!p) return;
+    this.pending.delete(sessionId);
+    if (p.timer !== null) clearTimeout(p.timer);
+  }
+
+  pendingBytes(sessionId: string): number {
+    return this.pending.get(sessionId)?.bytes ?? 0;
+  }
+}
+
+// ─── Ответы и ошибки ───────────────────────────────────────────────────────
+
+/** Коды ошибок v2 (строка: новые значения — без смены схемы; перечень — для окна и тестов). */
+export const ERROR_CODES_V2 = [
+  'UNAUTHORIZED',     // внешний клиент без ключа устройства или с плохой подписью → закрытие 4401
+  'DEVICE_REVOKED',   // устройство отозвано → 4402
+  'ORIGIN',           // чужой Origin → 1008 до первой команды
+  'FRAME_TOO_LARGE',  // входящий кадр больше MAX_FRAME_BYTES
+  'SLOW_CONSUMER',    // клиент не вычитывает → 4403
+  'NOT_SUBSCRIBED',   // команда или страница к сессии без подписки, где она нужна
+  'CURSOR_INVALID',   // курсор страницы не разбирается или старше журнала
+  'SESSION_NOT_FOUND',
+  'LIMIT',            // слишком много команд, подписок, страниц
+  'UNSUPPORTED',      // сервер не объявил нужную возможность
+  'RESYNC_NEEDED',    // догон прерван (event:feed.sync abort) — взять снапшот
+  'INTERNAL',
+] as const;
+export type ErrorCodeV2 = typeof ERROR_CODES_V2[number];
+
+export const ackFrameSchemaV2 = frameBase.extend({ id: z.string().min(1), ok: z.literal(true), data: z.unknown().optional() });
+export const errFrameSchemaV2 = frameBase.extend({
+  id: z.string().min(1),
+  ok: z.literal(false),
+  code: z.string().min(1).max(80),
+  message: z.string().max(2000),
+  /** подробности: какое ограничение, какой максимум */
+  data: z.unknown().optional(),
+});
+export type ErrFrameV2 = z.infer<typeof errFrameSchemaV2>;
+export const ReplyV2Schema = z.discriminatedUnion('ok', [ackFrameSchemaV2, errFrameSchemaV2]);
+export type ReplyV2 = z.infer<typeof ReplyV2Schema>;
+
+// ─── Объединение и парсер ──────────────────────────────────────────────────
+
+export const CmdV2Schema = z.discriminatedUnion('type', [
+  cmdHelloSchema,
+  cmdSessionSubscribe, cmdSessionUnsubscribe, cmdSnapshotGet, cmdFeedPage, cmdFeedItem, cmdProfileList,
+  cmdDeviceList, cmdDeviceRevoke, cmdDevicePairStart, cmdDevicePairConfirm,
+]);
+export type CmdV2 = z.infer<typeof CmdV2Schema>;
+
+export const EventV2Schema = z.discriminatedUnion('type', [
+  eventAuthChallenge, eventSessionUpdated, eventSessionDeleted, eventProjects,
+  eventFeedItem, eventFeedDelta, eventFeedSync,
+  // общий с уровнем 1, но разбирается здесь: с добавками харнесов
+  eventPermissionRequestV2,
+]);
+export type EventV2 = z.infer<typeof EventV2Schema>;
+
+/** Общие с уровнем 1 кадры в форме v2 (очередь, создание сессии): парсер уровня 2 отдаёт их до запасного. */
+export type SharedEventV2 = z.infer<typeof eventSessionQueueV2> | z.infer<typeof eventSessionCreatedV2>;
+export type FrameV2 = CmdV2 | EventV2 | ReplyV2 | SharedEventV2;
+
+/** Кадры, которые знает только уровень 2 (уровень 1 их игнорирует как незнакомые). */
+export const V2_CMD_TYPES: readonly string[] = [
+  'cmd:session.subscribe', 'cmd:session.unsubscribe', 'cmd:snapshot.get', 'cmd:feed.page', 'cmd:feed.item',
+  'cmd:profile.list', 'cmd:device.list', 'cmd:device.revoke', 'cmd:device.pair.start', 'cmd:device.pair.confirm',
+] as const;
+export const V2_EVENT_TYPES: readonly string[] = [
+  'event:auth.challenge', 'event:session.updated', 'event:session.deleted', 'event:projects',
+  'event:feed.item', 'event:feed.delta', 'event:feed.sync',
+] as const;
+
+export type ParseResultV2<F = FrameV2> =
+  | { ok: true; frame: F }
+  | { ok: true; unknownType: string; raw: unknown }
+  | { ok: false; code: 'VERSION' | 'SCHEMA'; error: string };
+
+/**
+ * Парсер уровня 2: проверяет кадры v2, рукопожатие (cmd:hello с proto/auth, ack/err) и общие кадры в форме v2
+ * (карточка, очередь, создание сессии), остальное отдаёт запасному парсеру — им становится parseFrame из
+ * frames.js (кадры v1: сессии, панели, профили). Без запасного кадр v1 возвращается как unknownType.
+ * Порядок важен: hello разбирается здесь, иначе v1-схема вырежет proto.
+ */
+export function parseFrameV2<F>(
+  raw: unknown,
+  fallback?: (raw: unknown) => ParseResultV2<F>,
+): ParseResultV2<F | FrameV2> {
+  if (typeof raw !== 'object' || raw === null) return { ok: false, code: 'SCHEMA', error: 'кадр не объект' };
+  const r = raw as Record<string, unknown>;
+  if (r['v'] !== ENVELOPE_VERSION) return { ok: false, code: 'VERSION', error: `неизвестная версия протокола: ${String(r['v'])}` };
+  const t = typeof r['type'] === 'string' ? r['type'] : null;
+  const isReply = r['ok'] !== undefined;
+  if (!t && !isReply) return { ok: false, code: 'SCHEMA', error: 'кадр без type' };
+  if (isReply) {
+    const parsed = ReplyV2Schema.safeParse(raw);
+    return parsed.success ? { ok: true, frame: parsed.data } : { ok: false, code: 'SCHEMA', error: parsed.error.message };
+  }
+  // общие кадры — сначала формой v2: hello — иначе v1-схема вырежет proto; карточка — options/kind и превью ввода;
+  // очередь и создание сессии — картинки числом. Не прошла форма v2 — запасной: у старого сервера та же форма
+  // уровня 1 (карточка с вводом больше превью, очередь с base64), новый клиент на пути уровня 1 обязан её принять
+  if (t === 'cmd:hello' || t === 'event:permission.request' || t === 'event:session.queue' || t === 'event:session.created') {
+    const schema = t === 'cmd:hello' ? cmdHelloSchema
+      : t === 'event:permission.request' ? eventPermissionRequestV2
+      : t === 'event:session.queue' ? eventSessionQueueV2 : eventSessionCreatedV2;
+    const parsed = schema.safeParse(raw);
+    if (parsed.success) return { ok: true, frame: parsed.data };
+    if (fallback) return fallback(raw);
+    return { ok: false, code: 'SCHEMA', error: parsed.error.message };
+  }
+  if (t !== null && (V2_CMD_TYPES.includes(t) || V2_EVENT_TYPES.includes(t))) {
+    const parsed = (V2_CMD_TYPES.includes(t) ? CmdV2Schema : EventV2Schema).safeParse(raw);
+    return parsed.success ? { ok: true, frame: parsed.data } : { ok: false, code: 'SCHEMA', error: parsed.error.message };
+  }
+  if (fallback) return fallback(raw);
+  return { ok: true, unknownType: t ?? '', raw };
+}
+
