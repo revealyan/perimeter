@@ -394,6 +394,24 @@ describe('WSS: модели и правка аккаунта', () => {
     expect((await c.reply('u2')).code).toBe('UNKNOWN_PROFILE');
   });
 
+  it('настройки авто-режима: правка сохраняется, в ответе и рассылке — действующие значения, env профиля не тронут; null убирает модель', async () => {
+    const { c, dir } = await setup({ file: true });
+    c.send({ id: 'a1', type: 'cmd:profile.update', profile: 'zai', autoModeServer: false, autoModeModel: 'glm-5.3-flash' });
+    const r = await c.reply('a1');
+    expect(r.ok).toBe(true);
+    expect((r.data as { profile: Record<string, unknown> }).profile).toMatchObject({ autoModeServer: false, autoModeModel: 'glm-5.3-flash' });
+    const ev = await c.waitType<{ profiles: Array<Record<string, unknown>> }>('event:profiles');
+    expect(ev.profiles.find((p) => p['name'] === 'zai')).toMatchObject({ autoModeServer: false, autoModeModel: 'glm-5.3-flash' });
+    const rec = JSON.parse(readFileSync(join(dir, 'profiles.json'), 'utf8')).profiles.find((p: { name: string }) => p.name === 'zai');
+    expect(rec).toMatchObject({ autoModeServer: false, autoModeModel: 'glm-5.3-flash' });
+    expect(rec.env).toEqual(ZAI_ENV);
+    c.send({ id: 'a2', type: 'cmd:profile.update', profile: 'zai', autoModeModel: null });
+    const p2 = (await c.reply('a2')).data as { profile: Record<string, unknown> };
+    expect(p2.profile).toMatchObject({ autoModeServer: false });
+    expect(p2.profile).not.toHaveProperty('autoModeModel');
+    await c.waitType('event:profiles');
+  });
+
   it('список у провайдера: id шлюза как есть (без фильтра псевдонимов), modelsFrom; 1M правится из UI', async () => {
     const { c } = await setup({ fetcher: async () => ({ models: [{ id: 'glm-5.3', efforts: [] }, { id: 'glm-4.6', efforts: [] }], from: 'provider' }) });
     c.send({ id: 'u0', type: 'cmd:profile.update', profile: 'zai', modelsSource: 'auto' });

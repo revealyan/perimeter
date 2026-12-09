@@ -846,6 +846,8 @@ export class WssServer {
             ...(f.compact !== undefined ? { compact: f.compact } : {}),
             ...(f.defaultEffort !== undefined ? { defaultEffort: f.defaultEffort } : {}),
             ...(f.ultracode !== undefined ? { ultracode: f.ultracode } : {}),
+            ...(f.autoModeServer !== undefined ? { autoModeServer: f.autoModeServer } : {}),
+            ...(f.autoModeModel !== undefined ? { autoModeModel: f.autoModeModel } : {}),
             ...(f.delegate !== undefined ? { delegate: f.delegate } : {}),
             ...(f.nativeAgents !== undefined ? { nativeAgents: f.nativeAgents } : {}),
             ...(f.maxOutput !== undefined ? { maxOutput: f.maxOutput } : {}),
@@ -861,10 +863,12 @@ export class WssServer {
           return;
         }
         // новый ключ: процессы claude этого аккаунта живут со старым env — останавливаем простаивающие,
-        // следующее сообщение поднимет их через resume уже с новым ключом; занятые — после хода, руками
+        // следующее сообщение поднимет их через resume уже с новым ключом; занятые — после хода, руками.
+        // настройки авто-режима (серверная проверка, модель-классификатор) — тоже env процесса: то же самое
+        const envChanged = f.apiKey !== undefined || f.autoModeServer !== undefined || f.autoModeModel !== undefined;
         let restarted = 0;
         let busy = 0;
-        if (f.apiKey !== undefined) {
+        if (envChanged) {
           const internal = this.profiles.internal(f.profile);
           for (const s of this.manager.list()) {
             if (s.profile !== internal || s.state === 'dead') continue;
@@ -875,8 +879,8 @@ export class WssServer {
               busy += 1;
             }
           }
-          console.log(`[profile] ${f.profile}: ключ API заменён; остановлено простаивающих сессий ${restarted}, занятых ${busy}`);
-          // тёплый процесс профиля прогрет со старым ключом — пересоздать
+          console.log(`[profile] ${f.profile}: ${f.apiKey !== undefined ? 'ключ API заменён' : 'настройки авто-режима изменены'}; остановлено простаивающих сессий ${restarted}, занятых ${busy}`);
+          // тёплый процесс профиля прогрет со старым env — пересоздать
           this.pool?.reset?.(internal);
           const keyAfter = this.accountKey(f.profile);
           if (keyBefore && keyAfter && keyBefore !== keyAfter) void this.rekeyMcp(f.profile, keyBefore, keyAfter);
@@ -908,7 +912,7 @@ export class WssServer {
         if (f.modelsSource === 'auto' && this.profiles.models(f.profile) === undefined && this.modelsFetcher) {
           void this.refreshModels(f.profile).catch(() => undefined);
         }
-        this.sendReply(ws, this.ack(f.id, { profile: this.profiles.info(f.profile), ...(f.apiKey !== undefined ? { restarted, busy } : {}) }));
+        this.sendReply(ws, this.ack(f.id, { profile: this.profiles.info(f.profile), ...(envChanged ? { restarted, busy } : {}) }));
         return;
       }
       case 'cmd:profile.add': {

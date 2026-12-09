@@ -348,6 +348,14 @@ function AccountDetail({ p, client, env, onLogin, onRemoved }: { p: ProfileInfo;
           </Select>
           <span className="dim acc-def-hint">{p.compact !== undefined ? 'моделям без своего окна (кнопка «авто» в строке модели); ' : ''}у каждой сессии своё — вкладка «Контекст»</span>
         </div>
+        <div className="acc-def">
+          <span className="acc-def-l">модель проверок авто-режима</span>
+          <Select ariaLabel="Модель проверок авто-режима" value={p.autoModeModel ?? ''} disabled={busy !== ''} onChange={(v) => void save({ autoModeModel: v === '' ? null : v })}>
+            <option value="">как у Claude Code</option>
+            {[...new Set([...custom.map((c) => c.id), ...models.map((m) => m.id), ...(p.autoModeModel !== undefined ? [p.autoModeModel] : [])])].map((id) => <option key={id} value={id}>{id}</option>)}
+          </Select>
+          <span className="dim acc-def-hint">классификатор действий в режиме «Авто»: лёгкая модель (flash, air) быстрее и дешевле, но судит грубее; не отдаёт её провайдер — каждое действие будет спрашивать</span>
+        </div>
         <div className="acc-def acc-def-wide">
           <span className="acc-def-l">лимит ответа — потолок одного ответа целиком: размышления, текст и аргументы инструментов (по умолчанию Claude Code — 32K у моделей вне его списка, у его моделей больше); число уходит в запрос, видно во вкладке «Контекст» → «Запуск»; идущим сессиям применяется сразу</span>
           <span className="acc-def-group">
@@ -386,6 +394,10 @@ function AccountDetail({ p, client, env, onLogin, onRemoved }: { p: ProfileInfo;
         <label className="acc-check">
           <input type="checkbox" checked={p.ultracode !== false} disabled={busy !== ''} onChange={(e) => void save({ ultracode: e.target.checked })} />
           <span>ultracode — агент раздаёт работу субагентам{p.ultracode === false ? ' · выключен: кнопки в поле ввода нет' : ''}</span>
+        </label>
+        <label className="acc-check">
+          <input type="checkbox" checked={p.autoModeServer !== false} disabled={busy !== ''} onChange={(e) => void save({ autoModeServer: e.target.checked })} />
+          <span>серверная проверка авто-режима — провайдер проверяет действия на своём сервере{p.gatewayHost !== undefined ? `; ${p.gatewayHost} её не поддерживает — проверяет модель-классификатор` : ''}{p.autoModeServer === false ? ' · выключена' : ' · выключите, если в окружении аккаунта отключён «неотложный трафик» — иначе авто-режим спросит каждое действие'}</span>
         </label>
         <label className="acc-check">
           <input type="checkbox" checked={p.delegate === true} disabled={busy !== ''} onChange={(e) => void save({ delegate: e.target.checked })} />

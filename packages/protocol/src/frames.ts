@@ -166,6 +166,10 @@ export const profileInfo = z.object({
   defaultEffort: EffortLevelSchema.optional(),
   /** ultracode разрешён (по умолчанию да); false — кнопки нет и слово «ultracode» не срабатывает */
   ultracode: z.boolean().optional(),
+  /** серверная проверка авто-режима включена (Claude Code просит провайдера проверить действия на сервере); по умолчанию да */
+  autoModeServer: z.boolean().optional(),
+  /** модель-классификатор авто-режима (например, лёгкая); нет — как у Claude Code */
+  autoModeModel: z.string().min(1).max(200).optional(),
   /** делегирование разрешено (по умолчанию нет): сессии аккаунта получают инструмент delegate_to_agent */
   delegate: z.boolean().optional(),
   /** нативные субагенты (Task/Agent) видны; по умолчанию: Claude-аккаунты — да, шлюзы — нет (моделей Anthropic нет) */
@@ -378,6 +382,10 @@ export const cmdProfileUpdate = cmdBase.extend({
   custom: z.array(customModelSchema).max(50).optional(),
   defaultEffort: EffortLevelSchema.nullable().optional(),
   ultracode: z.boolean().optional(),
+  /** серверная проверка авто-режима: включить/выключить у аккаунта */
+  autoModeServer: z.boolean().optional(),
+  /** модель-классификатор авто-режима; null — как у Claude Code */
+  autoModeModel: z.string().min(1).max(200).nullable().optional(),
   /** делегирование сабагентов на другие аккаунты: включить/выключить у аккаунта-родителя */
   delegate: z.boolean().optional(),
   /** нативные субагенты (Task/Agent): показать/спрятать у аккаунта */

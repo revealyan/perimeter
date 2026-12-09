@@ -107,6 +107,13 @@ describe('протокол v1', () => {
     expect(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'c20', type: 'cmd:profile.update', profile: 'yan', delegate: true }).ok).toBe(true);
   });
 
+  it('настройки авто-режима у профиля: булево и модель принимаются, null — сброс, пустая модель — SCHEMA', () => {
+    expect(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'c21', type: 'cmd:profile.update', profile: 'yan', autoModeServer: false, autoModeModel: 'glm-5.3-flash' }).ok).toBe(true);
+    expect(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'c22', type: 'cmd:profile.update', profile: 'yan', autoModeModel: null }).ok).toBe(true);
+    const bad = parseFrame({ v: PROTOCOL_VERSION, ts, id: 'c23', type: 'cmd:profile.update', profile: 'yan', autoModeModel: '' });
+    expect(!bad.ok && bad.code === 'SCHEMA').toBe(true);
+  });
+
   it('битой схеме — SCHEMA, не исключение', () => {
     // у события нет обязательного seq
     const r = parseFrame({ v: PROTOCOL_VERSION, ts, sessionId: sid, type: 'event:session.state', state: 'idle' });

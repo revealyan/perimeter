@@ -175,6 +175,10 @@ export interface ProfileInfo {
   defaultEffort?: EffortLevel;
   /** ultracode разрешён (false — кнопки нет) */
   ultracode?: boolean;
+  /** серверная проверка авто-режима включена (провайдер проверяет действия на сервере); нет сведений — включена */
+  autoModeServer?: boolean;
+  /** модель-классификатор авто-режима аккаунта; нет — как у Claude Code */
+  autoModeModel?: string;
   /** делегирование сабагентов разрешено (сессии аккаунта получают инструмент delegate_to_agent) */
   delegate?: boolean;
   /** нативные субагенты (Task/Agent) видны; по умолчанию шлюзы — нет, Claude — да */
@@ -356,6 +360,10 @@ export interface ProfilePatch {
   custom?: CustomModel[];
   defaultEffort?: EffortLevel | null;
   ultracode?: boolean;
+  /** серверная проверка авто-режима: включить/выключить */
+  autoModeServer?: boolean;
+  /** модель-классификатор авто-режима; null — как у Claude Code */
+  autoModeModel?: string | null;
   /** делегирование: включить/выключить у аккаунта-родителя */
   delegate?: boolean;
   /** нативные субагенты (Task/Agent): показать/спрятать */

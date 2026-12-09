@@ -57,6 +57,12 @@ export interface Profile {
   defaultEffort?: EffortLevel;
   /** ultracode разрешён; нет — по умолчанию (шлюз → нет, иначе да) */
   ultracode?: boolean;
+  /** серверная проверка авто-режима (CLAUDE_CODE_AUTO_MODE_SERVER=1/0): Claude Code просит провайдера проверить
+   *  действия на своём сервере; нет — как у Claude Code (включена). Шлюз её не поддерживает — проверяет
+   *  модель-классификатор (research/auto-mode-gateway.md) */
+  autoModeServer?: boolean;
+  /** модель-классификатор авто-режима (CLAUDE_CODE_AUTO_MODE_MODEL), например лёгкая; нет — как у Claude Code */
+  autoModeModel?: string;
   /** делегирование сабагентов на другие аккаунты; по умолчанию нет — осознанный opt-in (тратится квота другого аккаунта) */
   delegate?: boolean;
   /** нативные субагенты (Task/Agent); по умолчанию: шлюзы — нет (моделей Anthropic там нет), Claude — да */
@@ -95,6 +101,10 @@ export interface ProfilePatch {
   custom?: CustomModel[];
   defaultEffort?: EffortLevel | null;
   ultracode?: boolean;
+  /** серверная проверка авто-режима: включить/выключить */
+  autoModeServer?: boolean;
+  /** модель-классификатор авто-режима; null — как у Claude Code */
+  autoModeModel?: string | null;
   /** делегирование: включить/выключить у аккаунта-родителя */
   delegate?: boolean;
   /** нативные субагенты (Task/Agent): показать/спрятать */
@@ -251,6 +261,20 @@ export class ProfileRegistry {
     const p = this.get(this.external(name));
     if (!p) return true;
     return p.ultracode ?? !isGateway(p);
+  }
+
+  /** Серверная проверка авто-режима включена: поле аккаунта, иначе переменная в его окружении, иначе как у Claude Code (включена). */
+  autoModeServerOn(name: string | undefined): boolean {
+    const p = this.get(this.external(name));
+    if (!p) return process.env[AUTO_MODE_SERVER_VAR] !== '0';
+    if (p.autoModeServer !== undefined) return p.autoModeServer;
+    return accountEnv(p)[AUTO_MODE_SERVER_VAR] !== '0';
+  }
+
+  /** Модель-классификатор авто-режима аккаунта (CLAUDE_CODE_AUTO_MODE_MODEL); нет — как у Claude Code. */
+  autoModeModel(name: string | undefined): string | undefined {
+    const p = this.get(this.external(name));
+    return p?.autoModeModel ?? p?.env?.[AUTO_MODE_MODEL_VAR];
   }
 
   /** Разрешено ли аккаунту делегирование сабагентов (инструмент delegate_to_agent); по умолчанию нет. */
@@ -419,6 +443,8 @@ export class ProfileRegistry {
       ...(p.custom?.length ? { custom: p.custom } : {}),
       ...(p.defaultEffort !== undefined ? { defaultEffort: p.defaultEffort } : {}),
       ultracode: this.ultracodeAllowed(name),
+      autoModeServer: this.autoModeServerOn(name),
+      ...(this.autoModeModel(name) !== undefined ? { autoModeModel: this.autoModeModel(name) } : {}),
       delegate: this.delegateAllowed(name),
       nativeAgents: this.nativeAgentsAllowed(name),
       ...(p.maxOutput !== undefined ? { maxOutput: p.maxOutput } : {}),
@@ -567,6 +593,9 @@ export class ProfileRegistry {
       if (patch.defaultEffort === null) delete r['defaultEffort'];
       else if (patch.defaultEffort !== undefined) r['defaultEffort'] = patch.defaultEffort;
       if (patch.ultracode !== undefined) r['ultracode'] = patch.ultracode;
+      if (patch.autoModeServer !== undefined) r['autoModeServer'] = patch.autoModeServer;
+      if (patch.autoModeModel === null) delete r['autoModeModel'];
+      else if (patch.autoModeModel !== undefined) r['autoModeModel'] = patch.autoModeModel;
       if (patch.delegate !== undefined) r['delegate'] = patch.delegate;
       if (patch.nativeAgents !== undefined) r['nativeAgents'] = patch.nativeAgents;
       if (patch.compact !== undefined) {
@@ -776,6 +805,8 @@ function normalizeProfile(raw: unknown): Profile | null {
     ...(custom?.length ? { custom } : {}),
     ...(effort.success ? { defaultEffort: effort.data } : {}),
     ...(typeof r['ultracode'] === 'boolean' ? { ultracode: r['ultracode'] } : {}),
+    ...(typeof r['autoModeServer'] === 'boolean' ? { autoModeServer: r['autoModeServer'] } : {}),
+    ...(typeof r['autoModeModel'] === 'string' && r['autoModeModel'].trim() !== '' ? { autoModeModel: r['autoModeModel'].trim() } : {}),
     ...(typeof r['delegate'] === 'boolean' ? { delegate: r['delegate'] } : {}),
     ...(typeof r['nativeAgents'] === 'boolean' ? { nativeAgents: r['nativeAgents'] } : {}),
     ...(tokens(r['maxOutput']) !== undefined ? { maxOutput: tokens(r['maxOutput'])! } : {}),
@@ -854,6 +885,18 @@ function inheritedEnvWithoutCreds(): Record<string, string> {
   return env;
 }
 
+/** Переменные Claude Code, которыми управляют настройки авто-режима аккаунта (research/auto-mode-gateway.md). */
+export const AUTO_MODE_SERVER_VAR = 'CLAUDE_CODE_AUTO_MODE_SERVER';
+export const AUTO_MODE_MODEL_VAR = 'CLAUDE_CODE_AUTO_MODE_MODEL';
+
+/** Настройки авто-режима аккаунта → переменные окружения Claude Code; кладутся поверх env профиля (поле важнее). */
+export function autoModeEnv(p: Profile): Record<string, string> {
+  return {
+    ...(p.autoModeServer !== undefined ? { [AUTO_MODE_SERVER_VAR]: p.autoModeServer ? '1' : '0' } : {}),
+    ...(p.autoModeModel !== undefined ? { [AUTO_MODE_MODEL_VAR]: p.autoModeModel } : {}),
+  };
+}
+
 /**
  * Слить профиль в параметры фабрики SDK: env + configDir + модель по умолчанию.
  * ВАЖНО: Options.env SDK ЗАМЕНЯЕТ окружение субпроцесса целиком (не мёржит с process.env) —
@@ -875,6 +918,7 @@ export function applyProfile(
       ...(baseAccount ? inheritedEnv() : inheritedEnvWithoutCreds()),
       ...(base.env ?? {}),
       ...(p.env ?? {}),
+      ...autoModeEnv(p),
       ...(p.configDir !== undefined ? { CLAUDE_CONFIG_DIR: p.configDir } : {}),
     },
   };

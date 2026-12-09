@@ -182,6 +182,47 @@ describe('applyProfile: креды службы — только её аккау
   });
 });
 
+describe('настройки авто-режима аккаунта (09.12): серверная проверка и модель-классификатор → переменные Claude Code', () => {
+  const ZAI = { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'x' };
+
+  it('applyProfile: поле аккаунта → CLAUDE_CODE_AUTO_MODE_SERVER / CLAUDE_CODE_AUTO_MODE_MODEL; полей нет — переменных нет', () => {
+    expect(applyProfile({ name: 'zai', env: ZAI, autoModeServer: false, autoModeModel: 'glm-5.3-flash' }, {}).env)
+      .toMatchObject({ CLAUDE_CODE_AUTO_MODE_SERVER: '0', CLAUDE_CODE_AUTO_MODE_MODEL: 'glm-5.3-flash' });
+    expect(applyProfile({ name: 'zai', env: ZAI, autoModeServer: true }, {}).env?.['CLAUDE_CODE_AUTO_MODE_SERVER']).toBe('1');
+    const plain = applyProfile({ name: 'zai', env: ZAI }, {}).env ?? {};
+    expect(plain).not.toHaveProperty('CLAUDE_CODE_AUTO_MODE_SERVER');
+    expect(plain).not.toHaveProperty('CLAUDE_CODE_AUTO_MODE_MODEL');
+  });
+
+  it('поле аккаунта важнее одноимённой переменной в env профиля', () => {
+    const r = applyProfile({ name: 'zai', env: { ...ZAI, CLAUDE_CODE_AUTO_MODE_SERVER: '1' }, autoModeServer: false }, {});
+    expect(r.env?.['CLAUDE_CODE_AUTO_MODE_SERVER']).toBe('0');
+  });
+
+  it('реестр: правка из UI пишется в profiles.json; в описании — действующие значения (без поля смотрим переменную окружения, иначе как у Claude Code)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cc-prof-')); dirs.push(dir);
+    const f = join(dir, 'profiles.json');
+    writeFileSync(f, JSON.stringify({ version: 1, profiles: [
+      { name: 'zai', env: { ...ZAI, CLAUDE_CODE_AUTO_MODE_SERVER: '0' } },
+      { name: 'gw', env: { ANTHROPIC_BASE_URL: 'https://gw.example/api', ANTHROPIC_AUTH_TOKEN: 'y', CLAUDE_CODE_AUTO_MODE_MODEL: 'glm-4.7-air' } },
+    ] }), 'utf8');
+    const reg = ProfileRegistry.load(f);
+    expect(reg.info('zai')).toMatchObject({ autoModeServer: false });
+    expect(reg.info('zai')).not.toHaveProperty('autoModeModel');
+    expect(reg.info('gw')).toMatchObject({ autoModeServer: true, autoModeModel: 'glm-4.7-air' });
+    reg.update('zai', { autoModeServer: true, autoModeModel: 'glm-5.3-flash' });
+    expect(reg.info('zai')).toMatchObject({ autoModeServer: true, autoModeModel: 'glm-5.3-flash' });
+    reg.update('zai', { autoModeModel: null });
+    expect(reg.info('zai')).not.toHaveProperty('autoModeModel');
+    const raw = JSON.parse(readFileSync(f, 'utf8')) as { profiles: Array<Record<string, unknown>> };
+    expect(raw.profiles.find((p) => p['name'] === 'zai')).toMatchObject({ autoModeServer: true });
+    expect(raw.profiles.find((p) => p['name'] === 'zai')).not.toHaveProperty('autoModeModel');
+    expect(reg.get('zai')?.env).toEqual({ ...ZAI, CLAUDE_CODE_AUTO_MODE_SERVER: '0' }); // env профиля не тронут
+    expect(applyProfile(reg.get('zai'), {}).env?.['CLAUDE_CODE_AUTO_MODE_SERVER']).toBe('1'); // поле важнее переменной
+    expect(ProfileRegistry.load(f).info('zai')).toMatchObject({ autoModeServer: true }); // читается с диска
+  });
+});
+
 describe('аккаунт по умолчанию, не вошедший', () => {
   it('на сервере прячем (пустая карточка ни к чему); на своём компьютере — показываем: это Claude Code пользователя, войти надо здесь', () => {
     const server = new ProfileRegistry([]);
