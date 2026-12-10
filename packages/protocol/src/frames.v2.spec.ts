@@ -693,3 +693,28 @@ describe('v2: пульс и подписки — константы', () => {
     expect(CLIENT_HARD_GRACE_MS).toBeGreaterThan(0);
   });
 });
+
+describe('event:hello на уровне 2 — без списков (3.5)', () => {
+  const server = { version: '0.4.0', uptimeMs: 5 };
+  const hello = (raw: unknown, fallback?: Parameters<typeof parseFrameV2>[1]) => {
+    const r = parseFrameV2(raw, fallback);
+    if (!r.ok || !('frame' in r)) throw new Error(`hello не разобрался: ${JSON.stringify(r)}`);
+    return r.frame as Record<string, unknown>;
+  };
+  it('рукопожатие уровня 2: hello без sessions разбирается, поля списков отсутствуют', () => {
+    const f = hello({ v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:hello', server });
+    expect(f['server']).toEqual(server);
+    expect('sessions' in f).toBe(false);
+  });
+  it('от старого сервера — со списками в форме v1 (очередь с base64 не теряется), запасной не нужен', () => {
+    const fallback = vi.fn(() => ({ ok: true as const, unknownType: 'x', raw: 1 }));
+    const session = { id: sid, name: 'сессия', state: 'idle', queue: [{ id: 'q1', text: 'привет', images: ['AAAA'], ts, sent: false }] };
+    const f = hello({ v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:hello', server, sessions: [session], profiles: [] }, fallback);
+    expect(f['sessions']).toEqual([session]);
+    expect(fallback).not.toHaveBeenCalled();
+  });
+  it('битый hello — ошибка схемы, не unknownType', () => {
+    const r = parseFrameV2({ v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:hello' });
+    expect(r).toMatchObject({ ok: false, code: 'SCHEMA' });
+  });
+});

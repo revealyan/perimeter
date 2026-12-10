@@ -40,6 +40,11 @@ function preview(v: unknown, depth = 0): unknown {
   if (v !== null && typeof v === 'object') return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, preview(x, depth + 1)]));
   return v;
 }
+/** Превью для провода: длинные строки обрезаны, тяжелее лимита — пометка (целиком — cmd:feed.item). */
+export function clipPreview(v: unknown): { value: unknown; cut: boolean } {
+  return previewOrOmit(v);
+}
+
 function previewOrOmit(v: unknown): { value: unknown; cut: boolean } {
   const p = preview(v);
   return bytes(p) <= FEED_PREVIEW_MAX_BYTES ? { value: p, cut: false } : { value: { omitted: true, bytes: bytes(v) }, cut: true };
@@ -58,15 +63,18 @@ export function toolKind(name: string): ToolKind | undefined {
   return undefined;
 }
 
-/** Человекочитаемое: команда или путь файла. */
-function titleOf(name: string, input: unknown): string | undefined {
-  if (typeof input !== 'object' || input === null) return undefined;
-  const i = input as Record<string, unknown>;
+/** Человекочитаемое: команда или путь файла; нет — имя инструмента. */
+export function cardTitle(name: string, input: unknown): string {
+  const i = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {};
   const raw = typeof i['command'] === 'string' ? i['command'] : typeof i['file_path'] === 'string' ? i['file_path'] : typeof i['path'] === 'string' ? i['path'] : undefined;
-  if (raw === undefined) return undefined;
-  const first = raw.split('\n')[0] ?? raw;
-  return first.length > 400 ? first.slice(0, 400) : first;
+  if (raw === undefined || raw === '') return name.slice(0, 400);
+  const first = (raw.split('\n')[0] ?? raw).trim();
+  return first.length > 120 ? `${first.slice(0, 120)}…` : first;
 }
+const titleOf = (name: string, input: unknown): string | undefined => {
+  const i = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {};
+  return typeof i['command'] === 'string' || typeof i['file_path'] === 'string' || typeof i['path'] === 'string' ? cardTitle(name, input) : undefined;
+};
 
 /**
  * Печать: блок, который пишется прямо сейчас. В потоке v1 у дельты нет id блока, а готовые блоки приходят

@@ -3,14 +3,15 @@
 // батчи дельт, клиенты уровня 1 — прежний полный поток. Спецификация — docs/design/v2/protocol-v2.md §4–§8.
 import {
   CLIENT_BUFFER_SOFT_BYTES, DeltaBatcher, EventSchema, FEED_CHUNK_MAX_CHARS, FEED_PAGE_BUDGET_BYTES, FEED_TEXT_MAX,
-  SNAPSHOT_PAGE_BUDGET_BYTES, decodeFeedCursor, eventFeedDelta, eventFeedItem, fitFeedPage, resumeDecision, snapshotSchema,
+  SNAPSHOT_PAGE_BUDGET_BYTES, decodeFeedCursor, eventFeedDelta, eventFeedItem, eventPermissionRequestV2, fitFeedPage,
+  resumeDecision, snapshotSchema,
   type DeltaBatchOut, type Event, type FeedChunkData, type FeedPageData, type FeedPartial,
   type JournalRecord, type JournalState, type SessionSummaryV2, type Snapshot, type SubscribeAckData, type SubscribeMode,
 } from '@perimeter/protocol';
 
 type FeedPart = 'text' | 'input' | 'result' | 'output' | 'diff';
 import { appendJournal, deleteJournal, healJournal, readJournal } from './journal.js';
-import { Projector, type Effect, type ItemRef } from './projector.js';
+import { Projector, cardTitle, clipPreview, toolKind, type Effect, type ItemRef } from './projector.js';
 
 /** Клиент соединения: уровень 1 или 2; send не блокирует (уровень 2 при переполнении просто перестаёт получать дельты). */
 export interface HubClient {
@@ -57,6 +58,8 @@ export class SessionStream {
   readonly sessionId: string;
   /** следующий свободный номер; lastSeq = next − 1 */
   private next: number;
+  /** кадры висящих карточек — текущим фактом после подписки (с исходным seq) и перевыпуском уровню 1 */
+  private readonly cards = new Map<string, Event>();
   private readonly now: () => number;
   private readonly clients = new Map<string, HubClient>();
   private readonly subs = new Map<string, SubscribeMode>();
@@ -93,7 +96,24 @@ export class SessionStream {
   get lastSeq(): number { return this.next - 1; }
   get hole(): number | null { return this.journalState.hole; }
   pendingPermissions(): Array<{ requestId: string; seq: number }> { return [...this.pending].map(([requestId, seq]) => ({ requestId, seq })); }
+  /** Кадры висящих карточек с их исходным seq — только этому клиенту, после ack подписки (§4.1, §4.3). */
+  pendingCards(): Event[] { return [...this.cards.values()]; }
+  /** самый старый seq в ринге; null — ринг пуст (рестарт или событий не было) */
+  ringOldestSeq(): number | null { return this.ring.length ? this.ring[0]!.seq : null; }
   partial(): FeedPartial | null { return this.projector.partial(); }
+
+  /**
+   * Перевыпуск висящих карточек новым seq — уровень 1 (§4.3): клиент v1 отбрасывает кадр со старым номером
+   * как дубль догона. Кадр уходит всем подключённым (уровень 2 снимает дубль по requestId), в журнале — запись.
+   */
+  reissueCards(): number {
+    let n = 0;
+    for (const card of this.pendingCards()) {
+      const { v: _v, ts: _ts, seq: _seq, ...draft } = card as Record<string, unknown>;
+      if (this.emit(draft as Draft).ok) n++;
+    }
+    return n;
+  }
 
   attach(c: HubClient): void { this.clients.set(c.id, c); }
   detach(c: HubClient): void { this.clients.delete(c.id); this.subs.delete(c.id); this.gapped.delete(c.id); }
@@ -108,13 +128,31 @@ export class SessionStream {
   emit(draft: Draft): EmitResult {
     const ts = this.now();
     const panel = PANEL_TYPES.some((p) => draft.type.startsWith(p));
-    const candidate = panel ? { v: ENVELOPE, ts, seq: 0, ...draft } : { v: ENVELOPE, ts, sessionId: this.sessionId, seq: this.next, ...draft };
-    const parsed = EventSchema.safeParse(candidate);
-    if (parsed.success) return this.publish(parsed.data as Event);
+    const full = panel ? draft : this.card(draft, ts);
+    const candidate = panel ? { v: ENVELOPE, ts, seq: 0, ...full } : { v: ENVELOPE, ts, sessionId: this.sessionId, seq: this.next, ...full };
+    // карточка — формой v2: добавки харнесов (kind, title, options…) не вырезаются; уровень 1 их отбросит сам
+    const parsed = draft.type === 'event:permission.request' ? eventPermissionRequestV2.safeParse(candidate) : EventSchema.safeParse(candidate);
+    if (parsed.success) return this.publish(parsed.data as unknown as Event);
     const error: Draft = { type: 'event:error', code: 'FRAME_SCHEMA', message: `кадр не прошёл схему: ${draft.type}: ${parsed.error.message.slice(0, 300)}` };
     const fixed = EventSchema.safeParse({ v: ENVELOPE, ts, sessionId: this.sessionId, seq: this.next, ...error });
     if (fixed.success) this.publish(fixed.data as Event);
     return { ok: false, error: parsed.error.message.slice(0, 300) };
+  }
+
+  /**
+   * Карточка разрешения на проводе (§4.2): добавки харнесов (kind, title, askedAt) — что не дал адаптер,
+   * выводится; ввод тяжелее превью — пометка: кадр обязан влезть в 256 КБ, целиком агент подаст в элементе.
+   */
+  private card(draft: Draft, ts: number): Draft {
+    if (draft.type !== 'event:permission.request') return draft;
+    const d = draft as Extract<Draft, { type: 'event:permission.request' }> & Record<string, unknown>;
+    const input = clipPreview(d.input);
+    return {
+      ...d, input: input.value,
+      kind: typeof d['kind'] === 'string' ? d['kind'] : (toolKind(d.toolName) ?? 'tool'),
+      title: typeof d['title'] === 'string' ? d['title'] : cardTitle(d.toolName, d.input),
+      askedAt: typeof d['askedAt'] === 'number' ? d['askedAt'] : ts,
+    } as Draft;
   }
 
   /** Печать: дельта не пишется в журнал, но получает seq. Уровню 1 уходит кадром v1, уровню 2 — батчами. */
@@ -166,15 +204,17 @@ export class SessionStream {
   /* ───── к клиентам ───── */
 
   /** Подписка: решение «на уровне, догон или снапшот» принимает сервер; догон идёт сразу после ack. */
-  subscribe(client: HubClient, o: { mode: SubscribeMode; since?: number }): SubscribeAckData {
+  subscribe(client: HubClient, o: { mode: SubscribeMode; since?: number }, onAck?: (ack: SubscribeAckData) => void): SubscribeAckData {
     this.attach(client);
     const lastSeq = this.lastSeq;
     const pending = o.since === undefined ? 0 : this.journal.filter((r) => r.seq > o.since! && r.seq <= lastSeq).length;
     const resume = resumeDecision({ since: o.since, lastSeq, journal: this.journalState, pending });
     this.subs.set(client.id, o.mode);
     if (o.mode !== 'live') this.gapped.delete(client.id);
+    const ack: SubscribeAckData = { sessionId: this.sessionId, mode: o.mode, lastSeq, resume, partial: o.mode === 'live' ? this.projector.partial() : null };
+    onAck?.(ack); // ack на проводе раньше догона (§4.1): догон идёт сразу после
     if (resume.kind === 'catchup') this.catchup(client, resume.fromSeq, resume.toSeq);
-    return { sessionId: this.sessionId, mode: o.mode, lastSeq, resume, partial: o.mode === 'live' ? this.projector.partial() : null };
+    return ack;
   }
 
   /** Обратно к сигналам; закрытие соединения — то же (detach). */
@@ -258,8 +298,8 @@ export class SessionStream {
       if (effect.full) this.keepFull(effect.item.id, effect.full);
       this.shrink(effect);
     }
-    if (frame.type === 'event:permission.request') this.pending.set(frame.requestId, frame.seq);
-    if (frame.type === 'event:permission.result') this.pending.delete(frame.requestId);
+    if (frame.type === 'event:permission.request') { this.pending.set(frame.requestId, frame.seq); this.cards.set(frame.requestId, frame); }
+    if (frame.type === 'event:permission.result') { this.pending.delete(frame.requestId); this.cards.delete(frame.requestId); }
     this.route(frame, effect);
     return { ok: true, seq: frame.seq };
   }
@@ -295,8 +335,8 @@ export class SessionStream {
     if (rec.t === 'e') {
       const f = rec.f as { type: string } & Record<string, unknown>;
       if (f.type === 'event:queue.status') { this.projector.userStatus(rec.iv ?? { id: `b${rec.seq}`, v: 1 }, rec.seq, f['status'] as 'sent' | 'dropped'); return; }
-      if (f.type === 'event:permission.request') this.pending.set(String(f['requestId']), rec.seq);
-      if (f.type === 'event:permission.result') this.pending.delete(String(f['requestId']));
+      if (f.type === 'event:permission.request') { this.pending.set(String(f['requestId']), rec.seq); this.cards.set(String(f['requestId']), f as unknown as Event); }
+      if (f.type === 'event:permission.result') { this.pending.delete(String(f['requestId'])); this.cards.delete(String(f['requestId'])); }
       this.projector.apply(f as unknown as Event, rec.iv);
       return;
     }

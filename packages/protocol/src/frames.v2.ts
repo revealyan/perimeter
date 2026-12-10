@@ -12,7 +12,7 @@
 import { z } from 'zod';
 // Имена своих экспортов не пересекаются с frames.ts: index.ts перепродаёт оба файла через `export *`.
 import {
-  PROTOCOL_VERSION, eventPermissionRequest, eventSessionCreated, projectInfoSchema, sanitizeLastSeq,
+  PROTOCOL_VERSION, eventHello, eventPermissionRequest, eventSessionCreated, projectInfoSchema, sanitizeLastSeq,
 } from './frames.js';
 
 // ─── Уровень протокола ─────────────────────────────────────────────────────
@@ -231,6 +231,18 @@ export type ServerFeature = typeof SERVER_FEATURES[number];
 export const CLIENT_FEATURES = [
   'watch',          // умеет режим watch: фоновой вкладке дельты не нужны
 ] as const;
+
+/**
+ * `event:hello` на уровне 2 — без списков: сессии, профили и проекты приходят своими командами (3.5), список
+ * сессий в hello весил мегабайты. Уровню 1 — как в v1, со списками (те же поля, та же схема).
+ */
+// Списки — в форме v1: уровень 2 их в hello не читает, а от старого сервера они должны разобраться целиком
+export const eventHelloV2 = eventHello.extend({
+  sessions: eventHello.shape.sessions.optional(),
+  profiles: eventHello.shape.profiles.optional(),
+  projects: eventHello.shape.projects.optional(),
+});
+export type EventHelloV2 = z.infer<typeof eventHelloV2>;
 
 export const helloAckDataSchema = z.object({
   features: z.array(z.string().min(1).max(40)).max(100).optional(),
@@ -979,7 +991,17 @@ export type EventV2 = z.infer<typeof EventV2Schema>;
 
 /** Общие с уровнем 1 кадры в форме v2 (очередь, создание сессии): парсер уровня 2 отдаёт их до запасного. */
 export type SharedEventV2 = z.infer<typeof eventSessionQueueV2> | z.infer<typeof eventSessionCreatedV2>;
-export type FrameV2 = CmdV2 | EventV2 | ReplyV2 | SharedEventV2;
+export type FrameV2 = CmdV2 | EventV2 | ReplyV2 | SharedEventV2 | EventHelloV2;
+
+/** Общие с уровнем 1 кадры в форме v2: парсер уровня 2 пробует их до запасного (v1). */
+const SHARED_V2_SCHEMAS: Record<string, z.ZodTypeAny> = {
+  'cmd:hello': cmdHelloSchema,
+  'event:hello': eventHelloV2,
+  'event:permission.request': eventPermissionRequestV2,
+  'event:session.queue': eventSessionQueueV2,
+  'event:session.created': eventSessionCreatedV2,
+} as const;
+const SHARED_V2_TYPES: readonly string[] = Object.keys(SHARED_V2_SCHEMAS);
 
 /** Кадры, которые знает только уровень 2 (уровень 1 их игнорирует как незнакомые). */
 export const V2_CMD_TYPES: readonly string[] = [
@@ -1019,11 +1041,8 @@ export function parseFrameV2<F>(
   // общие кадры — сначала формой v2: hello — иначе v1-схема вырежет proto; карточка — options/kind и превью ввода;
   // очередь и создание сессии — картинки числом. Не прошла форма v2 — запасной: у старого сервера та же форма
   // уровня 1 (карточка с вводом больше превью, очередь с base64), новый клиент на пути уровня 1 обязан её принять
-  if (t === 'cmd:hello' || t === 'event:permission.request' || t === 'event:session.queue' || t === 'event:session.created') {
-    const schema = t === 'cmd:hello' ? cmdHelloSchema
-      : t === 'event:permission.request' ? eventPermissionRequestV2
-      : t === 'event:session.queue' ? eventSessionQueueV2 : eventSessionCreatedV2;
-    const parsed = schema.safeParse(raw);
+  if (SHARED_V2_TYPES.includes(t!)) {
+    const parsed = SHARED_V2_SCHEMAS[t!]!.safeParse(raw);
     if (parsed.success) return { ok: true, frame: parsed.data };
     if (fallback) return fallback(raw);
     return { ok: false, code: 'SCHEMA', error: parsed.error.message };
