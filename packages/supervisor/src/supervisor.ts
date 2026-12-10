@@ -10,11 +10,12 @@ import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { StateStore } from './state-store.js';
 import { ThinkingStore } from './thinkingStore.js';
 import { ensureDockerHost } from './dockerEnv.js';
-import { createDelegateServerConfig, DELEGATE_SERVER, type DelegateDeps } from './delegate.js';
+import { createDelegateServerConfig, DELEGATE_SERVER, DelegatePrefsStore, type DelegateDeps } from './delegate.js';
+import { readUserMcp } from './mcp.js';
 import { TASK_TOOLS } from './session/tasks.js';
 import { WssServer } from './wss.js';
 import { RemoteBrowserManager, chromiumLauncher, findChromium, sweepTmpProfiles } from './panels/rbrowser.js';
-import { accountEnv, applyProfile, ProfileRegistry } from './profiles.js';
+import { accountEnv, applyProfile, explicitConfigDir, ProfileRegistry } from './profiles.js';
 import { fetchProviderModels, providerAccess } from './providerModels.js';
 import { accountsRoot } from './accounts.js';
 import { ProjectStore } from './projects.js';
@@ -170,11 +171,18 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
     );
   };
 
+  // настройки сабагентов (10.12): аккаунт и режим воркера по умолчанию — delegate.json рядом с реестром аккаунтов;
+  // серверы аккаунта во user scope — инструмент скажет, чего не хватает воркеру на другом аккаунте
+  const delegatePrefs = new DelegatePrefsStore(join(dirname(profilesFile), 'delegate.json'));
   const delegateDeps: DelegateDeps = {
     manager,
     profiles,
     factoryFor: (sess, sessionId) => factoryFor(sess, sessionId),
     resumeFactory: (sid, info) => resumeFactory(sid, info),
+    prefs: delegatePrefs,
+    mcpNamesOf: (name) => {
+      try { return Object.keys(readUserMcp(explicitConfigDir(profiles.get(profiles.external(name))))); } catch { return []; }
+    },
   }; // git для worktree — настоящий (realGit по умолчанию внутри delegate)
 
   // форк: копия истории до текущего момента в новую сессию (SDK resume + forkSession)
@@ -228,6 +236,7 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
     feedJournal,
     profiles,
     projects,
+    delegatePrefs,
     accounts: { root: accountsRoot(profilesFile), mcpSharedFile: join(dirname(profilesFile), 'mcp-shared.json') },
     dataPaths: { thinkingFile: join(dirname(stateFile), 'thinking.log'), rbProfileDir: rbProfile },
     ...(pool ? { pool } : {}),

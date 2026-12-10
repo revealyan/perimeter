@@ -13,7 +13,7 @@ import go from 'highlight.js/lib/languages/go';
 import rust from 'highlight.js/lib/languages/rust';
 import yaml from 'highlight.js/lib/languages/yaml';
 import markdownLang from 'highlight.js/lib/languages/markdown';
-import { inlineTokens, parseMarkdown, safeHref, type MdBlock } from '../lib/markdown';
+import { inlineTokens, parseMarkdown, perimeterCommand, safeHref, type MdBlock } from '../lib/markdown';
 
 for (const [name, lang] of Object.entries({
   bash, typescript, javascript, json, python, xml, css, csharp, go, rust, yaml, markdown: markdownLang,
@@ -74,6 +74,15 @@ function Inline({ text }: { text: string }) {
       case 'i': out.push(<em key={k}>{tok.v}</em>); break;
       case 's': out.push(<s key={k}>{tok.v}</s>); break;
       case 'a': {
+        // ссылка внутрь приложения (perimeter://settings/…) — командой палитры, окно настроек открывается на месте;
+        // наружу — только http(s)/mailto, остальное текстом
+        const inner = perimeterCommand(tok.href);
+        if (inner !== null) {
+          out.push(
+            <a key={k} href={tok.href} onClick={(e) => { e.preventDefault(); window.dispatchEvent(new CustomEvent('perimeter:command', { detail: inner })); }}>{tok.v}</a>,
+          );
+          break;
+        }
         const href = safeHref(tok.href);
         out.push(href ? <a key={k} href={href} target="_blank" rel="noreferrer">{tok.v}</a> : <span key={k}>{tok.v}</span>);
         break;

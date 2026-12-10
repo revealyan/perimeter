@@ -688,7 +688,7 @@ describe('v2: пульс и подписки — константы', () => {
     expect(PING_CLIENT_TIMEOUT_MS).toBe(10_000);
     expect(PING_CLIENT_MISSES_MAX).toBe(2);
     expect(PONG_TIMEOUT_MS).toBe(25_000);
-    expect(v1.HELLO_FEATURES).toEqual(['ping']);
+    expect(v1.HELLO_FEATURES).toEqual(['ping', 'delegate-settings']);
     expect(SUBSCRIPTION_MAX).toBeGreaterThan(0);
     expect(CLIENT_HARD_GRACE_MS).toBeGreaterThan(0);
   });

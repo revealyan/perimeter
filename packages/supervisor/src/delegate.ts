@@ -1,16 +1,20 @@
-// Сквозные сабагенты по аккаунтам (срез 1): сессия-родитель получает встроенный MCP-инструмент
-// delegate_to_agent, который порождает ДОЧЕРНЮЮ СЕССИЮ на другом аккаунте (env/модель профиля)
-// в том же cwd. Воркер — настоящая сессия в реестре: своя лента, свои разрешения, respawn; read-only
-// (write-инструменты запрещены обёрткой в sdk.ts). Глубина 1: воркер сам инструмент не получает.
+// Сквозные сабагенты (срез 1): сессия-родитель получает встроенный MCP-инструмент delegate_to_agent, который
+// порождает ДОЧЕРНЮЮ СЕССИЮ в том же cwd. Воркер — настоящая сессия в реестре: своя лента, свои разрешения, respawn.
+// Глубина 1: воркер сам инструмент не получает.
+// Аккаунт и режим разрешений (10.12, владелец): без явного указания воркер идёт под аккаунтом родителя и в его
+// режиме — с теми же серверами (MCP) и тем же «Авто»; иначе — как выбрано в настройках сабагентов (delegate.json).
+// Другой аккаунт — явно аргументом account; тогда инструмент говорит, каких серверов родителя у воркера нет.
+// В git-репозитории воркер получает свою копию-ветку и правит свободно; вне git — read-only (write-инструменты
+// запрещены обёрткой в sdk.ts, команды — с спроса).
 // Инструмент ждёт первый ход воркера и возвращает его финальный текст + статистику; таймаут —
 // статус «задача ещё идёт» (не ошибка, чтобы родитель не ретраил); воркера не убиваем никогда.
 
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { createSdkMcpServer, type McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
-import type { Event } from '@perimeter/protocol';
+import type { DelegateSettings, Event } from '@perimeter/protocol';
 import type { SessionManager, SessionCreateOptions, SpawnInfo } from './session/manager.js';
 import type { ProfileRegistry } from './profiles.js';
 import { realGit, type GitRunner } from './storage.js';
@@ -22,6 +26,46 @@ export const DELEGATE_TOOL = 'delegate_to_agent';
 export const DELEGATE_WAIT_MS = 30 * 60_000;
 /** Фоновый предел наблюдения за воркером: дольше — сообщение «работает дольше обычного». */
 export const DELEGATE_WATCH_MS = 2 * 60 * 60_000;
+/** Ссылка на настройку, где включаются серверы аккаунтов (кликабельна в ленте: lib/markdown + App). */
+export const SETTINGS_MCP_LINK = 'perimeter://settings/env';
+
+/**
+ * Настройки сабагентов сервера (delegate.json рядом с реестром аккаунтов): под каким аккаунтом и в каком режиме
+ * запускать воркера, когда в вызове не сказано явно. null — как у родителя.
+ */
+export class DelegatePrefsStore {
+  private val: DelegateSettings = { account: null, mode: null };
+
+  constructor(private readonly file?: string) {
+    if (!file || !existsSync(file)) return;
+    try {
+      const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<Record<keyof DelegateSettings, unknown>>;
+      this.val = {
+        account: typeof raw.account === 'string' && raw.account ? raw.account : null,
+        mode: typeof raw.mode === 'string' && raw.mode ? raw.mode : null,
+      };
+    } catch (err) {
+      console.log(`[delegate] ${file} не прочитан (${String((err as Error)?.message ?? err)}) — «как у родителя»`);
+    }
+  }
+
+  get(): DelegateSettings { return { ...this.val }; }
+
+  /** Изменить переданные поля (null — «как у родителя»), записать файл. */
+  set(patch: { account?: string | null; mode?: string | null }): DelegateSettings {
+    this.val = {
+      account: patch.account === undefined ? this.val.account : patch.account,
+      mode: patch.mode === undefined ? this.val.mode : patch.mode,
+    };
+    if (this.file) {
+      mkdirSync(dirname(this.file), { recursive: true });
+      const tmp = `${this.file}.tmp`;
+      writeFileSync(tmp, JSON.stringify(this.val, null, 2));
+      renameSync(tmp, this.file);
+    }
+    return this.get();
+  }
+}
 
 /** Зависимости делегирования — всё уже есть в startSupervisor; в тестах подменяется. */
 export interface DelegateDeps {
@@ -32,6 +76,11 @@ export interface DelegateDeps {
   resumeFactory: SessionCreateOptions['resumeFactory'];
   /** git для worktree-изоляции воркеров (по умолчанию настоящий; тесты подменяют) */
   git?: GitRunner;
+  /** настройки сабагентов: аккаунт и режим по умолчанию; нет — «как у родителя» */
+  prefs?: DelegatePrefsStore;
+  /** имена серверов (MCP) аккаунта во user scope (внешнее имя, как в сессии) — чтобы сказать, чего у воркера на
+   *  другом аккаунте нет */
+  mcpNamesOf?: (profileExternal: string | undefined) => string[];
 }
 
 /** Worktree воркера: своя копия рабочей папки на отдельной ветке — воркер может править файлы,
@@ -93,7 +142,7 @@ export interface DelegateCaller {
 
 /** Аргументы инструмента (модель заполняет по описанию со списком аккаунтов). */
 export const delegateArgsSchema = z.object({
-  account: z.string().min(1).describe('имя аккаунта-воркера (аккаунты и их модели перечислены в описании инструмента)'),
+  account: z.string().min(1).optional().describe('аккаунт-воркер; не указан — аккаунт этой сессии (или выбранный в настройках сабагентов)'),
   prompt: z.string().min(1).describe('задача воркеру: самодостаточная, с контекстом и что вернуть'),
   model: z.string().min(1).optional().describe('модель аккаунта-воркера; нет — модель по умолчанию аккаунта'),
   name: z.string().min(1).max(80).optional().describe('короткое имя воркера для списка сессий'),
@@ -107,7 +156,7 @@ export function toolDescription(profiles: ProfileRegistry): string {
     const who = p.displayName !== undefined && p.displayName !== p.name ? `${p.displayName} — ${p.name}` : p.name;
     return p.model !== undefined ? `${who} (${p.model})` : who;
   });
-  const base = `ЕДИНСТВЕННЫЙ способ субагентов здесь: запустить сабагента-воркера (обычно на другом аккаунте). воркер — отдельная сессия проекта, в git-репозитории получает свою копию-ветку (может править файлы, не мешая родителю; итог — текст и сводка правок), вне git — работает только на чтение. Используй для объёмной механики (обзоры, поиск, черновики, правки), чтобы беречь квоту текущего аккаунта. Вызов возвращается сразу: продолжай свою работу, результат придёт в эту сессию отдельным сообщением, когда воркер закончит.`;
+  const base = `ЕДИНСТВЕННЫЙ способ субагентов здесь: запустить сабагента-воркера. Аргумент account не обязателен: без него воркер идёт под аккаунтом этой сессии (или под тем, что выбран в настройках сабагентов) — с теми же серверами (MCP) и тем же режимом разрешений, что у тебя. Другой аккаунт — только когда просили или он выбран в настройках. воркер — отдельная сессия проекта, в git-репозитории получает свою копию-ветку (может править файлы, не мешая родителю; итог — текст и сводка правок), вне git — работает только на чтение. Используй для объёмной механики (обзоры, поиск, черновики, правки). Вызов возвращается сразу: продолжай свою работу, результат придёт в эту сессию отдельным сообщением, когда воркер закончит. Если в ответе сказано, что воркеру чего-то не хватает, скажи об этом человеку прямо и дай ссылку на настройку.`;
   return list.length > 0 ? `${base}\nАккаунты (аргумент account — короткое имя): ${list.join(', ')}.` : base;
 }
 
@@ -182,11 +231,14 @@ export function waitChildResult(
   });
 }
 
-/** Проверки до создания воркера; ok.account — слаг, каким его поняли (модель могла написать displayName). */
+/**
+ * Проверки до создания воркера. ok.account — внешний слаг, каким его поняли (модель могла написать displayName);
+ * account не указан — настройка сабагентов, а та «как у родителя» (null) — аккаунт родителя.
+ */
 export function delegateValidate(
   deps: DelegateDeps,
   callerId: string,
-  account: string,
+  account?: string
 ): { ok: true; account: string } | { ok: false; error: string } {
   const caller = deps.manager.get(callerId);
   if (!caller) return { ok: false, error: 'DELEGATE_NO_CALLER: родительская сессия не найдена' };
@@ -197,11 +249,18 @@ export function delegateValidate(
     const who = deps.profiles.external(caller.profile) ?? 'этот аккаунт';
     return { ok: false, error: `DELEGATE_DISABLED: у аккаунта «${who}» делегирование выключено (Настройки → Аккаунты)` };
   }
-  const base = deps.profiles.baseName();
-  const resolved = matchAccount(deps.profiles, account);
+  // явный аккаунт — как понял вызов; иначе — что выбрано в настройках; null и там — аккаунт родителя
+  const want = account !== undefined && account.trim() !== '' ? account : deps.prefs?.get().account ?? undefined;
+  if (want === undefined) {
+    const own = deps.profiles.external(caller.profile);
+    return own === undefined ? { ok: false, error: 'UNKNOWN_PROFILE: у сервера нет аккаунтов — делегирование недоступно' } : { ok: true, account: own };
+  }
+  const resolved = matchAccount(deps.profiles, want);
   if (resolved === null) {
-    const list = [...deps.profiles.publicList().map((p) => p.displayName ?? p.name), base].join(', ');
-    return { ok: false, error: `UNKNOWN_PROFILE: аккаунта «${account}» нет. Доступны: ${list}` };
+    const base = deps.profiles.baseName();
+    const list = [...deps.profiles.publicList().map((p) => p.displayName ?? p.name), base].filter((n): n is string => typeof n === 'string').join(', ');
+    const where = account !== undefined && account.trim() !== '' ? '' : ' (выбран в настройках сабагентов — поправьте: Настройки → Окружение → Субагенты)';
+    return { ok: false, error: `UNKNOWN_PROFILE: аккаунта «${want}» нет${where}. Доступны: ${list}` };
   }
   return { ok: true, account: resolved };
 }
@@ -250,19 +309,26 @@ export async function delegateRun(
   if (!valid.ok) return { content: [{ type: 'text', text: valid.error }], isError: true };
   const account = valid.account; // слаг, каким его поняли (модель могла написать displayName)
   const caller = deps.manager.get(callerId)!;
+  const profile = deps.profiles.internal(account);
+  // тот же аккаунт, что у родителя: сравниваем внешние имена (у родителя может быть записано имя базового)
+  const own = deps.profiles.external(caller.profile);
+  const sameAccount = account === own;
 
   const childId = randomUUID();
   // git-проект → воркеру свой worktree (может править, не мешая родителю); иначе read-only в общей папке
   const git = deps.git ?? realGit;
   const wt = caller.cwd !== undefined ? await makeWorktree(git, caller.cwd, childId) : null;
+  // режим воркера в своей ветке — как у родителя (настройка сабагентов может задать другой); у родителя без
+  // явного режима — не задаём: воркер получит тот же серверный дефолт. «Авто» у родителя — «Авто» у воркера.
+  const inherit = deps.prefs?.get().mode ?? caller.permissionMode;
   const spawn: SpawnInfo & { parentSessionId?: string; editable?: boolean } = {
     ...(wt !== null || caller.cwd !== undefined ? { cwd: wt?.path ?? caller.cwd } : {}),
     ...(args.model !== undefined ? { model: args.model } : {}),
-    // worktree: правки в своей копии безопасны — правит без спроса, команды спрашивает;
-    // общая папка: 'default', write-семейство отрежет обёртка read-only на фабрике
-    permissionMode: wt !== null ? 'acceptEdits' : 'default',
+    // общая папка: 'default' — read-only держится на спросе: в «Авто» классификатор пропустил бы пишущие команды;
+    // write-семейство и там отрежет обёртка read-only на фабрике
+    ...(wt !== null ? (inherit !== undefined && inherit !== null ? { permissionMode: inherit } : {}) : { permissionMode: 'default' }),
     ...(wt !== null ? { editable: true } : {}),
-    ...(deps.profiles.internal(account) !== undefined ? { profile: deps.profiles.internal(account)! } : {}),
+    ...(profile !== undefined ? { profile } : {}),
     parentSessionId: callerId,
   };
   deps.manager.create({
@@ -284,11 +350,18 @@ export async function delegateRun(
     try { deps.manager.send(callerId, text, undefined, { internal: true }); } catch { /* родитель ушёл — итог остаётся в ленте воркера */ }
   })().catch(() => undefined);
 
-  const who = deps.profiles.external(deps.profiles.internal(account)) ?? account;
+  // другой аккаунт: чего у воркера нет из серверов родителя (MCP) — сказать явно и со ссылкой на настройку
+  const parentServers = !sameAccount && deps.mcpNamesOf ? deps.mcpNamesOf(own) : [];
+  const missing = parentServers.filter((n) => !deps.mcpNamesOf!(account).includes(n));
+  const who = deps.profiles.external(profile) ?? account;
+  const lack = missing.length > 0
+    ? `У аккаунта ${who} нет серверов родителя: ${missing.join(', ')} — воркер работает без них. Скажи об этом человеку прямо в своём ответе и дай ссылку на настройку, где это включается: [Настройки → Окружение → MCP, аккаунт «${who}»](${SETTINGS_MCP_LINK}). `
+    : '';
   return {
     content: [{
       type: 'text',
-      text: `Воркер «${args.name ?? 'сабагент'}» запущен на аккаунте ${who}${wt !== null ? ` в своей ветке ${wt.branch}` : ''} — сессия ${childId}. `
+      text: `Воркер «${args.name ?? 'сабагент'}» запущен ${sameAccount ? 'под аккаунтом этой сессии' : `на аккаунте ${who}`}${wt !== null ? ` в своей ветке ${wt.branch}` : ' — вне git: только чтение, команды с спроса'} — сессия ${childId}. `
+        + lack
         + 'Не жди его в этом ходе: продолжай свою работу. С воркером можно говорить напрямую (его сессия в списке). '
         + 'Когда он закончит, результат придёт сюда отдельным сообщением.',
     }],

@@ -13,6 +13,7 @@ import { EnvPage } from '../EnvPage';
 import { McpSettings } from '../McpSettings';
 import { ProjectsSettings } from '../ProjectsSettings';
 import { MigrateTab } from '../MigrateTab';
+import { DelegateSettings } from './DelegateSettings';
 import type { ComposerStyle } from '../../lib/composerModel';
 
 export type SettingsTab = 'servers' | 'accounts' | 'env' | 'migrate' | 'general';
@@ -97,6 +98,7 @@ export function SettingsPage({ clients, initial, composerStyle, onComposerStyle,
             {clients.get(selConn.id).status === 'live' && (
               <>
                 <div className="ui-card"><div className="ui-h"><span>MCP</span></div><McpSettings client={clients.get(selConn.id)} /></div>
+                <DelegateSettings client={clients.get(selConn.id)} />
                 <div className="ui-card"><div className="ui-h"><span>Проекты</span></div><ProjectsSettings clients={clients} envs={[selConn.id]} initialEnv={selConn.id} /></div>
               </>
             )}

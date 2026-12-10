@@ -142,12 +142,13 @@ export function sdkFactory(sess: SdkSessionOptions) {
       prompt: input as unknown as AsyncIterable<SDKUserMessage>,
       options,
     });
-    // делегирование: always_ask в режимах auto/dontAsk движок молча отвергает («is blocked…
-    // switch to another permission mode») — принудительно «спрашивать» для нашего сервера
-    // в любом режиме сессии: карточка в «Ждут тебя» вместо тихого отказа
+    // делегирование: always_ask в режимах auto/dontAsk движок молча отвергает («is blocked… switch to another
+    // permission mode») — для нашего сервера всегда задаём явный режим. «Авто» — через классификатор, как весь
+    // «Авто» сессии (10.12, владелец: «по умолчанию везде авто» — иначе каждая просьба сабагента была карточкой);
+    // прочие режимы — «спрашивать»: карточка в «Ждут тебя» вместо тихого отказа
     if (sess.mcpServers?.[DELEGATE_SERVER] !== undefined) {
       void (q as unknown as { setMcpPermissionModeOverride?: (n: string, m: 'default' | 'auto' | null) => Promise<unknown> })
-        .setMcpPermissionModeOverride?.(DELEGATE_SERVER, 'default').catch(() => undefined);
+        .setMcpPermissionModeOverride?.(DELEGATE_SERVER, sess.permissionMode === 'auto' ? 'auto' : 'default').catch(() => undefined);
     }
     // Query реализует AsyncGenerator<SDKMessage> + interrupt/close — это и есть QueryLike
     return q as unknown as QueryLike;

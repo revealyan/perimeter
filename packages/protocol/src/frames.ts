@@ -337,7 +337,7 @@ export const helloAckSchema = z.object({
 });
 export type HelloAck = z.infer<typeof helloAckSchema>;
 /** Возможности сервера, которые он объявляет в ack на hello. */
-export const HELLO_FEATURES = ['ping'] as const;
+export const HELLO_FEATURES = ['ping', 'delegate-settings'] as const;
 /** Возможности из ack на hello: пустой или битый ack — старый сервер — ни одной. */
 export function helloFeatures(data: unknown): string[] {
   const parsed = helloAckSchema.safeParse(data);
@@ -1282,6 +1282,26 @@ export const cmdMcpPreset = cmdBase.extend({ type: z.literal('cmd:mcp.preset'), 
 /** Удалить сервер у всех аккаунтов и из общего списка. ack: { results: [{ profile, ok, error? }] } */
 export const cmdMcpSharedRemove = cmdBase.extend({ type: z.literal('cmd:mcp.shared.remove'), name: mcpNameSchema });
 
+// ─── Сабагенты ──────────────────────────────────────────────────────────────
+
+/**
+ * Настройки сабагентов сервера: под каким аккаунтом и в каком режиме разрешений запускать воркера, когда в вызове
+ * не сказано явно. null — как у сессии-родителя (и его серверы, и его режим — «Авто» у родителя значит «Авто» у воркера).
+ */
+export const delegateSettingsSchema = z.object({
+  /** внешний слаг аккаунта; null — аккаунт родителя */
+  account: z.string().min(1).nullable(),
+  /** режим разрешений (acceptEdits · default · plan · auto …); null — как у родителя */
+  mode: z.string().min(1).nullable(),
+});
+export type DelegateSettings = z.infer<typeof delegateSettingsSchema>;
+/** Прочитать настройки сабагентов. ack: DelegateSettings */
+export const cmdDelegateSettings = cmdBase.extend({ type: z.literal('cmd:delegate.settings') });
+/** Изменить настройки сабагентов (переданные поля; null — «как у родителя»). ack: DelegateSettings */
+export const cmdDelegateSettingsSet = cmdBase.extend({
+  type: z.literal('cmd:delegate.settings.set'), account: z.string().min(1).nullable().optional(), mode: z.string().min(1).nullable().optional(),
+});
+
 // ─── Объединение ───────────────────────────────────────────────────────────
 
 export const CmdSchema = z.discriminatedUnion('type', [
@@ -1292,6 +1312,7 @@ export const CmdSchema = z.discriminatedUnion('type', [
   cmdProfileTokenStart, cmdProfileTokenTake,
   cmdMcpList, cmdMcpAdd, cmdMcpRemove, cmdMcpLoginStart, cmdMcpCatalogSearch,
   cmdMcpShared, cmdMcpToggle, cmdMcpSharedAdd, cmdMcpSharedRemove, cmdMcpPreset,
+  cmdDelegateSettings, cmdDelegateSettingsSet,
   cmdProjectList, cmdProjectNew, cmdProjectRename, cmdProjectDelete,
   cmdStorageSet, cmdProjectInspect, cmdProjectCreate, cmdProjectScan, cmdProjectMkdir,
   cmdSessionRename, cmdSessionArchive, cmdSessionDelete, cmdSessionExport, cmdSessionImport, cmdSysStats,
@@ -1337,6 +1358,7 @@ export const KNOWN_CMD_TYPES: readonly string[] = [
   'cmd:profile.token.start', 'cmd:profile.token.take',
   'cmd:mcp.list', 'cmd:mcp.add', 'cmd:mcp.remove', 'cmd:mcp.login.start', 'cmd:mcp.catalog.search',
   'cmd:mcp.shared', 'cmd:mcp.toggle', 'cmd:mcp.shared.add', 'cmd:mcp.shared.remove', 'cmd:mcp.preset',
+  'cmd:delegate.settings', 'cmd:delegate.settings.set',
   'cmd:project.list', 'cmd:project.new', 'cmd:project.rename', 'cmd:project.delete',
   'cmd:storage.set', 'cmd:project.inspect', 'cmd:project.create', 'cmd:project.scan', 'cmd:project.mkdir',
   'cmd:session.rename', 'cmd:session.archive', 'cmd:session.delete', 'cmd:session.export', 'cmd:session.import', 'cmd:sys.stats',

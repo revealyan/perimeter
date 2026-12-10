@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inlineTokens, parseMarkdown, safeHref } from './markdown';
+import { inlineTokens, parseMarkdown, perimeterCommand, safeHref } from './markdown';
 
 describe('parseMarkdown', () => {
   it('абзацы разделяются пустой строкой (раньше пустые строки схлопывались)', () => {
@@ -42,5 +42,23 @@ describe('safeHref', () => {
     expect(safeHref('https://x')).toBe('https://x');
     expect(safeHref('javascript:alert(1)')).toBeNull();
     expect(safeHref('file:///etc/passwd')).toBeNull();
+  });
+});
+
+describe('perimeterCommand — ссылка в настройки из текста агента', () => {
+  it('только известные вкладки настроек; якорь и запрос не мешают', () => {
+    expect(perimeterCommand('perimeter://settings/env')).toBe('settings:env');
+    expect(perimeterCommand('perimeter://settings/accounts/')).toBe('settings:accounts');
+    expect(perimeterCommand('perimeter://settings/general?account=zai#mcp')).toBe('settings:general');
+    expect(perimeterCommand('perimeter://settings/nope')).toBeNull();
+    expect(perimeterCommand('perimeter://session/delete')).toBeNull();
+    expect(perimeterCommand('perimeter://settings/env/../../x')).toBeNull();
+    expect(perimeterCommand('https://x')).toBeNull();
+  });
+  it('внешние ссылки такую схему не пропускают — открывается только внутри приложения', () => {
+    expect(safeHref('perimeter://settings/env')).toBeNull();
+  });
+  it('маркдаун разбирает такую ссылку как ссылку', () => {
+    expect(inlineTokens('[Настройки](perimeter://settings/env)')).toEqual([{ t: 'a', v: 'Настройки', href: 'perimeter://settings/env' }]);
   });
 });

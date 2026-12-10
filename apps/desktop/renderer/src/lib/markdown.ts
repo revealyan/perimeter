@@ -140,3 +140,14 @@ export function inlineTokens(text: string): InlineToken[] {
 export function safeHref(href: string): string | null {
   return /^(https?:|mailto:)/i.test(href) ? href : null;
 }
+
+const SETTINGS_TABS = ['general', 'servers', 'accounts', 'env', 'migrate'] as const;
+/**
+ * Ссылка внутрь приложения из текста агента (10.12: «не карточка, а ссылка в настройки, где это настраивается»):
+ * `perimeter://settings/env` → команда палитры «settings:env», её выполняет App по событию «perimeter:command».
+ * Только известные вкладки настроек: текст пишет модель, произвольные команды по ссылке не выполняются.
+ */
+export function perimeterCommand(href: string): string | null {
+  const m = /^perimeter:\/\/settings\/([a-z]+)\/?(?:[?#].*)?$/i.exec(href);
+  return m !== null && (SETTINGS_TABS as readonly string[]).includes(m[1]!) ? `settings:${m[1]}` : null;
+}

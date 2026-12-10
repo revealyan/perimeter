@@ -134,7 +134,7 @@ describe('протокол v1', () => {
   });
 
   it('ack на hello: features — аддитивно (без смены версии); пустой, битый или без поля ack — старый сервер, возможностей нет (07.12)', () => {
-    expect(HELLO_FEATURES).toEqual(['ping']);
+    expect(HELLO_FEATURES).toEqual(['ping', 'delegate-settings']); // возможности только прибавляются
     expect(helloAckSchema.parse({ features: ['ping'] })).toEqual({ features: ['ping'] });
     expect(helloFeatures({ features: ['ping'] })).toEqual(['ping']);
     expect(helloFeatures({ features: ['ping', 'из-будущего'] })).toEqual(['ping', 'из-будущего']); // незнакомые не роняют

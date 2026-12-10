@@ -406,7 +406,19 @@ export default function App() {
       default: if (id.startsWith('settings:')) setShowSettings(id === 'settings:new-server' ? 'add' : (id.slice(9) as SettingsTab));
     }
   };
-  const statusBar = <StatusBar client={client} session={active} tunnel={connections.get(activeEnv)?.status === 'подключён' ? 'up' : connections.get(activeEnv)?.status ?? ''} onTab={openTab} onSettings={toggleSettings} onNotes={toggleNotes} />;
+  // ссылка в настройки из текста агента (perimeter://settings/… — Markdown шлёт событие «perimeter:command»): та же
+  // палитра команд; через ref — команда видит текущее состояние, а не то, что было при подписке
+  const runRef = useRef(runCommand);
+  runRef.current = runCommand;
+  useEffect(() => {
+    const on = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      if (typeof id === 'string') runRef.current(id as CommandId);
+    };
+    window.addEventListener('perimeter:command', on);
+    return () => window.removeEventListener('perimeter:command', on);
+  }, []);
+  const statusBar =<StatusBar client={client} session={active} tunnel={connections.get(activeEnv)?.status === 'подключён' ? 'up' : connections.get(activeEnv)?.status ?? ''} onTab={openTab} onSettings={toggleSettings} onNotes={toggleNotes} />;
 
   return (
     <div className={`app ${full ? 'is-full' : ''}`}>

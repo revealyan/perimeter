@@ -671,7 +671,7 @@ describe('аудит WSS: транскрипты и профили', () => {
     // ack на hello — последним кадром рукопожатия: после event:hello, догона и карточек
     const h = await waitReply(c, 'h');
     expect(h.ok).toBe(true);
-    expect(h.data).toEqual({ features: ['ping'] });
+    expect(h.data).toEqual({ features: ['ping', 'delegate-settings'] });
     expect(c.frames.at(-1)).toMatchObject({ id: 'h', ok: true });
     // до этого от сервера пришёл только event:hello
     expect(c.frames.slice(0, -1).map((f) => ('type' in f ? f.type : f.id))).toEqual(['event:hello']);

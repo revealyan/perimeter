@@ -6,9 +6,12 @@ import type { SdkMsg, SdkUserInput } from './session/types.js';
 import { ProfileRegistry } from './profiles.js';
 import { isWriteTool, wrapReadonly } from './session/sdk.js';
 import {
-  delegateRun, delegateValidate, makeWorktree, waitChildResult, worktreeChanges, DELEGATE_TOOL, type DelegateDeps,
+  delegateRun, delegateValidate, makeWorktree, waitChildResult, worktreeChanges, DelegatePrefsStore, DELEGATE_TOOL,
+  type DelegateDeps,
 } from './delegate.js';
 import type { GitRunner } from './storage.js';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -128,11 +131,12 @@ describe('delegateRun (асинхронный: родитель не блоки�
     expect(res.content[0]!.text).toContain('запущен');
     expect(res.content[0]!.text).toContain('Не жди');
 
-    // воркер создан правильно: worktree, editable, acceptEdits, проект наследуется
+    // воркер создан правильно: worktree, editable, проект наследуется; у родителя нет явного режима — воркер
+    // получает тот же серверный дефолт, что и родитель (своего не задаём)
     const child = factoryCalls.at(-1)!;
     expect(child.sess.cwd?.replaceAll(String.fromCharCode(92), '/')).toMatch(/\/repo\/\.perimeter\/wt\/[0-9a-f]{8}$/);
     expect(child.sess.editable).toBe(true);
-    expect(child.sess.permissionMode).toBe('acceptEdits');
+    expect(child.sess.permissionMode).toBeUndefined();
     const info = manager.get(child.id);
     expect(info?.parentSessionId).toBe(parentId);
     expect(info?.agentOf).toBe(DELEGATE_TOOL);
@@ -155,6 +159,105 @@ describe('delegateRun (асинхронный: родитель не блоки�
     expect(child.sess.cwd).toBe('C:\\docs');
     expect(child.sess.editable).toBeUndefined();
     expect(child.sess.permissionMode).toBe('default');
+  });
+});
+
+describe('аккаунт и режим сабагента (10.12): без явного указания — как у родителя', () => {
+  /** git-фейк живого репо: worktree add проходит, копия чистая. */
+  const repoGit: GitRunner = async (args) => {
+    const a = args.join(' ');
+    if (a === 'rev-parse --is-inside-work-tree') return { code: 0, stdout: 'true\n', stderr: '', timedOut: false };
+    if (a === 'rev-parse --show-toplevel') return { code: 0, stdout: '/repo\n', stderr: '', timedOut: false };
+    if (a.startsWith('rev-parse --git-path')) return { code: 0, stdout: '/repo/.git/info/exclude\n', stderr: '', timedOut: false };
+    if (a.startsWith('worktree add')) return { code: 0, stdout: '', stderr: '', timedOut: false };
+    if (a === 'status --porcelain=v1') return { code: 0, stdout: '', stderr: '', timedOut: false };
+    return { code: 1, stdout: '', stderr: `нет команды: ${a}`, timedOut: false };
+  };
+
+  it('без account воркер идёт под аккаунтом родителя и в его режиме («Авто» у родителя — «Авто» у воркера)', async () => {
+    const { manager, deps, factoryCalls } = setup(workerScript, repoGit);
+    const parentId = manager.create({ name: 'главная', cwd: '/repo/app', profile: 'yan', permissionMode: 'auto', factory: queryLike(workerScript) });
+    const res = await delegateRun(deps, parentId, { prompt: 'обзор' });
+    expect(factoryCalls.at(-1)!.sess.profile).toBe(deps.profiles.internal('yan'));
+    expect(factoryCalls.at(-1)!.sess.permissionMode).toBe('auto');
+    expect(factoryCalls.at(-1)!.sess.editable).toBe(true);
+    expect(res.content[0]!.text).toContain('под аккаунтом этой сессии');
+    expect(res.content[0]!.text).not.toContain('нет серверов родителя');
+  });
+
+  it('в настройках выбран другой аккаунт — без account воркер идёт под ним, режим как у родителя; недостающие серверы — со ссылкой', async () => {
+    const { manager, deps, factoryCalls } = setup(workerScript, repoGit);
+    deps.prefs = new DelegatePrefsStore();
+    deps.prefs.set({ account: 'zai' });
+    deps.mcpNamesOf = (name) => (name === 'yan' ? ['figma', 'git'] : name === 'zai' ? ['git'] : []);
+    const parentId = manager.create({ name: 'главная', cwd: '/repo/app', profile: 'yan', permissionMode: 'auto', factory: queryLike(workerScript) });
+    const res = await delegateRun(deps, parentId, { prompt: 'обзор' });
+    expect(factoryCalls.at(-1)!.sess.profile).toBe('zai');
+    expect(factoryCalls.at(-1)!.sess.permissionMode).toBe('auto');
+    expect(res.content[0]!.text).toContain('на аккаунте zai');
+    expect(res.content[0]!.text).toContain('нет серверов родителя: figma');
+    expect(res.content[0]!.text).toContain('perimeter://settings/env');
+    // на том же аккаунте, что родитель, — серверы те же, предупреждать не о чем
+    expect(res.content[0]!.text).not.toContain('нет серверов родителя: git');
+  });
+
+  it('явный account в вызове важнее настройки', async () => {
+    const { manager, deps, factoryCalls } = setup(workerScript, repoGit);
+    deps.prefs = new DelegatePrefsStore();
+    deps.prefs.set({ account: 'zai' });
+    const parentId = manager.create({ name: 'главная', cwd: '/repo/app', profile: 'yan', factory: queryLike(workerScript) });
+    await delegateRun(deps, parentId, { account: 'yan', prompt: 'обзор' });
+    expect(factoryCalls.at(-1)!.sess.profile).toBe(deps.profiles.internal('yan'));
+  });
+
+  it('режим из настроек важнее родительского; без настройки у родителя без явного режима — серверный дефолт, как у него', async () => {
+    const { manager, deps, factoryCalls } = setup(workerScript, repoGit);
+    deps.prefs = new DelegatePrefsStore();
+    deps.prefs.set({ mode: 'acceptEdits' });
+    const loud = manager.create({ name: 'авто', cwd: '/repo/app', profile: 'yan', permissionMode: 'auto', factory: queryLike(workerScript) });
+    await delegateRun(deps, loud, { prompt: 'обзор' });
+    expect(factoryCalls.at(-1)!.sess.permissionMode).toBe('acceptEdits');
+    deps.prefs.set({ mode: null });
+    const quiet = manager.create({ name: 'тихая', cwd: '/repo/app', profile: 'yan', factory: queryLike(workerScript) });
+    await delegateRun(deps, quiet, { prompt: 'обзор' });
+    expect(factoryCalls.at(-1)!.sess.permissionMode).toBeUndefined();
+  });
+
+  it('в настройках аккаунт, которого нет, — ошибка с подсказкой, где поправить; «как у родителя» — аккаунт родителя', () => {
+    const { manager, deps } = setup();
+    deps.prefs = new DelegatePrefsStore();
+    deps.prefs.set({ account: 'ghost' });
+    const parentId = manager.create({ name: 'род', profile: 'yan', factory: queryLike(workerScript) });
+    const bad = delegateValidate(deps, parentId);
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.error).toContain('настройках сабагентов');
+    deps.prefs.set({ account: null });
+    const ok = delegateValidate(deps, parentId);
+    expect(ok.ok && ok.account).toBe('yan');
+  });
+
+  it('вне git воркер read-only: режим «спрашивать», даже если родитель в «Авто»', async () => {
+    const { manager, deps, factoryCalls } = setup(workerScript); // noGit
+    const parentId = manager.create({ name: 'главная', cwd: 'C:\\docs', profile: 'yan', permissionMode: 'auto', factory: queryLike(workerScript) });
+    const res = await delegateRun(deps, parentId, { prompt: 'обзор' });
+    expect(factoryCalls.at(-1)!.sess.editable).toBeUndefined();
+    expect(factoryCalls.at(-1)!.sess.permissionMode).toBe('default');
+    expect(res.content[0]!.text).toContain('только чтение');
+  });
+
+  it('хранилище настроек: файл читается, запись атомарная, null — «как у родителя»', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'delegate-'));
+    const file = join(dir, 'delegate.json');
+    writeFileSync(file, JSON.stringify({ account: 'zai', mode: null }));
+    const store = new DelegatePrefsStore(file);
+    expect(store.get()).toEqual({ account: 'zai', mode: null });
+    expect(store.set({ mode: 'auto' })).toEqual({ account: 'zai', mode: 'auto' });
+    expect(store.set({ account: null })).toEqual({ account: null, mode: 'auto' });
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ account: null, mode: 'auto' });
+    // битый файл — не падаем: «как у родителя»
+    writeFileSync(file, '{ не json');
+    expect(new DelegatePrefsStore(file).get()).toEqual({ account: null, mode: null });
+    expect(new DelegatePrefsStore(join(dir, 'нет-файла.json')).get()).toEqual({ account: null, mode: null });
   });
 });
 

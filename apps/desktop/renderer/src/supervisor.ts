@@ -275,6 +275,14 @@ export interface McpShared {
 
 export interface McpSharedResult { profile: string; ok: boolean; error?: string }
 
+/** Настройки сабагентов сервера: аккаунт и режим воркера по умолчанию; null — как у сессии-родителя. */
+export interface DelegateSettings { account: string | null; mode: string | null }
+function normDelegateSettings(data: unknown): DelegateSettings {
+  const d = (data ?? {}) as Partial<DelegateSettings>;
+  const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+  return { account: str(d.account), mode: str(d.mode) };
+}
+
 /** Поле установки из каталога MCP (ключ, адрес, путь…), которое заполняет человек. */
 export interface McpField {
   key: string;
@@ -582,6 +590,8 @@ export class SupervisorClient {
   sessions = new Map<string, SessionView>();
   activeId: string | null = null;
   serverVersion = '';
+  /** возможности сервера из ack на hello (пусто — старый сервер): по ним прячутся новые настройки */
+  serverFeatures: string[] = [];
   profiles: ProfileInfo[] = [];
   projects: ProjectInfo[] = [];
   /** харнесы сервера и их способности (hello.harnesses, H0.3); пусто — старый supervisor, способности из таблицы */
@@ -904,6 +914,7 @@ export class SupervisorClient {
    * 30 с и пересобирал туннель (07.12: окно обновилось, сервер ждал конца ходов). Нет features — как до пульса.
    */
   private onHelloAck(data: unknown): void {
+    this.serverFeatures = helloFeatures(data);
     if (this.environment === LOCAL) return; // pipe/loopback: канал не умирает молча
     if (helloFeatures(data).includes('ping') && this.ws?.readyState === WebSocket.OPEN) this.startPings(this.ws);
     else this.stopPings();
@@ -1692,6 +1703,18 @@ export class SupervisorClient {
   async mcpSharedRemove(name: string): Promise<McpSharedResult[]> {
     const r = await this.request({ type: 'cmd:mcp.shared.remove', name }, 300_000);
     return ((r.data as { results?: McpSharedResult[] } | undefined)?.results) ?? [];
+  }
+
+  /** Настройки сабагентов: под каким аккаунтом и в каком режиме запускать воркера, если не сказано явно (null — как у родителя). */
+  async delegateSettings(): Promise<DelegateSettings> {
+    const r = await this.request({ type: 'cmd:delegate.settings' }, 15_000);
+    return normDelegateSettings(r.data);
+  }
+
+  /** Изменить настройки сабагентов (переданные поля; null — «как у родителя»). */
+  async setDelegateSettings(patch: { account?: string | null; mode?: string | null }): Promise<DelegateSettings> {
+    const r = await this.request({ type: 'cmd:delegate.settings.set', ...patch }, 15_000);
+    return normDelegateSettings(r.data);
   }
 
   async mcpCatalogSearch(query: string): Promise<{ entries: McpCatalogEntry[]; skipped: number }> {

@@ -41,6 +41,7 @@ import { thinkingOption } from './session/sdk.js';
 import { HarnessRegistry, type HarnessRegistryLike } from './harness/registry.js';
 import type { HarnessRuntimes } from './harness/types.js';
 import { FeedJournal } from './feed/journal.js';
+import { DelegatePrefsStore } from './delegate.js';
 import { feedItemsWithTail } from './feed/items.js';
 
 /** Харнес сессии на сервере: поле реестра, нет — выводится из provider (записи до H0.3), иначе claude. */
@@ -120,6 +121,8 @@ export interface WssOptions {
   rbrowser?: RemoteBrowserManager;
   /** сжатие кадров permessage-deflate (по умолчанию вкл.; тестам можно выключить) */
   compress?: boolean;
+  /** настройки сабагентов (delegate.json): аккаунт и режим воркера по умолчанию; нет — «как у родителя», в памяти */
+  delegatePrefs?: DelegatePrefsStore;
   /** аккаунты из UI: папка аккаунтов, подмены входа и проверки ключа (тесты) */
   /** переезд: где лежат данные, которых нет в реестрах (опись cmd:migrate.inventory) */
   dataPaths?: { thinkingFile: string; rbProfileDir: string };
@@ -259,6 +262,7 @@ export class WssServer {
   private readonly feedJournal: FeedJournal | null;
   private readonly sessionIndex = new SessionIndex();
   private readonly mcpSharedFile: string | undefined;
+  private readonly delegatePrefs: DelegatePrefsStore;
   private readonly projects: ProjectStore | null;
   private readonly pool: PoolLike | null;
   private readonly modelsFetcher: WssOptions['modelsFetcher'];
@@ -365,6 +369,7 @@ export class WssServer {
     this.mcpDeps = { bin: this.logins.claudeBin, ...(opts.accounts?.mcpRun ? { run: opts.accounts.mcpRun } : {}) };
     this.catalogDeps = opts.accounts?.mcpCatalog ?? {};
     this.mcpStore = new McpSharedStore(opts.accounts?.mcpSharedFile);
+    this.delegatePrefs = opts.delegatePrefs ?? new DelegatePrefsStore();
     this.panels = new PanelService({
       // null — сессии нет; undefined — сессия без cwd
       sessionCwd: (sid) => {
@@ -1305,6 +1310,21 @@ export class WssServer {
         if (results.every((r) => r.ok)) this.mcpStore.remove(f.name);
         console.log(`[mcp] общий ${f.name}: удалён у ${results.filter((r) => r.ok).map((r) => r.profile).join(', ') || 'никого'}`);
         this.sendReply(ws, this.ack(f.id, { results }));
+        return;
+      }
+      case 'cmd:delegate.settings':
+      case 'cmd:delegate.settings.set': {
+        // режим — только из известного списка (его же предлагает селектор в настройках)
+        const MODES = ['acceptEdits', 'default', 'plan', 'auto', 'dontAsk', 'bypassPermissions'];
+        if (f.type === 'cmd:delegate.settings.set') {
+          if (f.mode !== undefined && f.mode !== null && !MODES.includes(f.mode)) {
+            this.sendReply(ws, this.err(f.id, 'BAD_MODE', `режим «${f.mode}» неизвестен; доступны: ${MODES.join(', ')}`));
+            return;
+          }
+          const next = this.delegatePrefs.set({ ...(f.account !== undefined ? { account: f.account } : {}), ...(f.mode !== undefined ? { mode: f.mode } : {}) });
+          console.log(`[delegate] настройки сабагентов: аккаунт ${next.account ?? 'как у родителя'}, режим ${next.mode ?? 'как у родителя'}`);
+        }
+        this.sendReply(ws, this.ack(f.id, this.delegatePrefs.get()));
         return;
       }
       case 'cmd:mcp.catalog.search': {

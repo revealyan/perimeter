@@ -182,6 +182,17 @@ describe('MCP через WSS', () => {
     expect((await b.call({ type: 'cmd:mcp.list', profile: 'nope' })).code).toBe('UNKNOWN_PROFILE');
   });
 
+  it('настройки сабагентов: по умолчанию «как у родителя»; режим — только из списка; hello объявляет возможность', async () => {
+    const b = await boot();
+    const hello = b.frames.find((x) => 'id' in x && x.id === 'c1') as unknown as { data?: { features?: string[] } };
+    expect(hello.data?.features).toContain('delegate-settings');
+    expect((await b.call({ type: 'cmd:delegate.settings' })).data).toEqual({ account: null, mode: null });
+    expect((await b.call({ type: 'cmd:delegate.settings.set', mode: 'auto' })).data).toEqual({ account: null, mode: 'auto' });
+    expect((await b.call({ type: 'cmd:delegate.settings.set', account: 'glm' })).data).toEqual({ account: 'glm', mode: 'auto' });
+    expect((await b.call({ type: 'cmd:delegate.settings.set', mode: 'bogus' })).code).toBe('BAD_MODE');
+    expect((await b.call({ type: 'cmd:delegate.settings.set', account: null, mode: null })).data).toEqual({ account: null, mode: null });
+  });
+
   it('общий список: строки по именам у всех аккаунтов; включить — копия (ключ аккаунта свой, если подходит); выключить; удалить у всех', async () => {
     const b = await boot();
     b.profiles.create({ name: 'glm2', configDir: join(b.dir, 'glm2'), env: { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'ZAI-KEY-888' } });
