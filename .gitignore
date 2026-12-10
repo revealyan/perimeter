@@ -19,3 +19,4 @@ docs/design/redesign/src/mix.html
 # локальное состояние агента в дереве проекта: воркеры (.perimeter/wt) и подставы стендов (.cache)
 .perimeter/
 .cache/
+__pycache__/

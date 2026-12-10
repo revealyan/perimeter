@@ -1,0 +1,24 @@
+{
+  "name": "@perimeter/web",
+  "version": "0.0.0",
+  "type": "module",
+  "private": true,
+  "description": "Perimeter v2 — веб-пульт (срез 2). Визуальный язык — «Стекло» (design/v2/ds); работает рядом с бетой.",
+  "dependencies": {
+    "@perimeter/protocol": "*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.2.1",
+    "vite": "^8.3.6"
+  },
+  "scripts": {
+    "dev": "vite dev",
+    "stand": "node scripts/stand.mjs",
+    "build": "vite build",
+    "preview": "vite preview"
+  }
+}

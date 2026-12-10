@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru" data-theme="dark" data-palette="beta">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>Perimeter</title>
+  <script>
+    // Тема и палитра — до первого кадра, чтобы не мигало: адрес (?theme=light&palette=sky), потом сохранённое, потом умолчания.
+    (function () {
+      var d = document.documentElement, q = new URLSearchParams(location.search), saved = {};
+      try { saved = JSON.parse(localStorage.getItem('perimeter:prefs') || '{}') || {}; } catch (e) {}
+      var theme = q.get('theme') || saved.theme || 'dark';
+      var palette = q.get('palette') || saved.palette || 'beta';
+      d.dataset.theme = theme === 'light' ? 'light' : 'dark';
+      d.dataset.palette = palette || 'beta';
+    })();
+  </script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

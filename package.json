@@ -16,6 +16,7 @@
     "smoke": "tsx packages/supervisor/scripts/smoke.ts",
     "supervisor": "tsx packages/supervisor/src/main.ts",
     "desktop": "npm run dev -w @perimeter/desktop",
+    "web": "npm run stand -w @perimeter/web",
     "killtest": "tsx packages/supervisor/scripts/killtest.ts",
     "bench": "tsx packages/supervisor/scripts/bench.ts",
     "build:server": "node packages/supervisor/scripts/build-server.mjs",

@@ -1,0 +1,53 @@
+/* Perimeter v2 · «Стекло» — токены: тема, палитры, геометрия (части 0 и 9 макета). Значения — зеркала токенов Figma «Стекло» (docs/design/v2/ds). Сгенерировано scripts/sync-styles.py из макета; руками не править. */
+:root{--sans:Inter,-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","Liberation Sans",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,"Liberation Mono","DejaVu Sans Mono",monospace;
+  --g-bg:#0e0e10;--g-panel:#18181a;--g-line:#2a2a2d;--g-fg:#ecebe6;--gaccent:#5ac8fa;--gaccent-ink:#06202b;
+  --side-w:332px;--col-w:372px}
+[data-theme="dark"]{color-scheme:dark;
+  --wall:#0b0b0c;--wall-2:#2a2a30;--wall-3:#19191c;
+  --side:rgba(24,24,26,.86);--side-line:rgba(255,255,255,.09);
+  --surface:rgba(30,30,32,.78);--surface-2:rgba(40,40,43,.9);--raised:rgba(58,58,62,.92);--hover:rgba(255,255,255,.06);--active:rgba(255,255,255,.09);
+  --card-a:rgba(46,46,50,.88);--card-b:rgba(28,28,30,.9);
+  --line:rgba(255,255,255,.09);--lineS:rgba(255,255,255,.17);
+  --fg:#f5f5f7;--fg2:#d1d1d6;--dim:#a1a1a6;--faint:#88888d;
+  --accent:#0a84ff;--accent-2:#5ac8fa;--accent-ink:#ffffff;--accent-soft:rgba(10,132,255,.18);--link:#5aa9ff;--btn:#0071e3;
+  --ok:#30d158;--warn:#ff9f0a;--err:#ff6962;--run:#0a84ff;
+  --code:#131315;--inline:#2c2c2e;--term:#0e0e0f;--term-fg:#d1d1d6;
+  --kw:#ff7ab2;--str:#a3e07a;--num:#ffb86c;--fn:#7cb8ff;--cm:#8e8e93;
+  --add-bg:rgba(48,209,88,.14);--add-tx:#7be394;--del-bg:rgba(255,69,58,.15);--del-tx:#ffa8a2;
+  --shadow:0 10px 30px rgba(0,0,0,.34);--shadow-lg:0 24px 70px rgba(0,0,0,.55);
+  --toast-bg:#f5f5f7;--toast-fg:#1c1c1e}
+[data-theme="light"]{color-scheme:light;
+  --wall:#dfe0e6;--wall-2:#ffffff;--wall-3:#cfd0d8;
+  --side:rgba(246,246,248,.9);--side-line:rgba(0,0,0,.09);
+  --surface:rgba(255,255,255,.8);--surface-2:rgba(255,255,255,.94);--raised:#ffffff;--hover:rgba(0,0,0,.045);--active:rgba(0,0,0,.075);
+  --card-a:rgba(255,255,255,.94);--card-b:rgba(248,248,250,.94);
+  --line:rgba(0,0,0,.09);--lineS:rgba(0,0,0,.18);
+  --fg:#1d1d1f;--fg2:#3a3a3c;--dim:#58585d;--faint:#5f5f64;
+  --accent:#0a84ff;--accent-2:#0a84ff;--accent-ink:#ffffff;--accent-soft:rgba(10,132,255,.12);--link:#005ecb;--btn:#0071e3;
+  --ok:#146829;--warn:#8a4a00;--err:#b3261e;--run:#0a84ff;
+  --code:#f0f0f2;--inline:#e6e6e9;--term:#1c1c1e;--term-fg:#e5e5ea;
+  --kw:#8e2384;--str:#22602a;--num:#8a3f1a;--fn:#2459b8;--cm:#6b6b70;
+  --add-bg:rgba(48,209,88,.18);--add-tx:#176b2c;--del-bg:rgba(255,69,58,.14);--del-tx:#8f1812;
+  --shadow:0 10px 30px rgba(0,0,0,.1);--shadow-lg:0 24px 70px rgba(0,0,0,.2);
+  --toast-bg:#1d1d1f;--toast-fg:#f5f5f7}
+[data-theme="light"] [data-theme="dark"]{color-scheme:dark}
+[data-theme="dark"][data-palette="beta"]{--wall:#0f1217;--wall-2:#232a39;--wall-3:#171c26;--side:rgba(19,21,26,.88);--card-a:rgba(40,45,58,.88);--card-b:rgba(25,28,36,.9);
+  --accent:#7c8cff;--accent-2:#a3b0ff;--btn:#7c8cff;--accent-ink:#0d1020;--link:#aab4ff;--run:#aab4ff;--logo-deep:#232a6e;--glow:rgba(124,140,255,.45)}
+[data-theme="dark"][data-palette="mint"]{--wall:#091110;--wall-2:#173631;--wall-3:#0f1f1d;--side:rgba(16,26,25,.88);--card-a:rgba(30,52,49,.88);--card-b:rgba(19,32,30,.9);
+  --accent:#3fdcc0;--accent-2:#8ff0e0;--btn:#0c7f6e;--accent-ink:#ffffff;--link:#6fe6cf;--run:#3fdcc0;--logo-deep:#06453b;--glow:rgba(63,220,192,.4)}
+[data-theme="dark"][data-palette="violet"]{--wall:#0e0c14;--wall-2:#2a2240;--wall-3:#1b1728;--side:rgba(22,20,30,.88);--card-a:rgba(44,38,62,.88);--card-b:rgba(28,24,40,.9);
+  --accent:#c084fc;--accent-2:#8b5cf6;--btn:#7c3aed;--accent-ink:#ffffff;--link:#d4a9ff;--run:#c084fc;--logo-deep:#3b1a7a;--glow:rgba(192,132,252,.4)}
+[data-theme="dark"][data-palette="sunset"]{--wall:#130e0d;--wall-2:#362320;--wall-3:#221817;--side:rgba(27,21,20,.88);--card-a:rgba(56,40,36,.88);--card-b:rgba(36,27,25,.9);
+  --accent:#ff8a5c;--accent-2:#ffc24d;--btn:#c73d16;--accent-ink:#ffffff;--link:#ffa07a;--run:#ff8a5c;--logo-deep:#7a2410;--glow:rgba(255,138,92,.4)}
+[data-theme="dark"][data-palette="rose"]{--wall:#120c10;--wall-2:#34202b;--wall-3:#21161d;--side:rgba(24,18,22,.88);--card-a:rgba(56,38,48,.88);--card-b:rgba(36,25,31,.9);
+  --accent:#ff7aa8;--accent-2:#ff9ecb;--btn:#cf2f6d;--accent-ink:#ffffff;--link:#ff95b9;--run:#ff7aa8;--logo-deep:#7a1038;--glow:rgba(255,122,168,.4)}
+[data-theme="dark"][data-palette="lime"]{--wall:#0b0f09;--wall-2:#25301a;--wall-3:#171f12;--side:rgba(18,23,15,.88);--card-a:rgba(42,54,30,.88);--card-b:rgba(27,35,20,.9);
+  --accent:#c8f05a;--accent-2:#7ddf3f;--btn:#527c00;--accent-ink:#ffffff;--link:#d2f56e;--run:#c8f05a;--logo-deep:#2f5e0a;--glow:rgba(200,240,90,.35);--ok:#3fd0c8}
+[data-theme="dark"][data-palette="graphite"]{--accent:#e5e5ea;--accent-2:#c7c7cc;--btn:#f5f5f7;--accent-ink:#1c1c1e;--link:#e5e5ea;--run:#e5e5ea;--logo-deep:#48484c;--glow:rgba(229,229,234,.25)}
+[data-theme="light"][data-palette="beta"]{--wall:#eef0f4;--wall-2:#ffffff;--wall-3:#dfe3ea;--side:rgba(240,242,246,.92);--card-a:rgba(255,255,255,.95);--card-b:rgba(246,247,250,.95);
+  --accent:#5466e8;--accent-2:#8697ff;--btn:#5466e8;--accent-ink:#ffffff;--link:#3d4fd0;--run:#5466e8;--logo-deep:#232a8c;--glow:rgba(84,102,232,.3)}
+[data-theme="light"][data-palette="mint"]{--wall:#eaf2f0;--wall-2:#ffffff;--wall-3:#d9e6e2;--side:rgba(240,246,244,.92);--card-a:rgba(255,255,255,.95);--card-b:rgba(245,249,248,.95);
+  --accent:#14c3a6;--accent-2:#6fe6cf;--btn:#0a7f6d;--accent-ink:#ffffff;--link:#077a67;--run:#0fa88f;--logo-deep:#06453b;--glow:rgba(20,195,166,.3)}
+[data-theme="light"][data-palette="sunset"]{--wall:#f4eeea;--wall-2:#ffffff;--wall-3:#eadfd8;--side:rgba(246,241,238,.92);--card-a:rgba(255,255,255,.95);--card-b:rgba(251,247,245,.95);
+  --accent:#f0703f;--accent-2:#ffb35c;--btn:#c73d16;--accent-ink:#ffffff;--link:#c2410c;--run:#e8602f;--logo-deep:#7a2410;--glow:rgba(240,112,63,.3)}

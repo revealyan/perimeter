@@ -6,5 +6,5 @@
       "@perimeter/protocol": ["packages/protocol/src/index.ts"]
     }
   },
-  "include": ["packages/*/src/**/*.ts", "apps/*/src/**/*.ts", "apps/*/renderer/src/**/*.{ts,tsx}", "vitest.config.ts"]
+  "include": ["packages/*/src/**/*.ts", "apps/*/src/**/*.{ts,tsx}", "apps/*/renderer/src/**/*.{ts,tsx}", "apps/*/vite.config.ts", "vitest.config.ts"]
 }
