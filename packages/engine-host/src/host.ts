@@ -1,0 +1,207 @@
+// Хост движков (срез 1, шаг 3): та половина supervisor'а, что держит движки сессий. Хаб (сеть, реестр, журнал)
+// — другой процесс; обновление и падение хаба сессий не обрывают. Канал между ними — protocol/host-link.ts:
+// хост — WebSocket-сервер на 127.0.0.1, хаб подключается сам и подтверждает записи по номеру источника.
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import { WebSocketServer, WebSocket } from 'ws';
+import { HOST_BATCH_MAX, hostLinkFrameSchema, type HostLinkFrame, type HostRecord, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
+import { SessionOutbox, type HostRecordDraft, type OutboxOptions } from './outbox.js';
+
+export type CommandResult = { ok: true; data?: unknown } | { ok: false; code: string; message: string; data?: unknown };
+
+/** Движок: исполняет команду клиента (реплика, ответ на карточку, стоп…) и кормит хост потоком. */
+export interface EngineDriver {
+  command(sessionId: string, frame: Record<string, unknown>): Promise<CommandResult> | CommandResult;
+}
+
+export interface HostSession {
+  readonly id: string;
+  /** сводка сессии — слова хоста: состояние, имя, модель, очередь */
+  summary: SessionSummaryWithQueueV2;
+  readonly outbox: SessionOutbox;
+}
+
+export interface EngineHostOptions {
+  port: number;
+  /** по умолчанию 127.0.0.1: хост говорит только с хабом этой машины */
+  host?: string;
+  /** общий с хабом пароль канала */
+  token: string;
+  version?: string;
+  driver: EngineDriver;
+  outbox?: OutboxOptions;
+  /** окно сборки живого батча, мс (по умолчанию 16) */
+  batchMs?: number;
+  log?: (line: string) => void;
+}
+
+const sameSecret = (a: string, b: string): boolean => {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+
+export class EngineHost {
+  /** воплощение хоста: с ним сравнивается источник записей в журнале хаба */
+  readonly hostId = randomBytes(6).toString('hex');
+  private readonly sessions = new Map<string, HostSession>();
+  private readonly wss: WebSocketServer;
+  private readonly log: (line: string) => void;
+  private readonly batchMs: number;
+  private hub: WebSocket | null = null;
+  private resumed = false;
+  private readonly dirty = new Set<string>();
+  /** по сессии — что уже отправлено живыми батчами (подтверждение — другое) */
+  private readonly sent = new Map<string, number>();
+  private timer: NodeJS.Timeout | null = null;
+  private closed = false;
+
+  constructor(private readonly o: EngineHostOptions) {
+    this.log = o.log ?? (() => {});
+    this.batchMs = o.batchMs ?? 16;
+    this.wss = new WebSocketServer({ host: o.host ?? '127.0.0.1', port: o.port, maxPayload: 64 * 1024 * 1024 });
+    this.wss.on('connection', (ws) => {
+      ws.on('message', (data) => this.onMessage(ws, data));
+      ws.on('close', () => { if (this.hub === ws) { this.hub = null; this.resumed = false; } });
+      ws.on('error', () => { /* close придёт следом */ });
+    });
+  }
+
+  async listen(): Promise<{ port: number; url: string }> {
+    await new Promise<void>((resolve, reject) => { this.wss.once('listening', () => resolve()); this.wss.once('error', reject); });
+    const port = (this.wss.address() as AddressInfo).port;
+    return { port, url: `ws://${this.o.host ?? '127.0.0.1'}:${port}` };
+  }
+
+  get connected(): boolean { return this.hub !== null && this.resumed; }
+  get buffered(): number { return [...this.sessions.values()].reduce((n, s) => n + s.outbox.size, 0); }
+
+  /* ───── от движка ───── */
+
+  open(summary: SessionSummaryWithQueueV2): HostSession {
+    const s = this.sessions.get(summary.id);
+    if (s) return s;
+    const created: HostSession = { id: summary.id, summary, outbox: new SessionOutbox(this.o.outbox) };
+    this.sessions.set(summary.id, created);
+    return created;
+  }
+
+  /** Сессии у хоста больше нет (удалена, выгружена). */
+  forget(sessionId: string): void { this.sessions.delete(sessionId); }
+
+  session(sessionId: string): HostSession | undefined { return this.sessions.get(sessionId); }
+
+  private push(sessionId: string, r: HostRecordDraft): number | undefined {
+    const s = this.sessions.get(sessionId);
+    if (!s) return undefined;
+    const n = s.outbox.push(r);
+    this.touch(sessionId);
+    return n;
+  }
+
+  /** Кадр события от движка (без конверта). */
+  event(sessionId: string, draft: Record<string, unknown>): void { this.push(sessionId, { k: 'e', draft }); }
+  /** Печать: дельта текста, размышления или ввода вызова. */
+  delta(sessionId: string, kind: 'text' | 'thinking' | 'input_json', text: string, tool?: string): void { this.push(sessionId, { k: 'd', kind, text, ...(tool ? { tool } : {}) }); }
+  /** Реплика человека: вернёт номер — по нему она снимается или помечается взятой. */
+  user(sessionId: string, text: string, o: { images?: number; clientTag?: string; internal?: boolean } = {}): number | undefined {
+    return this.push(sessionId, { k: 'u', text, ...(o.images ? { images: o.images } : {}), ...(o.clientTag ? { clientTag: o.clientTag } : {}), ...(o.internal ? { internal: true } : {}) });
+  }
+  userStatus(sessionId: string, ref: number, status: 'sent' | 'dropped'): void { this.push(sessionId, { k: 'q', ref, status }); }
+  /** Сводка сессии изменилась (состояние, имя, очередь): хаб и клиенты узнают в порядке потока. */
+  meta(sessionId: string, patch: Partial<Omit<SessionSummaryWithQueueV2, 'id'>>): void {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    s.summary = { ...s.summary, ...patch } as SessionSummaryWithQueueV2;
+    this.push(sessionId, { k: 'm', session: s.summary });
+  }
+
+  private touch(sessionId: string): void {
+    this.dirty.add(sessionId);
+    if (!this.resumed || this.timer !== null) return;
+    this.timer = setTimeout(() => { this.timer = null; this.flush(); }, this.batchMs);
+    this.timer.unref?.();
+  }
+
+  private flush(): void {
+    if (!this.hub || !this.resumed) return;
+    for (const sid of this.dirty) {
+      const s = this.sessions.get(sid);
+      if (!s) continue;
+      const items = s.outbox.after(this.sent.get(sid) ?? -1);
+      if (items.length === 0) continue;
+      this.send({ v: 1, ts: Date.now(), type: 'host.batch', sessionId: sid, live: true, items });
+      this.sent.set(sid, items[items.length - 1]!.n);
+    }
+    this.dirty.clear();
+  }
+
+  /* ───── от хаба ───── */
+
+  private onMessage(ws: WebSocket, data: WebSocket.RawData): void {
+    let frame: HostLinkFrame;
+    try { frame = hostLinkFrameSchema.parse(JSON.parse(data.toString())); } catch { return; /* битый кадр канала — молча */ }
+    switch (frame.type) {
+      case 'hub.hello': return this.attach(ws, frame.token);
+      case 'hub.resume': return this.resume(frame.cursors);
+      case 'hub.ack': this.sessions.get(frame.sessionId)?.outbox.ack(frame.n); return;
+      case 'hub.command': {
+        if (ws !== this.hub) return;
+        const sessionId = String(frame.frame['sessionId'] ?? '');
+        void Promise.resolve()
+          .then(() => this.o.driver.command(sessionId, frame.frame))
+          .then(
+            (r) => this.send({ v: 1, ts: Date.now(), type: 'host.reply', id: frame.id, ...r }),
+            (e: unknown) => this.send({ v: 1, ts: Date.now(), type: 'host.reply', id: frame.id, ok: false, code: 'INTERNAL', message: String(e).slice(0, 1800) }),
+          );
+        return;
+      }
+      default: return;
+    }
+  }
+
+  /** Хаб представился: сверяем пароль, показываем живые сессии; поток пойдёт после hub.resume. */
+  private attach(ws: WebSocket, token: string): void {
+    if (!sameSecret(token, this.o.token)) {
+      this.log(`[host] хаб с чужим паролем канала — соединение закрыто (4401)`);
+      ws.close(4401, 'bad token');
+      return;
+    }
+    if (this.hub && this.hub !== ws) this.hub.close(4401, 'replaced');
+    this.hub = ws;
+    this.resumed = false;
+    this.sent.clear();
+    this.send({
+      v: 1, ts: Date.now(), type: 'host.attach', hostId: this.hostId, version: this.o.version ?? '0.0.0',
+      sessions: [...this.sessions.values()].map((s) => ({ session: s.summary, ...(s.outbox.oldestN !== null ? { buffered: s.outbox.oldestN } : {}) })),
+    });
+  }
+
+  /** Хаб показал журналы: шлём каждой сессии то, чего в них нет, старое — раньше живого. */
+  private resume(cursors: Record<string, number>): void {
+    if (!this.hub) return;
+    for (const s of this.sessions.values()) {
+      const backlog = s.outbox.after(cursors[s.id] ?? -1);
+      const last = backlog.length ? backlog[backlog.length - 1]!.n : -1;
+      for (let at = 0; at < backlog.length; at += HOST_BATCH_MAX) {
+        const items = backlog.slice(at, at + HOST_BATCH_MAX);
+        this.send({ v: 1, ts: Date.now(), type: 'host.batch', sessionId: s.id, live: at + HOST_BATCH_MAX >= backlog.length, items });
+      }
+      this.sent.set(s.id, last);
+    }
+    this.resumed = true;
+    this.flush();
+  }
+
+  private send(frame: HostLinkFrame): void {
+    if (this.hub && this.hub.readyState === WebSocket.OPEN) this.hub.send(JSON.stringify(frame));
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.hub?.close(4405, 'shutdown');
+    await new Promise<void>((resolve) => { this.wss.close(() => resolve()); });
+  }
+}

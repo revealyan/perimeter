@@ -60,6 +60,9 @@ export class SessionStream {
   private next: number;
   /** кадры висящих карточек — текущим фактом после подписки (с исходным seq) и перевыпуском уровню 1 */
   private readonly cards = new Map<string, Event>();
+  /** источник последней журнальной записи (`<хост>:<n>`) и номера реплик — по ним хост движков возобновляет поток */
+  private lastX: string | null = null;
+  private readonly sourceItems = new Map<number, string>();
   private readonly now: () => number;
   private readonly clients = new Map<string, HubClient>();
   private readonly subs = new Map<string, SubscribeMode>();
@@ -100,6 +103,19 @@ export class SessionStream {
   pendingCards(): Event[] { return [...this.cards.values()]; }
   /** самый старый seq в ринге; null — ринг пуст (рестарт или событий не было) */
   ringOldestSeq(): number | null { return this.ring.length ? this.ring[0]!.seq : null; }
+  /** Последний номер источника этого воплощения хоста, что уже в журнале; нет — undefined (хост шлёт всё). */
+  sourceCursor(hostId: string): number | undefined {
+    if (this.lastX === null) return undefined;
+    const at = this.lastX.lastIndexOf(':');
+    return this.lastX.slice(0, at) === hostId ? Number(this.lastX.slice(at + 1)) : undefined;
+  }
+  /** Буфер хоста не влез: события до сюда потеряны — дыра в журнале, курсоры ниже получают снапшот. */
+  markHole(x?: string): number {
+    const seq = this.take();
+    this.write({ t: 'e', seq, ts: this.now(), f: { type: 'event:feed.hole' }, ...(x ? { x } : {}) });
+    this.journalState = { ...this.journalState, hole: seq };
+    return seq;
+  }
   partial(): FeedPartial | null { return this.projector.partial(); }
 
   /**
@@ -125,14 +141,14 @@ export class SessionStream {
   /* ───── от движка ───── */
 
   /** Кадр потока от движка. Схема проверяется до выдачи номера: отвергнутый кадр дыры не оставляет. */
-  emit(draft: Draft): EmitResult {
+  emit(draft: Draft, x?: string): EmitResult {
     const ts = this.now();
     const panel = PANEL_TYPES.some((p) => draft.type.startsWith(p));
     const full = panel ? draft : this.card(draft, ts);
     const candidate = panel ? { v: ENVELOPE, ts, seq: 0, ...full } : { v: ENVELOPE, ts, sessionId: this.sessionId, seq: this.next, ...full };
     // карточка — формой v2: добавки харнесов (kind, title, options…) не вырезаются; уровень 1 их отбросит сам
     const parsed = draft.type === 'event:permission.request' ? eventPermissionRequestV2.safeParse(candidate) : EventSchema.safeParse(candidate);
-    if (parsed.success) return this.publish(parsed.data as unknown as Event);
+    if (parsed.success) return this.publish(parsed.data as unknown as Event, x);
     const error: Draft = { type: 'event:error', code: 'FRAME_SCHEMA', message: `кадр не прошёл схему: ${draft.type}: ${parsed.error.message.slice(0, 300)}` };
     const fixed = EventSchema.safeParse({ v: ENVELOPE, ts, sessionId: this.sessionId, seq: this.next, ...error });
     if (fixed.success) this.publish(fixed.data as Event);
@@ -172,28 +188,35 @@ export class SessionStream {
   }
 
   /** Реплика человека: событие потока со своим seq, элемент user и запись журнала с тем же id. */
-  user(text: string, o: { images?: number; clientTag?: string; internal?: boolean } = {}): { seq: number; itemId: string } {
+  user(text: string, o: { images?: number; clientTag?: string; internal?: boolean; x?: string } = {}): { seq: number; itemId: string } {
     const seq = this.take();
     const ts = this.now();
     const itemId = `b${seq}`;
     const effect = this.projector.user({ id: itemId, v: 1 }, seq, ts, text, { images: o.images, internal: o.internal });
     if (text.length > FEED_TEXT_MAX) this.keepFull(itemId, { text });
-    this.write({ t: 'u', seq, ts, text, ...(o.images !== undefined ? { images: o.images } : {}), ...(o.clientTag ? { clientTag: o.clientTag } : {}), ...(o.internal ? { internal: true } : {}), iv: { id: itemId, v: 1 } });
+    this.write({ t: 'u', seq, ts, text, ...(o.images !== undefined ? { images: o.images } : {}), ...(o.clientTag ? { clientTag: o.clientTag } : {}), ...(o.internal ? { internal: true } : {}), iv: { id: itemId, v: 1 }, ...(o.x ? { x: o.x } : {}) });
+    if (o.x) this.rememberSource(o.x, itemId);
     this.routeItem(ts, seq, effect);
     return { seq, itemId };
   }
 
   /** Реплика взята агентом или снята из очереди: новая версия элемента, в журнале — служебная запись. */
-  userStatus(itemId: string, status: 'sent' | 'dropped'): Effect | null {
+  userStatus(itemId: string, status: 'sent' | 'dropped', x?: string): Effect | null {
     const cur = this.projector.get(itemId);
     if (!cur || cur.kind !== 'user') return null;
     const seq = this.take();
     const ts = this.now();
     const ref: ItemRef = { id: itemId, v: cur.v + 1 };
     const effect = this.projector.userStatus(ref, seq, status);
-    this.write({ t: 'e', seq, ts, f: { type: 'event:queue.status', itemId, status }, iv: ref });
+    this.write({ t: 'e', seq, ts, f: { type: 'event:queue.status', itemId, status }, iv: ref, ...(x ? { x } : {}) });
     this.routeItem(ts, seq, effect);
     return effect;
+  }
+
+  /** Реплика по номеру источника (хост знает n, а не id элемента) взята агентом или снята. */
+  userStatusBySource(ref: number, status: 'sent' | 'dropped', x?: string): Effect | null {
+    const itemId = this.sourceItems.get(ref);
+    return itemId === undefined ? null : this.userStatus(itemId, status, x);
   }
 
   /** Несброшенное — наружу (остановка хаба). */
@@ -280,7 +303,7 @@ export class SessionStream {
     return seq;
   }
 
-  private publish(frame: Event): EmitResult {
+  private publish(frame: Event, x?: string): EmitResult {
     if (PANEL_TYPES.some((p) => frame.type.startsWith(p))) {
       for (const c of this.clients.values()) c.send(frame);
       return { ok: true, seq: 0 };
@@ -293,7 +316,7 @@ export class SessionStream {
     this.trimRing();
     const effect = this.projector.apply(frame);
     const ref = effect.item ? { id: effect.item.id, v: effect.item.v } : undefined;
-    if (journaled(frame.type)) this.write({ t: 'e', seq: frame.seq, ts: frame.ts, f: frame, ...(ref ? { iv: ref } : {}) });
+    if (journaled(frame.type)) this.write({ t: 'e', seq: frame.seq, ts: frame.ts, f: frame, ...(ref ? { iv: ref } : {}), ...(x ? { x } : {}) });
     if (effect.item) {
       if (effect.full) this.keepFull(effect.item.id, effect.full);
       this.shrink(effect);
@@ -323,8 +346,16 @@ export class SessionStream {
     this.fulls.set(id, next);
   }
 
+  private rememberSource(x: string, itemId?: string): void {
+    this.lastX = x;
+    const at = x.lastIndexOf(':');
+    const n = Number(x.slice(at + 1));
+    if (itemId !== undefined && Number.isSafeInteger(n)) this.sourceItems.set(n, itemId);
+  }
+
   private write(rec: JournalRecord): void {
     appendJournal(this.o.feedsDir, this.sessionId, rec);
+    if (rec.x) this.lastX = rec.x;
     // журнал мог отсутствовать на момент старта — теперь он есть и начинается с этой записи
     if (this.journalState.firstSeq === null) this.journalState = { ...this.journalState, firstSeq: rec.seq, ok: true };
     this.journal.push(rec.iv ? { seq: rec.seq, iv: rec.iv } : { seq: rec.seq });
@@ -332,8 +363,10 @@ export class SessionStream {
 
   /** Журнал на диске → проекция: те же id и версии, что до рестарта (инвариант 9). */
   private replay(rec: JournalRecord): void {
+    if (rec.x) this.lastX = rec.x;
     if (rec.t === 'e') {
       const f = rec.f as { type: string } & Record<string, unknown>;
+      if (f.type === 'event:feed.hole') { this.journalState = { ...this.journalState, hole: rec.seq }; return; }
       if (f.type === 'event:queue.status') { this.projector.userStatus(rec.iv ?? { id: `b${rec.seq}`, v: 1 }, rec.seq, f['status'] as 'sent' | 'dropped'); return; }
       if (f.type === 'event:permission.request') { this.pending.set(String(f['requestId']), rec.seq); this.cards.set(String(f['requestId']), f as unknown as Event); }
       if (f.type === 'event:permission.result') { this.pending.delete(String(f['requestId'])); this.cards.delete(String(f['requestId'])); }
@@ -341,7 +374,9 @@ export class SessionStream {
       return;
     }
     const status = rec.status === 'sent' || rec.status === 'dropped' ? rec.status : 'queued';
-    this.projector.user(rec.iv ?? { id: `b${rec.seq}`, v: 1 }, rec.seq, rec.ts, rec.text, { images: rec.images, internal: rec.internal, status });
+    const itemId = rec.iv?.id ?? `b${rec.seq}`;
+    if (rec.x) this.rememberSource(rec.x, itemId);
+    this.projector.user({ id: itemId, v: rec.iv?.v ?? 1 }, rec.seq, rec.ts, rec.text, { images: rec.images, internal: rec.internal, status });
   }
 
   /** Догон из журнала: каждый изменившийся элемент один раз, с итоговой версией; дельт в окне догона нет. */

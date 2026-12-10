@@ -1,0 +1,63 @@
+// Внутренний канал «хост движков ↔ хаб» (срез 1, шаг 3): не клиентский протокол, в спецификации его нет.
+//
+// Хост держит движки и счётчик источника — номер n по каждой сессии, по порядку; каждая запись потока (кадр
+// движка, печать, реплика человека, сводка) уходит хабу с этим номером. Хаб — арбитр seq и писатель журнала
+// (§7.2, §14.2 вопрос 5): применяет записи по порядку, номер источника кладёт в журнал (`x`) и подтверждает
+// по n. Хаба нет — записи ждут в буфере хоста; хаб вернулся (пусть другой воплощение) — хост шлёт после
+// курсора из журнала, ничего не теряя и не удваивая. Не влезло в буфер — запись gap: у сессии hole.
+//
+// Транспорт: WebSocket на 127.0.0.1, хост — сервер, хаб — клиент (переподключается сам). Пароль общий.
+import { z } from 'zod';
+import { sessionSummaryWithQueueSchemaV2 } from './frames.v2.js';
+
+const base = z.object({ v: z.literal(1), ts: z.number().int().nonnegative() });
+const sid = z.string().min(1).max(80);
+const n = z.number().int().positive();
+const id = z.string().min(1).max(80);
+
+/** Запись потока сессии. n — номер источника: растёт по сессии, в журнале — `x`. */
+export const hostRecordSchema = z.discriminatedUnion('k', [
+  /** кадр события от движка (без конверта: seq, ts, sessionId навешивает хаб) */
+  z.object({ n, k: z.literal('e'), draft: z.record(z.unknown()) }),
+  /** печать: дельта текста, размышления или ввода вызова */
+  z.object({ n, k: z.literal('d'), kind: z.enum(['text', 'thinking', 'input_json']), text: z.string(), tool: z.string().min(1).max(200).optional() }),
+  /** реплика человека: элемент user и запись журнала с одним id */
+  z.object({ n, k: z.literal('u'), text: z.string(), images: n.optional(), clientTag: z.string().min(1).max(80).optional(), internal: z.boolean().optional() }),
+  /** реплика взята агентом или снята из очереди; ref — номер записи u */
+  z.object({ n, k: z.literal('q'), ref: n, status: z.enum(['sent', 'dropped']) }),
+  /** сводка сессии (реестр): состояние, имя, модель, очередь */
+  z.object({ n, k: z.literal('m'), session: sessionSummaryWithQueueSchemaV2 }),
+  /** буфер хоста переполнился: события до этой записи потеряны — у сессии hole */
+  z.object({ n, k: z.literal('gap') }),
+]);
+export type HostRecord = z.infer<typeof hostRecordSchema>;
+
+export const hostLinkFrameSchema = z.discriminatedUnion('type', [
+  base.extend({ type: z.literal('hub.hello'), token: z.string().min(1).max(400), version: z.string().max(80) }),
+  /** хаб знает журнал: по каждой сессии — последний номер источника, который в нём есть (для этого воплощения хоста) */
+  base.extend({ type: z.literal('hub.resume'), cursors: z.record(sid, n) }),
+  base.extend({ type: z.literal('hub.command'), id, frame: z.record(z.unknown()) }),
+  /** записи по n включительно применены и в журнале */
+  base.extend({ type: z.literal('hub.ack'), sessionId: sid, n }),
+  base.extend({
+    type: z.literal('host.attach'),
+    hostId: z.string().min(1).max(40),
+    version: z.string().max(80),
+    /** живые сессии хоста: сводка и первый номер, ещё ждущий в буфере */
+    sessions: z.array(z.object({ session: sessionSummaryWithQueueSchemaV2, buffered: n.optional() })),
+  }),
+  /** записи сессии по порядку; live — буфер исчерпан, дальше пойдёт сразу */
+  base.extend({ type: z.literal('host.batch'), sessionId: sid, live: z.boolean(), items: z.array(hostRecordSchema).max(2000) }),
+  base.extend({ type: z.literal('host.reply'), id, ok: z.boolean(), data: z.unknown().optional(), code: z.string().max(80).optional(), message: z.string().max(2000).optional() }),
+]);
+export type HostLinkFrame = z.infer<typeof hostLinkFrameSchema>;
+
+export const HOST_LINK_ERRORS = {
+  /** хоста нет — команда движку не исполнит никто */
+  HOST_UNAVAILABLE: 'HOST_UNAVAILABLE',
+  /** хост взял команду и не ответил вовремя */
+  HOST_TIMEOUT: 'HOST_TIMEOUT',
+} as const;
+
+/** Сколько записей одним кадром: столько же вмещает буферный кадр host.batch. */
+export const HOST_BATCH_MAX = 2000;

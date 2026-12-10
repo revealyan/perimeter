@@ -4,7 +4,7 @@
 import {
   ENVELOPE_VERSION, FEED_QUEUE_TEXT_MAX, HELLO_FEATURES, PROTOCOL_LEVEL, SERVER_FEATURES, SUBSCRIPTION_MAX,
   negotiateLevel, parseFrame, parseFrameV2,
-  type CmdHello, type QueuedMessage, type SessionSummaryV2, type SubscribeMode,
+  type CmdHello, type SessionSummaryV2, type SubscribeMode,
 } from '@perimeter/protocol';
 import { SessionStream, type Draft, type EmitResult, type HubClient } from './stream.js';
 import type { Effect } from './projector.js';
@@ -18,8 +18,8 @@ export type ReplyData = { ok: true; data?: unknown } | { ok: false; code: string
 export interface SessionRegistry {
   summary(sessionId: string): SessionSummaryV2 | undefined;
   list(): SessionSummaryV2[];
-  /** очередь в форме v1 (картинки base64); нет сессии — undefined */
-  queue(sessionId: string): QueuedMessage[] | undefined;
+  /** очередь сессии — в форме v1 (картинки base64) или v2 (числом): queueFor приводит к уровню соединения */
+  queue(sessionId: string): ReadonlyArray<Record<string, unknown>> | undefined;
   /** lastSeq, переживший kill -9 (реестр мог уйти вперёд журнала); нет — undefined */
   lastSeq(sessionId: string): number | undefined;
   /** профили аккаунтов для cmd:profile.list и hello уровня 1 */
@@ -54,17 +54,24 @@ const fail = (ts: number, id: string, code: string, message: string, data?: unkn
 /** Кадр тяжелее лимита с этой командой — не ошибка: картинки с репликой едут в кадре (§10.1). */
 export function isBulky(type: unknown): boolean { return BULKY_COMMANDS.includes(type as string); }
 
-/** Форма очереди зависит от уровня соединения (§12.1): уровню 2 — картинки числом и превью текста. */
-export function queueFor(level: 1 | 2, queue: QueuedMessage[] | undefined): Record<string, unknown>[] | undefined {
+/**
+ * Форма очереди зависит от уровня соединения (§12.1): уровню 2 — картинки числом и превью текста; уровню 1 —
+ * как в v1, с base64 (у хоста v2 картинок в очереди нет — старое окно увидит реплику без счётчика картинок).
+ */
+export function queueFor(level: 1 | 2, queue: ReadonlyArray<Record<string, unknown>> | undefined): Record<string, unknown>[] | undefined {
   if (!queue) return undefined;
-  if (level === 1) return queue;
-  return queue.map((q) => ({
-    id: q.id,
-    text: q.text.length > FEED_QUEUE_TEXT_MAX ? q.text.slice(0, FEED_QUEUE_TEXT_MAX) : q.text,
-    ...(q.text.length > FEED_QUEUE_TEXT_MAX ? { truncated: true } : {}),
-    ts: q.ts, sent: q.sent,
-    ...(q.images?.length ? { images: q.images.length } : {}),
-  }));
+  if (level === 1) return queue.map((q) => { const { images, truncated: _t, ...rest } = q; return Array.isArray(images) ? { ...rest, images } : rest; });
+  return queue.map((q) => {
+    const text = String(q['text'] ?? '');
+    const images = q['images'];
+    const count = Array.isArray(images) ? images.length : typeof images === 'number' ? images : 0;
+    return {
+      id: q['id'], ts: q['ts'], sent: q['sent'],
+      text: text.length > FEED_QUEUE_TEXT_MAX ? text.slice(0, FEED_QUEUE_TEXT_MAX) : text,
+      ...(text.length > FEED_QUEUE_TEXT_MAX ? { truncated: true } : {}),
+      ...(count > 0 ? { images: count } : {}),
+    };
+  });
 }
 
 export class Hub {

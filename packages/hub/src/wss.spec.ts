@@ -715,7 +715,10 @@ describe('доступ, лимиты, ошибки', () => {
 describe('очередь на проводе', () => {
   it('очередь по уровню: уровню 1 — как в v1, с base64; уровню 2 — картинки числом и превью текста', () => {
     const q: QueuedMessage[] = [{ id: 'q1', text: 'коротко', ts: 5, sent: false, images: ['AAAA'] }, { id: 'q2', text: 'д'.repeat(2000), ts: 6, sent: true }];
-    expect(queueFor(1, q)).toBe(q);
+    expect(queueFor(1, q)).toEqual(q);
+    // очередь словами хоста v2 (числом): старому окну — без счётчика, число его схему уронило бы
+    expect(queueFor(1, [{ id: 'q3', text: 'х', ts: 7, sent: false, images: 2, truncated: true }])).toEqual([{ id: 'q3', text: 'х', ts: 7, sent: false }]);
+    expect(queueFor(2, [{ id: 'q3', text: 'х', ts: 7, sent: false, images: 2 }])).toEqual([{ id: 'q3', text: 'х', ts: 7, sent: false, images: 2 }]);
     const v2 = queueFor(2, q)!;
     expect(v2).toEqual([{ id: 'q1', text: 'коротко', ts: 5, sent: false, images: 1 }, { id: 'q2', text: 'д'.repeat(FEED_QUEUE_TEXT_MAX), truncated: true, ts: 6, sent: true }]);
     expect(queuedMessageSchemaV2.array().safeParse(v2).success).toBe(true);

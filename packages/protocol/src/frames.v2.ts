@@ -685,6 +685,9 @@ export const JOURNAL_RECORD_MAX_BYTES = 256 * 1024;
  * запись; спецификация §14.2, вопрос 10).
  */
 const itemRefSchema = z.object({ id: itemIdSchema, v: int });
+/** Откуда запись пришла: номер по счётчику хоста движков в его текущем воплощении (host-link.ts). */
+const sourceRefSchema = z.string().regex(/^[A-Za-z0-9_-]{1,40}:\d{1,12}$/, 'источник записи: <id хоста>:<n>');
+export type SourceRef = z.infer<typeof sourceRefSchema>;
 
 export const journalRecordSchema = z.discriminatedUnion('t', [
   z.object({
@@ -694,6 +697,8 @@ export const journalRecordSchema = z.discriminatedUnion('t', [
     /** кадр события, как он ушёл в поток (проверен схемой v1 до выдачи seq) */
     f: z.object({ type: z.string().min(1) }).passthrough(),
     iv: itemRefSchema.optional(),
+    /** источник записи: `<id хоста движков>:<n>` — по нему хост после обрыва знает, что уже в журнале */
+    x: sourceRefSchema.optional(),
   }),
   z.object({
     t: z.literal('u'),
@@ -703,6 +708,7 @@ export const journalRecordSchema = z.discriminatedUnion('t', [
     images: int.optional(),
     clientTag: z.string().min(1).max(80).optional(),
     internal: z.boolean().optional(),
+    x: sourceRefSchema.optional(),
     status: z.enum(['queued', 'sent', 'dropped']).optional(),
     iv: itemRefSchema.optional(),
   }),

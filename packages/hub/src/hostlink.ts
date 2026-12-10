@@ -1,0 +1,210 @@
+// Канал к хосту движков (срез 1, шаг 3), сторона хаба. Хаб подключается к хосту сам (protocol/host-link.ts),
+// применяет записи потока к журналам сессий по номеру источника и подтверждает их: хаб — арбитр seq и писатель
+// журнала (§7.2, §14.2 вопрос 5), хост — источник событий. Реестр сессий — зеркало слов хоста: сводки и очереди
+// приходят записями m и списком attach, lastSeq хаб запоминает сам.
+import { WebSocket } from 'ws';
+import {
+  HOST_LINK_ERRORS, hostLinkFrameSchema,
+  type HostLinkFrame, type HostRecord, type SessionSummaryWithQueueV2,
+} from '@perimeter/protocol';
+import { Hub, type Dispatch, type ReplyData, type SessionRegistry } from './hub.js';
+import { startHubServer, type HubServer, type HubServerOptions } from './wss.js';
+import type { Draft } from './stream.js';
+
+/** Реестр сессий хаба: сводки и очереди — слова хоста, seq — счётчик самого хаба. */
+export class HostRegistry implements SessionRegistry {
+  readonly sessions = new Map<string, SessionSummaryWithQueueV2>();
+  readonly seqs = new Map<string, number>();
+  summary(sessionId: string) { return this.sessions.get(sessionId); }
+  list() { return [...this.sessions.values()]; }
+  queue(sessionId: string) { return this.sessions.get(sessionId)?.queue; }
+  lastSeq(sessionId: string) { return this.seqs.get(sessionId); }
+}
+
+export interface HostLinkOptions {
+  url: string;
+  token: string;
+  version: string;
+  registry: HostRegistry;
+  /** пауза перед переподключением: от и до, с ростом по прогрессии (по умолчанию 100–3000 мс) */
+  retryMs?: [number, number];
+  /** подтверждать записи хосту; false — только для теста потери подтверждений */
+  ack?: boolean;
+  /** сколько ждать ответа хоста на команду, мс (по умолчанию 30 000) */
+  commandTimeoutMs?: number;
+  log?: (line: string) => void;
+}
+
+const RETRY: [number, number] = [100, 3000];
+const COMMAND_TIMEOUT_MS = 30_000;
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+interface Pending { resolve: (r: ReplyData) => void; timer: NodeJS.Timeout }
+
+export class HostLink {
+  private ws: WebSocket | null = null;
+  private hostId = '';
+  private resumed = false;
+  private stopped = true;
+  private attempt = 0;
+  private nextId = 0;
+  private readonly pending = new Map<string, Pending>();
+  /** по сессии — последний применённый номер источника (в памяти): запись не применяется дважды */
+  private readonly applied = new Map<string, number>();
+  private readonly retry: [number, number];
+  private readonly log: (line: string) => void;
+
+  constructor(private readonly hub: Hub, private readonly o: HostLinkOptions) {
+    this.retry = o.retryMs ?? RETRY;
+    this.log = o.log ?? (() => {});
+  }
+
+  /** Рукопожатие с хостом пройдено: команды исполняются, поток идёт. */
+  get connected(): boolean { return this.ws !== null && this.resumed; }
+
+  start(): void {
+    if (!this.stopped) return;
+    this.stopped = false;
+    void this.connect();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.ws?.close(4405, 'shutdown');
+    this.ws = null;
+    this.resumed = false;
+    this.failPending(HOST_LINK_ERRORS.HOST_UNAVAILABLE, 'хаб останавливается');
+  }
+
+  /** Команда клиента — хосту; хоста нет или он молчит — честная ошибка, команда не теряется молча. */
+  readonly dispatch: Dispatch = (frame): Promise<ReplyData> => {
+    if (!this.connected || !this.ws) return Promise.resolve({ ok: false, code: HOST_LINK_ERRORS.HOST_UNAVAILABLE, message: 'хост движков не подключён' });
+    return new Promise<ReplyData>((resolve) => {
+      const id = `h${++this.nextId}`;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        resolve({ ok: false, code: HOST_LINK_ERRORS.HOST_TIMEOUT, message: 'хост не ответил на команду' });
+      }, this.o.commandTimeoutMs ?? COMMAND_TIMEOUT_MS);
+      this.pending.set(id, { resolve, timer });
+      this.ws!.send(JSON.stringify({ v: 1, ts: Date.now(), type: 'hub.command', id, frame }));
+    });
+  };
+
+  private async connect(): Promise<void> {
+    while (!this.stopped) {
+      try {
+        const ws = new WebSocket(this.o.url, { handshakeTimeout: 3000 });
+        await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
+        this.ws = ws;
+        this.resumed = false;
+        this.attempt = 0;
+        ws.on('message', (data) => this.onFrame(data.toString()));
+        ws.on('error', () => { /* close придёт следом */ });
+        ws.on('close', () => {
+          if (this.ws !== ws) return;
+          this.ws = null;
+          this.resumed = false;
+          this.failPending(HOST_LINK_ERRORS.HOST_UNAVAILABLE, 'связь с хостом оборвалась');
+          if (!this.stopped) setTimeout(() => void this.connect(), this.retry[0]).unref?.();
+        });
+        ws.send(JSON.stringify({ v: 1, ts: Date.now(), type: 'hub.hello', token: this.o.token, version: this.o.version }));
+        this.log('[hub] связь с хостом движков установлена');
+        return;
+      } catch {
+        this.attempt++;
+        await sleep(Math.min(this.retry[0] * 2 ** this.attempt, this.retry[1]));
+      }
+    }
+  }
+
+  private onFrame(raw: string): void {
+    let frame: HostLinkFrame;
+    try { frame = hostLinkFrameSchema.parse(JSON.parse(raw)); } catch { return; /* битый кадр канала — молча */ }
+    switch (frame.type) {
+      case 'host.attach': return this.attached(frame.hostId, frame.sessions);
+      case 'host.batch': {
+        const n = this.apply(frame.sessionId, frame.items, frame.live);
+        if (this.o.ack !== false && n >= 0) this.send({ v: 1, ts: Date.now(), type: 'hub.ack', sessionId: frame.sessionId, n });
+        return;
+      }
+      case 'host.reply': {
+        const p = this.pending.get(frame.id);
+        if (!p) return;
+        clearTimeout(p.timer);
+        this.pending.delete(frame.id);
+        p.resolve(frame.ok ? { ok: true, data: frame.data } : { ok: false, code: frame.code ?? 'INTERNAL', message: frame.message ?? '', data: frame.data });
+        return;
+      }
+      default: return;
+    }
+  }
+
+  /** Хост показал живые сессии: сводки — в реестр, хосту — курсоры из наших журналов. */
+  private attached(hostId: string, sessions: Array<{ session: SessionSummaryWithQueueV2; buffered?: number }>): void {
+    this.hostId = hostId;
+    const cursors: Record<string, number> = {};
+    for (const s of sessions) {
+      this.o.registry.sessions.set(s.session.id, s.session);
+      const cursor = this.hub.stream(s.session.id).sourceCursor(hostId);
+      if (cursor !== undefined) cursors[s.session.id] = cursor;
+    }
+    this.send({ v: 1, ts: Date.now(), type: 'hub.resume', cursors });
+    this.resumed = true;
+  }
+
+  /** Записи сессии по порядку; возвращает последний применённый номер источника (−1 — пусто). */
+  private apply(sessionId: string, items: HostRecord[], live: boolean): number {
+    const stream = this.hub.stream(sessionId);
+    let last = this.applied.get(sessionId) ?? -1;
+    for (const r of items) {
+      if (r.n <= last) continue; // уже применено (хост повторил печатающий хвост после обрыва связи)
+      last = r.n;
+      const x = `${this.hostId}:${r.n}`;
+      switch (r.k) {
+        case 'e': stream.emit(r.draft as Draft, x); break;
+        // печать из отставшего буфера не нужна: дописанный блок придёт элементом; живая — идёт как есть
+        case 'd': if (live) stream.delta(r.kind, r.text, r.tool); break;
+        case 'u': stream.user(r.text, { images: r.images, clientTag: r.clientTag, internal: r.internal, x }); break;
+        case 'q': stream.userStatusBySource(r.ref, r.status, x); break;
+        case 'm': this.o.registry.sessions.set(sessionId, r.session); break;
+        case 'gap': stream.markHole(x); break;
+      }
+    }
+    if (items.length > 0) this.applied.set(sessionId, last);
+    return items.length > 0 ? last : -1;
+  }
+
+  private send(frame: HostLinkFrame): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(frame));
+  }
+
+  private failPending(code: string, message: string): void {
+    for (const [id, p] of this.pending) { clearTimeout(p.timer); p.resolve({ ok: false, code, message }); }
+    this.pending.clear();
+  }
+}
+
+export interface HubWithHostOptions extends Omit<HubServerOptions, 'registry' | 'dispatch' | 'onSeq' | 'hub' | 'host'> {
+  /** где хост движков */
+  engine: { url: string; token: string };
+  link?: Partial<Omit<HostLinkOptions, 'url' | 'token' | 'version' | 'registry'>>;
+}
+
+export interface HubWithHost { server: HubServer; link: HostLink; registry: HostRegistry }
+
+/** Хаб целиком: сокеты для клиентов, канал к хосту движков, реестр-зеркало. Остановка глушит и канал. */
+export async function startHub(o: HubWithHostOptions): Promise<HubWithHost> {
+  const { engine, link: linkOpts, ...rest } = o;
+  const registry = new HostRegistry();
+  let link: HostLink;
+  const hub: Hub = new Hub({
+    feedsDir: o.feedsDir, version: o.version, registry, features: o.features, now: o.now,
+    onSeq: (sessionId, seq) => { registry.seqs.set(sessionId, seq); },
+    dispatch: (frame, client): Promise<ReplyData> | ReplyData => link.dispatch(frame, client),
+  });
+  link = new HostLink(hub, { url: engine.url, token: engine.token, version: o.version, registry, ...(linkOpts ?? {}) });
+  const server = await startHubServer({ ...rest, hub, registry });
+  link.start();
+  const close = server.close.bind(server);
+  return { server: { ...server, close: async () => { await link.stop(); await close(); } }, link, registry };
+}

@@ -1,0 +1,19 @@
+{
+  "name": "@perimeter/engine-host",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Perimeter v2 — хост движков: держит движки сессий, буферует поток, пока хаба нет, и переподключается (срез 1).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@perimeter/protocol": "*",
+    "ws": "^8.22.2",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@perimeter/hub": "*",
+    "@types/ws": "^8.18.2"
+  }
+}

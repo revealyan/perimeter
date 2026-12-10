@@ -19,6 +19,8 @@ export interface HubServerOptions extends HubOptions {
   pongTimeoutMs?: number;
   /** через сколько мс закрывать клиента, чей буфер дольше grace держится выше жёсткого порога */
   hardGraceMs?: number;
+  /** готовый хаб (startHub в hostlink.ts): иначе создаётся здесь */
+  hub?: Hub;
   log?: (line: string) => void;
 }
 
@@ -98,7 +100,7 @@ export function tickConn(wire: Wire, c: Conn, t: number, pingMs: number, pongTim
 
 export async function startHubServer(o: HubServerOptions): Promise<HubServer> {
   const log = o.log ?? (() => {});
-  const hub = new Hub(o);
+  const hub = o.hub ?? new Hub(o);
   const conns = new Map<WebSocket, Conn>();
   const now = o.now ?? Date.now;
   const pingMs = o.pingMs ?? PING_SERVER_MS;
