@@ -20,6 +20,9 @@ afterEach(async () => {
   for (const c of clients.splice(0)) await c.close().catch(() => undefined);
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
+/** Убитый снаружи SIGKILL процесс: на POSIX — сигнал, на Windows — код 1 (TerminateProcess; сигналов там нет). */
+const KILLED = process.platform === 'win32' ? { code: 1, signal: null } : { code: null, signal: 'SIGKILL' };
+const KILLED_WHY = process.platform === 'win32' ? 'код 1' : 'сигнал SIGKILL';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(pred: () => boolean, ms = 8000) {
   const end = Date.now() + ms;
@@ -507,8 +510,8 @@ describe('смерть, таймаут, stderr', () => {
     process.kill(c.pid!, 'SIGKILL');
     const e = await p;
     expect(code(e)).toBe('dead');
-    expect((e as RpcError).message).toMatch(/session\/prompt: процесс мёртв \(сигнал SIGKILL\)/);
-    expect(await c.rpc.exited).toMatchObject({ code: null, signal: 'SIGKILL', reason: 'exit' });
+    expect((e as RpcError).message).toMatch(`session/prompt: процесс мёртв (${KILLED_WHY})`);
+    expect(await c.rpc.exited).toMatchObject({ ...KILLED, reason: 'exit' });
     expect(exits).toHaveLength(1);
     expect(c.dead).toBe(true);
     expect(c.ready).toBe(true); // рукопожатие было — но процессу конец

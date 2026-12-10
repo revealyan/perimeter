@@ -38,6 +38,8 @@ afterEach(async () => {
   for (const r of rpcs.splice(0)) await r.close().catch(() => undefined);
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
+/** Убитый снаружи SIGKILL процесс: на POSIX — сигнал, на Windows — код 1 (TerminateProcess; сигналов там нет). */
+const KILLED = process.platform === 'win32' ? { code: 1, signal: null } : { code: null, signal: 'SIGKILL' };
 
 function peer(extra: Partial<RpcOptions> = {}) {
   if (!dirs.length) { dirs.push(mkdtempSync(join(tmpdir(), 'cc-rpc-'))); writeFileSync(join(dirs[0]!, 'peer.mjs'), PEER); }
@@ -166,7 +168,7 @@ describe('таймаут, смерть, мусор', () => {
     await waitFor(() => rpc.pid !== undefined);
     process.kill(rpc.pid!, 'SIGKILL');
     expect(code(await p)).toBe('dead');
-    expect(await rpc.exited).toMatchObject({ code: null, signal: 'SIGKILL', reason: 'exit' });
+    expect(await rpc.exited).toMatchObject({ ...KILLED, reason: 'exit' });
   });
 
   it('битая строка, пустая строка и JSON без метода и id пропускаются — ответ после них читается', async () => {

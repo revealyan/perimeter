@@ -13,6 +13,8 @@ import { SessionManager, type SessionCreateOptions } from '../../session/manager
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'scripts', 'fake-codex-app-server.mjs');
 const BIN = [process.execPath, FAKE];
+/** Убитый снаружи SIGKILL процесс: на POSIX — сигнал, на Windows — код 1 (TerminateProcess; сигналов там нет). */
+const KILLED_WHY = process.platform === 'win32' ? 'код 1' : 'сигнал SIGKILL';
 const dirs: string[] = [];
 const runtimes: CodexRuntimes[] = [];
 afterEach(async () => {
@@ -198,8 +200,8 @@ describe('смерть и простой', () => {
     const pid = f.r.pid!;
     process.kill(pid, 'SIGKILL');
     await waitFor(() => deadOf(ea) !== undefined && deadOf(eb) !== undefined && f.r.alive === false);
-    expect(deadOf(ea)).toMatchObject({ type: 'dead', reason: /сигнал SIGKILL/ });
-    expect(deadOf(eb)).toMatchObject({ type: 'dead', reason: /сигнал SIGKILL/ });
+    expect(deadOf(ea)).toMatchObject({ type: 'dead', reason: expect.stringContaining(KILLED_WHY) });
+    expect(deadOf(eb)).toMatchObject({ type: 'dead', reason: expect.stringContaining(KILLED_WHY) });
     expect(types(ea).slice(0, 2)).toEqual(['ready', 'init']); // паспорт был — dead пришёл следом, не вместо
     expect(f.r.threadCount).toBe(0);
     expect(exits).toHaveLength(1);
