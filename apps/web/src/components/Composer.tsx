@@ -44,7 +44,7 @@ function Picker({ id, icon, label, head, options, current, onPick, open, toggle,
 }) {
   return (
     <>
-      <button ref={anchor} type="button" className={cx('pick', open && 'accent')} aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
+      <button ref={anchor} type="button" className={cx('pick', open && 'accent')} data-pick={id} aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
         <Icon n={icon} />{label} <Icon n="d" />
       </button>
       {open && anchor.current && (

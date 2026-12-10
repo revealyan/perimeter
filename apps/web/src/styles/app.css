@@ -106,3 +106,30 @@ html[data-wall="flat"] .win{background:var(--wall)}
 
 /* в светлой теме выключенный переключатель серый: правило темы у макета перебивало .sw.off */
 [data-theme="light"] .sw.off{background:rgba(127,127,127,.3)}
+
+/* уже 1440 (владелец, 10.12: в базе знаний «слиплось»; дерево там теперь по содержимому — в макете и тут):
+   рамка черновика, кнопки разрешения и доска задач не мнутся — переносятся или прокручиваются */
+.kbtree .th{white-space:nowrap}
+.draft{white-space:normal;flex-wrap:wrap}
+.draft .btn{flex:none}
+.perm .pa{flex-wrap:wrap}
+.kanban{grid-template-columns:repeat(4,minmax(220px,1fr));overflow-x:auto;padding-bottom:4px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+/* сайдбар скрыт кнопкой: вместо него узкая полоса с кнопкой «показать», содержимое не прилипает к краю */
+.win.noside{--side-w:44px}
+.railbtn{grid-column:1;grid-row:1;position:relative;height:60px;width:100%;color:var(--dim)}
+.railbtn .ic{position:absolute;left:13px;top:19px;width:19px;height:19px}
+
+/* уже 1440: колонка карточек сжимается вместе с окном (не уже 260 px), лента получает остаток; в карточках
+   длинные строки кода и диффа прокручиваются, а не режутся; шапка карточки разрешения переносится */
+.win{--col-w:clamp(260px,30vw,372px)}
+.card .diff pre,.card .term-b,.card .code-b{overflow:auto hidden;scrollbar-width:none}
+.perm .ph{flex-wrap:wrap}
+@media (max-width:1100px){
+  .swatches{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+/* узкая лента: в композере остаются модель, среда, кольцо и отправка — усилие и доступ (менее нужные) скрываются;
+   containers-запрос по ширине самого композера, а не окна */
+.cbox{container-type:inline-size}
+@container (max-width:520px){.cbar [data-pick="effort"],.cbar [data-pick="access"]{display:none}}

@@ -551,7 +551,7 @@ table.t td.n{text-align:right}
 .sfilt .frow .n{margin-left:auto;color:var(--faint);font-size:13px}
 .sfilt .frow .ic{width:15px;height:15px;color:var(--dim)}
 /* база знаний */
-.kb{display:grid;grid-template-columns:250px minmax(0,1fr);height:calc(100% - 60px);min-height:0}
+.kb{display:grid;grid-template-columns:fit-content(320px) minmax(0,1fr);height:calc(100% - 60px);min-height:0}
 .kbtree{border-right:1px solid var(--line);padding:4px 10px 10px 0;overflow:hidden}
 .kbtree .th{display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;font-size:13px;font-weight:600;color:var(--dim)}
 .kbi{display:flex;align-items:center;gap:9px;height:34px;padding:0 10px;border-radius:10px;font-size:14.5px;color:var(--fg2);white-space:nowrap}

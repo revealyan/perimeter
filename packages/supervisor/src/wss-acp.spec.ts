@@ -229,8 +229,9 @@ describe('первая сессия Gemini через сокет (H2.2)', () => 
     expect(result).toMatchObject({ type: 'event:turn.result', subtype: 'interrupted', interrupted: true });
     expect(result).not.toHaveProperty('isError');
     expect(c.of('event:session.state', sid).map((f) => f.state)).toContain('interrupted');
-    // инструмент в работе агент не завершил: карточку закрываем сами — «прервано», не «выполняется» навсегда и не ошибка
-    const cut = c.of('event:message.user', sid)[0]!;
+    // инструмент в работе агент не завершил: карточку закрываем сами — «прервано», не «выполняется» навсегда и не ошибка.
+    // Закрытие карточки приходит после «остановлено» и не всегда раньше следующей строки теста — дожидаться (10.12: 2 из 6 прогонов)
+    const cut = (await until(c, 'event:message.user', sid))[0]!;
     expect(cut).toMatchObject({ toolUseId: expect.any(String), result: { stdout: '', stderr: '', interrupted: true } });
     expect(cut.isError).toBeUndefined();
     await until(c, 'event:session.state', sid, 5);

@@ -10,26 +10,40 @@ import { KbPage } from './views/KbPage';
 import { SettingsPage } from './views/SettingsPage';
 import { Phone } from './views/phone/Phone';
 import { Toast } from './components/Toast';
+import { Icon } from './components/Icon';
+import { cx } from './lib/cx';
 import { THEMES, palettesFor } from './lib/theme';
 
-/** Узкий экран (телефон · PWA) — раскладка телефона вместо окна. */
-function useIsPhone(): boolean {
-  const [phone, setPhone] = useState(() => window.matchMedia('(max-width: 640px)').matches);
+/** Узкий экран (телефон · PWA, панель приложения) — раскладка телефона вместо окна. */
+export const PHONE_MAX = 760;
+/** Уже этого окну с сайдбаром тесно: сайдбар стартует свёрнутым (кнопкой его можно вернуть). */
+export const NARROW_MAX = 1000;
+
+function useMedia(query: string): boolean {
+  const [on, setOn] = useState(() => window.matchMedia(query).matches);
   useEffect(() => {
-    const mq = window.matchMedia('(max-width: 640px)');
-    const apply = (): void => setPhone(mq.matches);
+    const mq = window.matchMedia(query);
+    const apply = (): void => setOn(mq.matches);
+    apply();
     mq.addEventListener('change', apply);
     return () => mq.removeEventListener('change', apply);
-  }, []);
-  return phone;
+  }, [query]);
+  return on;
 }
 
 function Shell() {
   const c = useConsole();
-  const isPhone = useIsPhone();
-  // Alt+T — тема, Alt+P — следующая палитра: быстрая проверка, пока нет страницы настроек рядом
+  const isPhone = useMedia(`(max-width: ${PHONE_MAX - 1}px)`);
+  const narrow = useMedia(`(max-width: ${NARROW_MAX - 1}px)`);
+  // сайдбар скрыт кнопкой в его углу (Ctrl/Cmd+B — то же): вместо него узкая полоса с кнопкой «показать».
+  // Пока человек не решал сам — в узком окне он свёрнут, в широком открыт; выбор действует до смены размера
+  const [sideChoice, setSideChoice] = useState<boolean | null>(null);
+  const sideHidden = sideChoice ?? narrow;
+  const toggleSide = (): void => setSideChoice((v) => !(v ?? narrow));
+  useEffect(() => setSideChoice(null), [narrow]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setSideChoice((v) => !(v ?? narrow)); return; }
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
       const k = e.key.toLowerCase();
       if (k === 't' || k === 'е') c.setPrefs({ theme: THEMES[(THEMES.indexOf(c.prefs.theme) + 1) % THEMES.length] ?? 'dark' });
@@ -42,17 +56,19 @@ function Shell() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [c.prefs, c.setPrefs]);
+  }, [c.prefs, c.setPrefs, narrow]);
   // ?chrome=1 — рамка телефона с «островком» и строкой состояния (только для сверки с кадрами М1–М3)
   if (isPhone) return <div className="win phone-mode"><Phone chrome={new URLSearchParams(location.search).get('chrome') === '1'} /></div>;
   return (
-    <div className="win">
+    <div className={cx('win', sideHidden && 'noside')}>
       <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true">
         <defs>
           <linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" className="rg1" /><stop offset="1" className="rg2" /></linearGradient>
         </defs>
       </svg>
-      <Sidebar />
+      {sideHidden
+        ? <button type="button" className="railbtn" aria-label="Показать сайдбар" title="Показать сайдбар (Ctrl+B)" onClick={toggleSide}><Icon n="panel" /></button>
+        : <Sidebar onHide={toggleSide} />}
       {c.view.kind === 'session' && <SessionView />}
       {c.view.kind === 'new' && <NewSession />}
       {c.view.kind === 'tasks' && <TasksPage />}

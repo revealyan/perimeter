@@ -24,7 +24,7 @@ function Status({ state, waitLabel }: { state: SessionRow['state']; waitLabel: s
   return null;
 }
 
-export function Sidebar() {
+export function Sidebar({ onHide }: { onHide: () => void }) {
   const c = useConsole();
   const section = c.view.kind === 'settings' ? c.view.section : null;
   const settings = section !== null;
@@ -41,7 +41,7 @@ export function Sidebar() {
 
   return (
     <aside className="side">
-      <button type="button" className="stg" aria-label="Скрыть сайдбар" title="Скрыть сайдбар"><Icon n="panel" /></button>
+      <button type="button" className="stg" aria-label="Скрыть сайдбар" title="Скрыть сайдбар (Ctrl+B)" onClick={onHide}><Icon n="panel" /></button>
       <nav className="snav" aria-label="Разделы">
         {NAV.map(({ id, icon, label, badge }) => (
           <button key={id} type="button" className={cx('sni', nav === id && 'on')} aria-current={nav === id ? 'page' : undefined} onClick={() => c.go({ kind: id })}>

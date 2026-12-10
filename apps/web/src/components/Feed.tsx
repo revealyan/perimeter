@@ -95,8 +95,17 @@ export function Feed() {
   const ids = useRef(new WeakMap<object, number>());
   const seq = useRef(0);
   const keyOf = (item: FeedItem): number => { let k = ids.current.get(item); if (k === undefined) { k = ++seq.current; ids.current.set(item, k); } return k; };
-  // новая запись — лента вниз; сообщение всегда видно над композером
-  useEffect(() => { const el = ref.current; if (el) el.scrollTop = el.scrollHeight; }, [items]);
+  // новая запись — лента вниз; сообщение всегда видно над композером. Шрифты догружаются позже и лента растёт —
+  // низ уезжает из виду (10.12: на телефоне при холодной загрузке обрезалась карточка разрешения), поэтому ещё раз
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const down = (): void => { el.scrollTop = el.scrollHeight; };
+    down();
+    let alive = true;
+    document.fonts.ready.then(() => { if (alive) down(); });
+    return () => { alive = false; };
+  }, [items]);
   return (
     <div className="feed" ref={ref}>
       <div className="fcol">

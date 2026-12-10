@@ -454,6 +454,68 @@ const SCENARIOS: Scenario[] = [
     },
   },
   {
+    name: 'side',
+    title: 'сайдбар: скрыть кнопкой, вернуть; Ctrl+B — то же',
+    async run(p) {
+      await p.open('/');
+      const chat = async (): Promise<number> => p.ev(() => Math.round(document.querySelector('.chat')?.getBoundingClientRect().width ?? 0));
+      const wide = await chat();
+      await p.click('[aria-label="Скрыть сайдбар"]');
+      await p.wait(() => !document.querySelector('aside.side') && !!document.querySelector('.railbtn'), 'сайдбар скрыт, на его месте кнопка «показать»');
+      const narrowChat = await chat();
+      p.that(narrowChat > wide + 250, `лента должна расшириться: было ${wide}, стало ${narrowChat}`);
+      p.that((await p.text('.mhead .ttl')).length > 0, 'шапка сессии пропала');
+      await p.shot('1-скрыт');
+      await p.click('.railbtn');
+      await p.wait(() => !!document.querySelector('aside.side') && !document.querySelector('.railbtn'), 'сайдбар вернулся');
+      p.that(await chat() === wide, `лента не вернулась к ${wide}`);
+      // Ctrl+B — событие клавиатуры с модификатором
+      await p.ev(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, bubbles: true })));
+      await p.wait(() => !!document.querySelector('.railbtn'), 'Ctrl+B не скрыл сайдбар');
+      await p.ev(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, bubbles: true })));
+      await p.wait(() => !!document.querySelector('aside.side'), 'Ctrl+B не вернул сайдбар');
+    },
+  },
+  {
+    name: 'narrow',
+    title: 'узкое окно 800×700: сайдбар свёрнут сам, композер без усилия и доступа, дерево базы знаний целое, доска прокручивается',
+    size: [800, 700],
+    async run(p) {
+      await p.open('/');
+      p.that(!await p.ev(() => !!document.querySelector('aside.side')) && await p.ev(() => !!document.querySelector('.railbtn')), 'в узком окне сайдбар должен стартовать свёрнутым');
+      const shown = (sel: string): Promise<boolean> => p.ev((x) => { const e = document.querySelector(x); return !!e && getComputedStyle(e).display !== 'none'; }, sel);
+      p.that(!(await shown('.cbar [data-pick="effort"]')) && !(await shown('.cbar [data-pick="access"]')), 'в узком композере усилие и доступ должны скрыться');
+      p.that(await shown('.cbar [data-pick="model"]'), 'модель в композере должна остаться');
+      p.that(await p.ev(() => document.querySelector('.colc') !== null), 'колонка карточек пропала');
+      await p.shot('1-сессия');
+      await p.click('.railbtn');
+      await p.wait(() => !!document.querySelector('aside.side'), 'сайдбар открыт кнопкой');
+      await p.click('[aria-label="Скрыть сайдбар"]');
+      await p.wait(() => !document.querySelector('aside.side'), 'сайдбар скрыт кнопкой');
+      await p.open('/?view=kb');
+      const tree = await p.ev(() => [...document.querySelectorAll('.kbi .nm')].map((x) => ({ name: x.textContent ?? '', cut: x.scrollWidth > x.clientWidth + 1 })));
+      p.that(tree.every((x) => !x.cut), `названия в дереве обрезаны: ${JSON.stringify(tree.filter((x) => x.cut))}`);
+      p.that((await p.ev(() => Math.round(document.querySelector('.kbart')?.getBoundingClientRect().width ?? 0))) >= 300, 'статья базы знаний уже 300 px');
+      p.that((await p.text('.kbtree')).includes('Правки и снимки стенда'), 'название страницы в дереве не целиком');
+      await p.shot('2-база-знаний');
+      await p.open('/?view=tasks');
+      p.that(await p.ev(() => { const k = document.querySelector('.kanban'); return !!k && k.scrollWidth > k.clientWidth; }), 'доска задач должна прокручиваться вбок, а не мяться');
+      await p.shot('3-задачи');
+    },
+  },
+  {
+    name: 'panel',
+    title: 'панель 700×800: уже планшетного порога — раскладка телефона',
+    size: [700, 800],
+    async run(p) {
+      await p.open('/');
+      await p.wait(() => !!document.querySelector('.phone') && document.querySelectorAll('.ptab').length === 4, 'раскладка телефона');
+      p.that(!await p.ev(() => !!document.querySelector('aside.side')), 'в раскладке телефона не должно быть сайдбара');
+      p.that(await p.ev(() => document.documentElement.scrollWidth <= window.innerWidth), 'страница уехала вбок');
+      await p.shot('1-панель');
+    },
+  },
+  {
     name: 'phone',
     title: 'телефон · PWA: вкладки, реплика, разрешение, новая сессия, «Ещё»',
     size: [390, 844],

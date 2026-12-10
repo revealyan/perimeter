@@ -271,8 +271,17 @@ export function Phone({ chrome }: { chrome: boolean }) {
   const id = c.view.kind === 'session' ? c.view.id : c.lastSessionId;
   const row = c.sessions.find((s) => s.id === id);
   const data = c.data[id];
-  // новое в ленте (запись или ещё напечатанная строка) — лента вниз, сообщение всегда видно над композером
-  useEffect(() => { const el = pfeedRef.current; if (el && tab === 'f') el.scrollTop = el.scrollHeight; }, [data?.feed, tab]);
+  // новое в ленте (запись или ещё напечатанная строка) — лента вниз, сообщение всегда видно над композером;
+  // шрифты догружаются позже и лента растёт — низ ещё раз (как в ленте окна)
+  useEffect(() => {
+    const el = pfeedRef.current;
+    if (!el || tab !== 'f') return;
+    const down = (): void => { el.scrollTop = el.scrollHeight; };
+    down();
+    let alive = true;
+    document.fonts.ready.then(() => { if (alive) down(); });
+    return () => { alive = false; };
+  }, [data?.feed, tab]);
   return (
     <div className={cx('phone', chrome && 'has-chrome')}>
       {chrome && (
