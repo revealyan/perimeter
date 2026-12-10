@@ -11,13 +11,17 @@ import { Cdp, chromiumLauncher, findChromium } from '../../../packages/superviso
 
 const args = process.argv.slice(2);
 const pxMode = args[2] === '--px';
-if (args.length !== 2 && !pxMode && args.length !== 7 && args.length !== 8) {
+// --shift dx,dy — кадр A стоит со сдвигом относительно B (у макета рамка телефона не в нуле)
+const shiftAt = args.indexOf('--shift');
+const [dx, dy] = shiftAt > 0 && args[shiftAt + 1] ? (args[shiftAt + 1]!.split(',').map(Number) as [number, number]) : [0, 0];
+const extra = (pxMode ? args.length - 3 : 0) + (shiftAt > 0 ? 2 : 0);
+if (args.length - extra !== 2 && !pxMode && args.length - extra !== 7 && args.length - extra !== 8) {
   console.error('imgdiff <a.png> <b.png> [<x> <y> <w> <h> <out.png> [масштаб=3] | --px x,y …]');
   process.exit(2);
 }
 const [a, b] = [readFileSync(args[0]!), readFileSync(args[1]!)].map((buf) => `data:image/png;base64,${buf.toString('base64')}`);
-const crop = args.length >= 7 && !pxMode ? { x: Number(args[2]), y: Number(args[3]), w: Number(args[4]), h: Number(args[5]) } : null;
-const scale = args.length >= 8 && !pxMode ? Number(args[7]) : 3;
+const crop = args.length - extra >= 7 && !pxMode ? { x: Number(args[2]), y: Number(args[3]), w: Number(args[4]), h: Number(args[5]) } : null;
+const scale = args.length - extra >= 8 && !pxMode ? Number(args[7]) : 3;
 
 const browser = await chromiumLauncher(findChromium(), { display: 'headless' })();
 try {
@@ -53,11 +57,11 @@ try {
     points.forEach(([x, y], i) => console.log(`  (${x},${y})  a: rgb(${ca![i]})   b: rgb(${cb![i]})`));
   } else if (!crop) {
     const diff = `(() => {
-      const { d: da } = window.__pa, { d: db } = window.__pb, w = Math.min(${aw}, ${bw}), h = Math.min(${ah}, ${bh});
+      const { d: da } = window.__pa, { d: db } = window.__pb, w = Math.min(${aw} - ${dx}, ${bw} + ${dx}, ${bw}), h = Math.min(${ah} - ${dy}, ${bh} + ${dy}, ${bh});
       const THR = 24, CS = 6, gw = Math.ceil(w / CS), gh = Math.ceil(h / CS), cell = new Uint32Array(gw * gh);
       let n = 0;
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        const i = (y * ${aw} + x) * 4, j = (y * ${bw} + x) * 4;
+        const i = ((y + ${dy}) * ${aw} + (x + ${dx})) * 4, j = (y * ${bw} + x) * 4;
         const dd = Math.max(Math.abs(da[i] - db[j]), Math.abs(da[i + 1] - db[j + 1]), Math.abs(da[i + 2] - db[j + 2]));
         if (dd > THR) { n++; cell[((y / CS) | 0) * gw + ((x / CS) | 0)]++; }
       }

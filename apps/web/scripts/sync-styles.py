@@ -73,7 +73,7 @@ def main():
             parts['pages'].append(text)
         elif section == 9:
             if sel.startswith('[data-theme=') and '[data-palette' in sel: parts['tokens'].append(text)
-            elif sel.startswith(('.swgrid', '.swc ', '.swc.', '.wallbg', '.ovw')) or sel in ('.swc', '.ovw', '.wallbg'): continue  # обзорная таблица палитр — только макет
+            elif sel.startswith(('.swgrid', '.ovw')): continue  # рамка обзорной таблицы палитр — только макет (свотчи .swc/.wallbg нужны странице «Внешний вид»)
             else: parts['glass'].append(text)
         else:
             parts['pages'].append(text)
