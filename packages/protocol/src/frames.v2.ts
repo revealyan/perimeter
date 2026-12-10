@@ -667,6 +667,13 @@ export const JOURNAL_RECORD_MAX_BYTES = 256 * 1024;
  * получает seq, кроме дельт, терминала и браузера; реплика человека — запись u со своим seq. Дельты номера
  * получают (единый счётчик потока), но в журнал не пишутся — «дыры» между seq журнала это дельты, не потери.
  */
+/**
+ * Какой элемент родило или изменило событие: id и итоговая версия. С ними проекция после рестарта хаба собирается
+ * из журнала с теми же id и v, без дельт (печать рождает элемент до того, как блок дописан, — id знает только
+ * запись; спецификация §14.2, вопрос 10).
+ */
+const itemRefSchema = z.object({ id: itemIdSchema, v: int });
+
 export const journalRecordSchema = z.discriminatedUnion('t', [
   z.object({
     t: z.literal('e'),
@@ -674,6 +681,7 @@ export const journalRecordSchema = z.discriminatedUnion('t', [
     ts: z.number().int().nonnegative(),
     /** кадр события, как он ушёл в поток (проверен схемой v1 до выдачи seq) */
     f: z.object({ type: z.string().min(1) }).passthrough(),
+    iv: itemRefSchema.optional(),
   }),
   z.object({
     t: z.literal('u'),
@@ -684,6 +692,7 @@ export const journalRecordSchema = z.discriminatedUnion('t', [
     clientTag: z.string().min(1).max(80).optional(),
     internal: z.boolean().optional(),
     status: z.enum(['queued', 'sent', 'dropped']).optional(),
+    iv: itemRefSchema.optional(),
   }),
 ]);
 export type JournalRecord = z.infer<typeof journalRecordSchema>;

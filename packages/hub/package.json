@@ -1,0 +1,14 @@
+{
+  "name": "@perimeter/hub",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Perimeter v2 — хаб: сеть, реестр, журнал ленты и проектор (срез 1). Ядро потока сессии пока без транспорта.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@perimeter/protocol": "*",
+    "zod": "^3.24.0"
+  }
+}
