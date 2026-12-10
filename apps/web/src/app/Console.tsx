@@ -1,0 +1,316 @@
+// Состояние пульта: где мы, что открыто, сессии с лентами и колонками, тосты, настройки. Без supervisor'а лента
+// живёт подставным агентом (lib/scripted.ts): реплика → шаги → ответ → карточка разрешения → результат.
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { Access, Card, CardKind, Effort, Env, Mode, TaskColumn, EnvFilter, FeedItem, FeedPermission, Model, SettingId, Settings, SessionRow, Toast } from '../data/types';
+import { ACTIVE_SESSION_ID, CARDS, FEED_AFTER_MOVE, SESSIONS, dataFor, freshSession } from '../data/sessions';
+import { TASK_COLUMNS } from '../data/mock';
+import { loadSettings, saveSettings } from '../lib/settings';
+import { parseView, viewParams, type View } from '../lib/url';
+import { usePrefs, type Prefs } from '../lib/theme';
+import { permissionTurn, turn, youItem, type Beat } from '../lib/scripted';
+
+export interface SessionData {
+  feed: FeedItem[];
+  cards: Card[];
+}
+/** Открытый поповер: среда, контекст, пикеры композера, режим доступа в шапке */
+export type Popover = 'env' | 'ctx' | 'model' | 'effort' | 'access' | 'mode' | null;
+type Picks = { model: Model; effort: Effort; access: Access; mode: Mode };
+type Draft = { project: string; env: Env };
+
+interface State {
+  view: View;
+  filter: EnvFilter;
+  sessions: SessionRow[];
+  data: Record<string, SessionData>;
+  /** колонка карточек открыта */
+  cardsOn: Record<string, boolean>;
+  /** настройка колонки: пунктир и палитра «Добавить карточку» */
+  columnEdit: boolean;
+  picks: Picks;
+  popover: Popover;
+  toast: Toast | null;
+  /** новая сессия: проект и среда, с которыми она заведётся */
+  draft: Draft;
+  /** последняя открытая сессия — туда ведёт «Настройки», если нажать пилюлю ещё раз */
+  lastSessionId: string;
+  /** доска задач */
+  tasks: TaskColumn[];
+  /** предложение агента — черновик раздела базы знаний */
+  kbDraft: 'open' | 'accepted' | 'declined';
+  /** строка, лента и колонка сессии до переезда «продолжить здесь» — их возвращает «Отменить» */
+  stash: Record<string, { row: SessionRow; data: SessionData }>;
+}
+
+export interface Console extends State, Picks {
+  prefs: Prefs;
+  settings: Settings;
+  setPrefs: (patch: Partial<Prefs>) => void;
+  setSetting: (id: SettingId, value: Settings[SettingId]) => void;
+  go: (v: View) => void;
+  setFilter: (f: EnvFilter) => void;
+  setPopover: (p: Popover) => void;
+  active: SessionRow | null;
+  current: SessionData | null;
+  /** реплика в открытую сессию */
+  send: (text: string) => void;
+  /** завести новую сессию с репликой — в выбранном проекте и среде (композер «новая сессия», в том числе на телефоне) */
+  startSession: (text: string) => void;
+  resolvePermission: (item: FeedPermission, answer: 'allow' | 'deny' | 'always') => void;
+  toggleCards: () => void;
+  setColumnEdit: (on: boolean) => void;
+  removeCard: (cardId: string) => void;
+  toggleCollapse: (cardId: string) => void;
+  addCard: (kind: CardKind) => void;
+  moveCard: (from: number, to: number) => void;
+  moveHere: () => void;
+  undoMove: () => void;
+  showToast: (text: string, undoLabel?: string) => void;
+  closeToast: () => void;
+  setPick: (patch: Partial<Picks>) => void;
+  setDraft: (patch: Partial<Draft>) => void;
+  /** задача ушла агенту: завелась сессия с вводной, агент в ней начинает ход */
+  assignTask: (taskId: string, agent: string, color: 'a' | 'b' | 'c', intro: string) => void;
+  resolveKbDraft: (r: 'accepted' | 'declined') => void;
+}
+
+const SETTINGS_KEY = 'perimeter:settings';
+const Ctx = createContext<Console | null>(null);
+
+/** Название новой сессии — первые слова реплики. */
+export function titleFrom(text: string): string {
+  const words = text.replace(/[«»"]/g, '').trim().split(/\s+/).slice(0, 5).join(' ');
+  return words.length > 34 ? `${words.slice(0, 33).trimEnd()}…` : words;
+}
+
+function initialData(): Record<string, SessionData> {
+  const out: Record<string, SessionData> = {};
+  for (const s of SESSIONS) out[s.id] = dataFor(s);
+  return out;
+}
+
+/**
+ * Сессия переезжает сюда: строка «переехала из VPS» в ленте, здесь она работает и никого не ждёт (карточка разрешения
+ * осталась на VPS), старая спокойная копия — в списке следом, в своём проекте.
+ */
+export function moveTransform(s: State, id: string): Partial<State> | null {
+  const row = s.sessions.find((x) => x.id === id);
+  const data = s.data[id];
+  if (!row || !data || row.env !== 'vps' || row.handoff) return null;
+  const handoff = { env: 'vps' as const, host: 'velohost', snapshot: '14:03', branch: 'perimeter/s/8f2a' };
+  const old: SessionRow = { ...row, id: `${id}-vps`, state: 'idle', time: 'сейчас', urgent: undefined };
+  const moved: SessionRow = { ...row, env: 'here', handoff, state: 'run', urgent: undefined };
+  const sessions: SessionRow[] = [];
+  for (const x of s.sessions) if (x.id === id) sessions.push(moved, old); else if (x.id !== old.id) sessions.push(x);
+  return {
+    sessions,
+    data: { ...s.data, [id]: { feed: [{ kind: 'handoff', ...handoff }, ...data.feed.filter((x) => x.kind !== 'handoff' && x.kind !== 'permission')], cards: data.cards.slice(0, 3) } },
+    stash: { ...s.stash, [id]: { row, data } },
+    popover: null,
+  };
+}
+
+/** Отмена переезда: среда (и метка «переехала»), лента и колонка — как до него (карточка разрешения возвращается), старая копия уходит из списка, тост гаснет. */
+export function undoTransform(s: State, id: string): Partial<State> | null {
+  const row = s.sessions.find((x) => x.id === id);
+  const d = s.data[id];
+  if (!row?.handoff || !d) return null;
+  const before = s.stash[id];
+  const stash = { ...s.stash };
+  delete stash[id];
+  return {
+    sessions: s.sessions.filter((x) => x.id !== `${id}-vps`).map((x) => (x.id === id && before ? before.row : x)),
+    data: { ...s.data, [id]: before?.data ?? { ...d, feed: d.feed.filter((x) => x.kind !== 'handoff') } },
+    stash,
+    toast: null,
+  };
+}
+
+function parseFilter(v: string | null): EnvFilter {
+  return v === 'vps' || v === 'here' ? v : 'all';
+}
+
+function initialState(): State {
+  const q = new URLSearchParams(location.search);
+  const view = parseView(q, ACTIVE_SESSION_ID);
+  const s: State = {
+    view,
+    filter: parseFilter(q.get('filter')),
+    sessions: SESSIONS.map((x) => ({ ...x })),
+    data: initialData(),
+    cardsOn: Object.fromEntries(SESSIONS.map((x) => [x.id, true])),
+    columnEdit: q.get('edit') === '1',
+    picks: { model: 'sonnet', effort: 'mid', access: 'auto', mode: 'normal' },
+    popover: (['env', 'ctx', 'model', 'effort', 'access'] as const).find((p) => p === q.get('popover')) ?? null,
+    toast: null,
+    draft: { project: 'perimeter', env: 'vps' },
+    lastSessionId: view.kind === 'session' ? view.id : ACTIVE_SESSION_ID,
+    tasks: TASK_COLUMNS.map((col) => ({ ...col, tasks: col.tasks.map((t) => ({ ...t })) })),
+    kbDraft: 'open',
+    stash: {},
+  };
+  // стенд: ?moved=1 — состояние «после переезда» (кадр 4b)
+  if (q.get('moved') === '1' && view.kind === 'session') {
+    // лента — как на кадре: разговор уже идёт после переезда, карточек три
+    s.data[view.id] = { feed: FEED_AFTER_MOVE, cards: CARDS.slice(0, 3) };
+    Object.assign(s, moveTransform(s, view.id));
+    s.toast = { id: 1, text: 'Сессия продолжается здесь — старая осталась на VPS', undoLabel: 'Отменить' };
+  }
+  return s;
+}
+
+/* ───── подставной агент ───── */
+/** Ход по долям: каждая доля — таймер от текущего момента. */
+function useRunTurn(patchFeed: (id: string, fn: (feed: FeedItem[]) => FeedItem[]) => void) {
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const later = useCallback((ms: number, fn: () => void) => {
+    const t = setTimeout(() => { timers.current.delete(t); fn(); }, ms);
+    timers.current.add(t);
+  }, []);
+  // при размонтировании таймеры хода гасятся — иначе он допишет в ленту, которой уже нет
+  useEffect(() => { const set = timers.current; return () => { for (const t of set) clearTimeout(t); }; }, []);
+  const runTurn = useCallback((id: string, beats: Beat[]) => {
+    for (const b of beats) later(b.at, () => patchFeed(id, b.feed));
+  }, [later, patchFeed]);
+  return runTurn;
+}
+
+export function ConsoleProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<State>(initialState);
+  const [prefs, setPrefsRaw] = usePrefs();
+  const [settings, setSettings] = useState<Settings>(() => loadSettings(localStorage.getItem(SETTINGS_KEY), document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'));
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const patch = useCallback((fn: (s: State) => Partial<State> | null) => {
+    setState((prev) => { const p = fn(prev); return p ? { ...prev, ...p } : prev; });
+  }, []);
+  const patchFeed = useCallback((id: string, fn: (feed: FeedItem[]) => FeedItem[]) => {
+    patch((s) => { const d = s.data[id]; return d ? { data: { ...s.data, [id]: { ...d, feed: fn(d.feed) } } } : null; });
+  }, [patch]);
+  const runTurn = useRunTurn(patchFeed);
+
+  /** Адрес — без перезагрузки: по нему открывается то же состояние (стенд, закладки). */
+  const syncUrl = useCallback((v: View) => {
+    const params = new URLSearchParams(viewParams(v)).toString();
+    history.replaceState(null, '', `${location.pathname}${params ? `?${params}` : ''}`);
+  }, []);
+  const go = useCallback((v: View) => { patch((s) => ({ view: v, popover: null, lastSessionId: s.view.kind === 'session' ? s.view.id : s.lastSessionId })); syncUrl(v); }, [patch, syncUrl]);
+
+  // сторона эффектов (лента, сценарий, таймеры) — вне функций-обновлений состояния: в StrictMode они вызываются дважды
+  const startSession = useCallback((raw: string) => {
+    const text = raw.trim();
+    if (!text) return;
+    const fresh = freshSession(titleFrom(text), state.draft.project, state.draft.env, settings.newSessionAccount);
+    patch((s) => ({ sessions: [fresh.row, ...s.sessions], data: { ...s.data, [fresh.row.id]: { feed: [youItem(text)], cards: fresh.cards } }, cardsOn: { ...s.cardsOn, [fresh.row.id]: true }, popover: null, view: { kind: 'session', id: fresh.row.id }, lastSessionId: fresh.row.id }));
+    syncUrl({ kind: 'session', id: fresh.row.id });
+    runTurn(fresh.row.id, turn(text));
+  }, [state.draft, settings.newSessionAccount, patch, runTurn, syncUrl]);
+  const send = useCallback((raw: string) => {
+    const text = raw.trim();
+    if (!text) return;
+    // экран «новая сессия» заводит сессию; открытая сессия — получает реплику в ленту
+    if (state.view.kind === 'new') { startSession(text); return; }
+    if (state.view.kind === 'session') {
+      patchFeed(state.view.id, (feed) => [...feed, youItem(text)]);
+      runTurn(state.view.id, turn(text));
+    }
+  }, [state.view, patchFeed, runTurn, startSession]);
+
+  const resolvePermission = useCallback((item: FeedPermission, answer: 'allow' | 'deny' | 'always') => {
+    if (state.view.kind !== 'session') return;
+    patchFeed(state.view.id, (feed) => feed.filter((x) => x !== item));
+    runTurn(state.view.id, permissionTurn(item, answer === 'deny' ? 'deny' : 'allow'));
+  }, [state.view, patchFeed, runTurn]);
+
+  const showToast = useCallback((text: string, undoLabel?: string) => patch(() => ({ toast: { id: Date.now(), text, undoLabel } })), [patch]);
+
+  const value: Console = {
+    ...state, ...state.picks, prefs, settings, active: null, current: null,
+    setPrefs: (p) => { setPrefsRaw(p); if (p.theme && settingsRef.current.themeMode !== 'system') setSettings((s) => ({ ...s, themeMode: p.theme! })); },
+    setSetting: (id, v) => setSettings((s) => ({ ...s, [id]: v })),
+    go,
+    setFilter: (f) => patch(() => ({ filter: f })),
+    setPopover: (p) => patch(() => ({ popover: p })),
+    send, startSession, resolvePermission, showToast,
+    closeToast: () => patch(() => ({ toast: null })),
+    toggleCards: () => patch((s) => (s.view.kind === 'session' ? { cardsOn: { ...s.cardsOn, [s.view.id]: !s.cardsOn[s.view.id] } } : null)),
+    setColumnEdit: (on) => patch(() => ({ columnEdit: on })),
+    removeCard: (cardId) => patch((s) => (s.view.kind === 'session' && s.data[s.view.id] ? { data: { ...s.data, [s.view.id]: { ...s.data[s.view.id]!, cards: s.data[s.view.id]!.cards.filter((c) => c.id !== cardId) } } } : null)),
+    toggleCollapse: (cardId) => patch((s) => (s.view.kind === 'session' && s.data[s.view.id] ? { data: { ...s.data, [s.view.id]: { ...s.data[s.view.id]!, cards: s.data[s.view.id]!.cards.map((c) => (c.id === cardId ? { ...c, collapsed: !c.collapsed } : c)) } } } : null)),
+    addCard: (kind) => patch((s) => (s.view.kind === 'session' && s.data[s.view.id] ? { data: { ...s.data, [s.view.id]: { ...s.data[s.view.id]!, cards: [...s.data[s.view.id]!.cards, { id: `c-${kind}-${Date.now().toString(36)}`, kind }] } } } : null)),
+    moveCard: (from, to) => patch((s) => {
+      if (s.view.kind !== 'session' || !s.data[s.view.id]) return null;
+      const cards = [...s.data[s.view.id]!.cards];
+      const [moved] = cards.splice(from, 1);
+      if (!moved) return null;
+      cards.splice(to, 0, moved);
+      return { data: { ...s.data, [s.view.id]: { ...s.data[s.view.id]!, cards } } };
+    }),
+    // тост — только если переезд действительно произошёл (сессия на VPS и ещё не переезжала)
+    moveHere: () => {
+      if (state.view.kind !== 'session' || !moveTransform(state, state.view.id)) return;
+      const id = state.view.id;
+      patch((s) => moveTransform(s, id));
+      showToast('Сессия продолжается здесь — старая осталась на VPS', 'Отменить');
+    },
+    undoMove: () => patch((s) => (s.view.kind === 'session' ? undoTransform(s, s.view.id) : null)),
+    setPick: (p) => patch((s) => ({ picks: { ...s.picks, ...p } })),
+    assignTask: (taskId, agent, color, intro) => {
+      const text = intro.trim();
+      const task = state.tasks.find((col) => col.tasks.some((t) => t.id === taskId))?.tasks.find((t) => t.id === taskId);
+      if (!task || !text) return;
+      // задача стала сессией: название — как у задачи, идёт на VPS, в ленте — вводная и ход агента
+      const fresh = freshSession(task.title, 'perimeter', 'vps', agent);
+      patch((s) => {
+        const cur = s.tasks.find((col) => col.tasks.some((t) => t.id === taskId))?.tasks.find((t) => t.id === taskId);
+        if (!cur) return null;
+        const moved: typeof cur = { ...cur, agent: { name: agent, color }, step: 'вводная отправлена · ждёт первого шага', session: undefined, sessionId: fresh.row.id, time: 'сейчас', hi: true };
+        return {
+          tasks: s.tasks.map((col) => { const rest = col.tasks.filter((t) => t.id !== taskId); return { ...col, tasks: col.id === 'progress' ? [...rest, moved] : rest }; }),
+          sessions: [fresh.row, ...s.sessions],
+          data: { ...s.data, [fresh.row.id]: { feed: [youItem(text)], cards: fresh.cards } },
+          cardsOn: { ...s.cardsOn, [fresh.row.id]: true },
+        };
+      });
+      runTurn(fresh.row.id, turn(text));
+    },
+    resolveKbDraft: (r) => patch(() => ({ kbDraft: r })),
+    setDraft: (p) => patch((s) => ({ draft: { ...s.draft, ...p } })),
+  };
+  // выбранная сессия и её данные — производные
+  const openId = state.view.kind === 'session' ? state.view.id : null;
+  value.active = openId === null ? null : state.sessions.find((s) => s.id === openId) ?? null;
+  value.current = openId === null ? null : state.data[openId] ?? null;
+
+  // настройки запоминаются и применяются: тема (система/тьма/свет), стекло, обои
+  useEffect(() => { saveSettings(settings); }, [settings]);
+  useEffect(() => {
+    const d = document.documentElement;
+    d.dataset.glass = settings.glass ? 'on' : 'off';
+    d.dataset.wall = settings.wall;
+    if (settings.themeMode !== 'system') setPrefsRaw({ theme: settings.themeMode });
+  }, [settings.glass, settings.wall, settings.themeMode, setPrefsRaw]);
+  useEffect(() => {
+    if (settings.themeMode !== 'system') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = (): void => setPrefsRaw({ theme: mq.matches ? 'dark' : 'light' });
+    apply();
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
+  }, [settings.themeMode, setPrefsRaw]);
+  // тост без действия уходит сам через 6 с
+  useEffect(() => {
+    if (!state.toast || state.toast.undoLabel) return;
+    const t = setTimeout(() => patch(() => ({ toast: null })), 6000);
+    return () => clearTimeout(t);
+  }, [state.toast, patch]);
+
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+export function useConsole(): Console {
+  const c = useContext(Ctx);
+  if (!c) throw new Error('useConsole вне ConsoleProvider');
+  return c;
+}

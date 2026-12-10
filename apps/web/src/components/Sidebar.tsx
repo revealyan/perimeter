@@ -1,20 +1,14 @@
-// Сайдбар: разделы, фильтр по средам, список сессий по проектам, внизу — настройки.
+// Сайдбар: разделы, фильтр по средам, сессии по проектам, внизу — настройки. В настройках список сессий
+// сменяется разделами настроек (кадры 5, 6, 10–13).
 import type { ReactNode } from 'react';
-import type { EnvFilter, Nav, Project, SessionRow } from '../data/types';
-import { timeLabel } from '../data/mock';
+import type { Nav, SessionRow } from '../data/types';
+import { PROJECTS, timeLabel } from '../data/sessions';
+import { SECTIONS } from '../data/mock';
 import { cx } from '../lib/cx';
+import { navOf } from '../lib/url';
+import { envCounts, sidebarGroups, urgentSessions } from '../lib/sessions';
+import { useConsole } from '../app/Console';
 import { Icon, type IconName } from './Icon';
-
-interface SidebarProps {
-  projects: Project[];
-  loose: SessionRow[];
-  activeId: string | null;
-  filter: EnvFilter;
-  nav: Nav | null;
-  onNav: (n: Nav) => void;
-  onFilter: (f: EnvFilter) => void;
-  onPick: (s: SessionRow) => void;
-}
 
 const NAV: Array<{ id: Nav; icon: IconName; label: string; badge?: number }> = [
   { id: 'new', icon: 'edit', label: 'Новая сессия' },
@@ -30,57 +24,72 @@ function Status({ state, waitLabel }: { state: SessionRow['state']; waitLabel: s
   return null;
 }
 
-export function Sidebar({ projects, loose, activeId, filter, nav, onNav, onFilter, onPick }: SidebarProps) {
-  const all = [...loose, ...projects.flatMap((p) => p.sessions)];
-  const count = (env: 'here' | 'vps') => all.filter((r) => r.env === env).length;
-  const keep = (e: 'here' | 'vps') => filter === 'all' || filter === e;
-  const chip = (k: EnvFilter, label: string, dot?: boolean) => (
-    <button key={k} type="button" className={cx('chip', filter === k && 'on')} onClick={() => onFilter(k)} aria-pressed={filter === k}>
+export function Sidebar() {
+  const c = useConsole();
+  const section = c.view.kind === 'settings' ? c.view.section : null;
+  const settings = section !== null;
+  const nav = navOf(c.view);
+  const groups = sidebarGroups(c.sessions, PROJECTS, c.filter);
+  const urgent = urgentSessions(c.sessions, c.filter);
+  const n = envCounts(c.sessions);
+
+  const chip = (k: 'all' | 'here' | 'vps', label: string, dot?: boolean): ReactNode => (
+    <button key={k} type="button" className={cx('chip', c.filter === k && 'on')} onClick={() => c.setFilter(k)} aria-pressed={c.filter === k}>
       {dot && <i className="dot"></i>}{label}
     </button>
   );
+
   return (
     <aside className="side">
       <button type="button" className="stg" aria-label="Скрыть сайдбар" title="Скрыть сайдбар"><Icon n="panel" /></button>
       <nav className="snav" aria-label="Разделы">
         {NAV.map(({ id, icon, label, badge }) => (
-          <button key={id} type="button" className={cx('sni', nav === id && 'on')} aria-current={nav === id ? 'page' : undefined} onClick={() => onNav(id)}>
+          <button key={id} type="button" className={cx('sni', nav === id && 'on')} aria-current={nav === id ? 'page' : undefined} onClick={() => c.go({ kind: id })}>
             <Icon n={icon} />{label}{badge !== undefined && <><span className="sp"></span><span className="pill n">{badge}</span></>}
           </button>
         ))}
       </nav>
       <div className="sdiv"></div>
-      <div className="scap">
-        Сессии<span className="sp"></span>
-        <span className="chips" role="group" aria-label="Среда">
-          {chip('all', `Все ${all.length}`)}
-          {chip('here', 'Здесь', true)}
-          {chip('vps', 'VPS', true)}
-        </span>
-      </div>
-      <div className="plist">
-        {keep('vps') && loose.map((s) => (
-          <button key={s.id} type="button" className="srow need" onClick={() => onPick(s)}>
-            <span className="nm">{s.name}</span><Status state={s.state} waitLabel="ждёт" /><span className="tm">{timeLabel(s.time)}</span>
-          </button>
-        ))}
-        {projects.map((p) => {
-          const rows = p.sessions.filter((r) => keep(r.env));
-          if (!rows.length) return null;
-          const body: ReactNode[] = [
-            <div key={`${p.id}-h`} className="proj"><Icon n="folder" />{p.name}<span className="n">{rows.length}</span></div>,
-            ...rows.map((s) => (
-              <button key={s.id} type="button" className={cx('srow', s.id === activeId && 'on')} aria-current={s.id === activeId ? 'true' : undefined}
-                title={`${s.name} · ${s.model}`} onClick={() => onPick(s)}>
-                <span className="nm">{s.name}</span><Status state={s.state} waitLabel="разрешить" /><span className="evm">{s.env === 'vps' ? 'VPS' : 'здесь'}</span><span className="tm">{timeLabel(s.time)}</span>
+      {settings ? (
+        <nav className="snav" style={{ paddingTop: 2 }} aria-label="Разделы настроек">
+          {SECTIONS.map((s) => (
+            <button key={s.id} type="button" className={cx('sni', section === s.id && 'on')} aria-current={section === s.id ? 'page' : undefined} onClick={() => c.go({ kind: 'settings', section: s.id })}>
+              <Icon n={s.icon as IconName} />{s.name}
+            </button>
+          ))}
+        </nav>
+      ) : (
+        <>
+          <div className="scap">
+            Сессии<span className="sp"></span>
+            <span className="chips" role="group" aria-label="Среда">
+              {chip('all', `Все ${n.all}`)}{chip('here', 'Здесь', true)}{chip('vps', 'VPS', true)}
+            </span>
+          </div>
+          <div className="plist">
+            {urgent.map((s) => (
+              <button key={s.id} type="button" className="srow need" onClick={() => c.go({ kind: 'session', id: s.id })}>
+                <span className="nm">{s.name}</span><Status state={s.state} waitLabel="ждёт" /><span className="tm">{timeLabel(s.time)}</span>
               </button>
-            )),
-          ];
-          return <div key={p.id}>{body}</div>;
-        })}
-        <div className="more">Показать ещё</div>
-      </div>
-      <button type="button" className="spill"><Icon n="set" />Настройки<Icon n="r" s className="ic-r" /></button>
+            ))}
+            {groups.map(({ project, sessions }) => (
+              <div key={project.id}>
+                <div className="proj"><Icon n="folder" />{project.name}<span className="n">{sessions.length}</span></div>
+                {sessions.map((s) => (
+                  <button key={s.id} type="button" className={cx('srow', s.id === c.active?.id && 'on')} aria-current={s.id === c.active?.id ? 'true' : undefined}
+                    title={`${s.name} · ${s.model}`} onClick={() => c.go({ kind: 'session', id: s.id })}>
+                    <span className="nm">{s.name}</span><Status state={s.state} waitLabel="разрешить" /><span className="evm">{s.env === 'vps' ? 'VPS' : 'здесь'}</span><span className="tm">{timeLabel(s.time)}</span>
+                  </button>
+                ))}
+              </div>
+            ))}
+            <div className="more">Показать ещё</div>
+          </div>
+        </>
+      )}
+      <button type="button" className={cx('spill', settings && 'on')} onClick={() => c.go(settings ? { kind: 'session', id: c.lastSessionId } : { kind: 'settings', section: 'general' })}>
+        <Icon n="set" />Настройки<Icon n="r" s className="ic-r" />
+      </button>
     </aside>
   );
 }

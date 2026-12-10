@@ -1,0 +1,316 @@
+// Телефон · PWA (до 640px): та же раскладка, что кадры М1–М3 — сессии, лента с разрешением, задачи, «Ещё».
+// Внизу — стеклянные вкладки; колонки карточек и кольца контекста нет. ?chrome=1 — рамка с «островком» и строкой
+// состояния, как на кадрах (для сверки), в настоящем PWA её нет.
+import { useEffect, useState, type ReactNode } from 'react';
+import type { FeedItem } from '../../data/types';
+import { SEARCH_DOCS, SECTIONS, kbPagesAfter, type SectionId } from '../../data/mock';
+import { PROJECTS, timeLabel } from '../../data/sessions';
+import { byEnv, envCounts, sidebarGroups, urgentSessions } from '../../lib/sessions';
+import { searchDocs } from '../../lib/search';
+import { cx } from '../../lib/cx';
+import { useConsole } from '../../app/Console';
+import { Icon, type IconName } from '../../components/Icon';
+import { Rich } from '../../components/Rich';
+import { Toast } from '../../components/Toast';
+import { SettingsPage } from '../SettingsPage';
+
+type PTab = 's' | 'f' | 't' | 'm';
+const TABS: Array<{ id: PTab; icon: IconName; label: string; badge?: number }> = [
+  { id: 's', icon: 'sessions', label: 'Сессии' },
+  { id: 'f', icon: 'act', label: 'Лента' },
+  { id: 't', icon: 'tasks', label: 'Задачи', badge: 3 },
+  { id: 'm', icon: 'more', label: 'Ещё' },
+];
+const MODE: Record<string, string> = { normal: 'Normal', auto: 'Авто', accept: 'Правки', plan: 'План' };
+const MODEL: Record<string, string> = { sonnet: 'Sonnet', opus: 'Opus', haiku: 'Haiku' };
+const plural = (n: number): string => `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'сессия' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 'сессии' : 'сессий'}`;
+const dotOk = <i className="dot" style={{ background: 'var(--ok)' }}></i>;
+
+/* строка состояния — только для сверки с кадрами */
+const SIG = '<svg viewBox="0 0 18 12" width="18" height="12" fill="currentColor"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="5" y="5" width="3" height="7" rx="1"/><rect x="10" y="2.5" width="3" height="9.5" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg>';
+const WIFI = '<svg viewBox="0 0 16 12" width="16" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M1.5 4.4a9.5 9.5 0 0 1 13 0M4.5 7.6a5.5 5.5 0 0 1 7 0"/><circle cx="8" cy="10.6" r="1.2" fill="currentColor" stroke="none"/></svg>';
+const BAT = '<svg viewBox="0 0 25 12" width="25" height="12"><rect x=".5" y=".5" width="21" height="11" rx="3.5" fill="none" stroke="currentColor" opacity=".45"/><rect x="2" y="2" width="15" height="8" rx="2" fill="currentColor"/><rect x="22.5" y="4" width="2" height="4" rx="1" fill="currentColor" opacity=".45"/></svg>';
+
+function PHeader({ title, sub, right, back }: { title: string; sub?: ReactNode; right?: ReactNode; back?: () => void }) {
+  // с кнопкой «назад» — компактный заголовок (кадр М2): кнопка, название и подпись, действие справа
+  return (
+    <div className="phead">
+      {back && <button type="button" className="gbtn ic" style={{ width: 34, height: 34 }} aria-label="Назад" onClick={back}><Icon n="r" s /></button>}
+      {back ? <div className="tt"><b>{title}</b>{sub && <div className="sub">{sub}</div>}</div> : <div><h1>{title}</h1>{sub && <div className="sub">{sub}</div>}</div>}
+      {back ? right : <><span className="sp"></span>{right}</>}
+    </div>
+  );
+}
+
+function PRow({ s, on, onClick }: { s: { id: string; name: string; env: string; time: string; state: string }; on: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className={cx('prow', on && 'on')} onClick={onClick}>
+      <span className="nm">{s.name}</span>
+      {s.state === 'run' && <span className="st"><i className="dot"></i></span>}
+      {s.state === 'wait' && <span className="st w"><i className="dot"></i>ждёт</span>}
+      <span className="evm">{s.env === 'vps' ? 'VPS' : 'здесь'}</span><span className="tm">{timeLabel(s.time)}</span>
+    </button>
+  );
+}
+
+function PSessions({ onOpen, onCreate }: { onOpen: (id: string) => void; onCreate: () => void }) {
+  const c = useConsole();
+  const n = envCounts(c.sessions);
+  const groups = sidebarGroups(c.sessions, PROJECTS, c.filter);
+  const chip = (k: 'all' | 'here' | 'vps', label: string, dot?: boolean) => (
+    <button type="button" className={cx('pchip', c.filter === k && 'on')} key={k} onClick={() => c.setFilter(k)}>{dot && <i className="dot"></i>}{label}</button>
+  );
+  return (
+    <>
+      <PHeader title="Сессии" sub={<span>{dotOk} {byEnv(c.sessions, 'vps').length ? 'VPS на связи' : 'VPS не на связи'} · {plural(c.sessions.length)}</span>}
+        right={<button type="button" className="btn primary" style={{ height: 34, padding: '0 14px' }} onClick={onCreate}><Icon n="plus" s />Новая</button>} />
+      <div className="pbody">
+        <div className="pchips">{chip('all', `Все ${n.all}`)}{chip('here', `Здесь ${n.here}`, true)}{chip('vps', `VPS ${n.vps}`, true)}</div>
+        <div className="plist">
+          {urgentSessions(c.sessions, c.filter).map((s) => (
+            <button type="button" className="prow" style={{ paddingLeft: 10 }} key={s.id} onClick={() => onOpen(s.id)}><span className="nm">{s.name}</span><span className="st w"><i className="dot"></i>ждёт</span><span className="tm">{timeLabel(s.time)}</span></button>
+          ))}
+          {groups.map(({ project, sessions }) => (
+            <div className="pgroup" key={project.id}>
+              <div className="pproj"><Icon n="folder" />{project.name}<span className="n">{sessions.length}</span></div>
+              {sessions.map((s) => <PRow key={s.id} s={s} on={s.id === c.active?.id} onClick={() => onOpen(s.id)} />)}
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function PComposer({ mode, onSent }: { mode: 'session' | 'draft'; onSent: () => void }) {
+  const c = useConsole();
+  const [value, setValue] = useState('');
+  // «новая сессия» на телефоне заводит сессию, а не пишет в открытую
+  const send = (): void => { if (!value.trim()) return; if (mode === 'draft') c.startSession(value); else c.send(value); setValue(''); onSent(); };
+  return (
+    <div className="pcomp">
+      <div className="pcbox">
+        <textarea className="ctext" rows={1} value={value} placeholder={mode === 'draft' ? 'Начать новую сессию…' : 'Написать агенту…'} aria-label="Сообщение агенту"
+          onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} />
+        <div className="pcbar">
+          <button type="button" className="plus" aria-label="Прикрепить"><Icon n="plus" /></button>
+          <span className="pick"><Icon n="spark" />{MODEL[c.model]} <Icon n="d" /></span>
+          <span className="pick"><Icon n="shield" />Авто <Icon n="d" /></span>
+          <span className="sp"></span>
+          <button type="button" className={cx('send', value.trim() && 'on')} aria-label="Отправить" disabled={!value.trim()} onClick={send}><Icon n="up" /></button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PFeedItem({ item, onResolve }: { item: FeedItem; onResolve: (item: Extract<FeedItem, { kind: 'permission' }>, r: 'allow' | 'deny') => void }) {
+  if (item.kind === 'you') return <div className="pme">{item.paragraphs.map((p, i) => <span key={i}><Rich parts={p} />{i < item.paragraphs.length - 1 ? ' ' : ''}</span>)}</div>;
+  if (item.kind === 'think') return null;
+  if (item.kind === 'handoff') return <div className="pagent dim">{'Переехала из VPS · файлы снапшотом за '}{item.snapshot}{', ветка '}<code className="inl">{item.branch}</code></div>;
+  if (item.kind === 'steps') {
+    return (
+      <div className="psteps">
+        <div className="sh"><Icon n="d" s />{item.title}<span className="r">{item.meta.replace(/^· /, '')}</span></div>
+        {item.steps.slice(0, 2).map((s, i) => (
+          <div className="pstep" key={i}><span>{s.tool}</span><span className="o">{s.target.replace(/^.*\/(?=[^/]+$)/, '…/')}</span><span className="res">{s.res.map(([t, cls]) => (cls ? <b key={t} className={cls}>{t}</b> : t))}</span></div>
+        ))}
+      </div>
+    );
+  }
+  if (item.kind === 'agent') {
+    return <div className="pagent">{item.paragraphs.map((p, i) => <span key={i}><Rich parts={p} />{item.typing && i === item.paragraphs.length - 1 && <span className="caret"></span>}{i < item.paragraphs.length - 1 ? ' ' : ''}</span>)}</div>;
+  }
+  if (item.kind !== 'permission') return null;
+  return (
+    <div className="pperm" role="alertdialog" aria-label={item.title}>
+      <div className="ph"><Icon n="warn" />{item.title}<span className="tag">{item.tag}</span><span className="when">{item.when.replace(/^ждёт /, '')}</span></div>
+      <div className="cmd">{'$ '}{item.command}</div>
+      <p className="why">{item.why}</p>
+      <button type="button" className="pbtn" onClick={() => onResolve(item, 'allow')}>Разрешить</button>
+      <button type="button" className="pbtn sec" onClick={() => onResolve(item, 'deny')}>Отклонить</button>
+    </div>
+  );
+}
+
+function PTasks({ onOpen }: { onOpen: (id: string) => void }) {
+  const c = useConsole();
+  return (
+    <>
+      <PHeader title="Задачи" sub={<span>{c.tasks[0]!.tasks.length + c.tasks[1]!.tasks.length + c.tasks[2]!.tasks.length} открытых · perimeter</span>} />
+      <div className="pbody pscroll">
+        <div style={{ padding: '0 16px' }}>
+          {c.tasks.map((col) => (
+            <div className="psteps" key={col.id}>
+              <div className="sh">{col.title}<span className="r">{col.tasks.length}</span></div>
+              {col.tasks.map((t) => (
+                <button type="button" className="pstep" key={t.id} onClick={() => { const s = c.sessions.find((x) => x.id === t.sessionId) ?? c.sessions.find((x) => x.name === t.session); if (s) onOpen(s.id); }}>
+                  <span className={cx('ag', t.agent?.color)}>{t.agent?.name ?? '—'}</span><span className="o">{t.title}</span><span className="res">{t.time}</span>
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function PKb() {
+  const [pageId, setPageId] = useState<string | null>(null);
+  const pages = kbPagesAfter(useConsole().kbDraft);
+  const page = pages.find((p) => p.id === pageId);
+  if (!page) {
+    return (
+      <>
+        <PHeader title="База знаний" back={() => setPageId('client')} />
+        <div className="pbody pscroll">
+          <div className="pnav">
+            {pages.map((p) => (
+              <button type="button" className="pni" key={p.id} onClick={() => setPageId(p.id)}><Icon n={p.draft ? 'draft' : 'md'} />{p.name}<span className="sp"></span><span className="r">{p.mark ?? (p.scope === 'common' ? 'общее' : '')}</span></button>
+            ))}
+          </div>
+        </div>
+      </>
+    );
+  }
+  return (
+    <>
+      <PHeader title={page.name} back={() => setPageId(null)} />
+      <div className="pbody pscroll">
+        <div className="kbart" style={{ padding: '0 16px 20px' }}>
+          <div className="meta">{'Обновлена '}{page.updated}{page.mark === 'старт' ? ' · агент получает на старте' : ''}</div>
+          {page.body.map((b, i) => (<div key={i}>{b.h2 && <h2>{b.h2}</h2>}{b.p && <p><Rich parts={b.p} /></p>}{b.ul && <ul>{b.ul.map((li, k) => <li key={k}><Rich parts={li} /></li>)}</ul>}</div>))}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function PSearch({ onOpen }: { onOpen: (id: string) => void }) {
+  const c = useConsole();
+  const [q, setQ] = useState('');
+  const hits = searchDocs(SEARCH_DOCS, q);
+  return (
+    <>
+      <PHeader title="Поиск" back={() => undefined} />
+      <div className="pbody pscroll" style={{ padding: '4px 16px 110px' }}>
+        <div className="srch"><Icon n="search" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Сессии, задачи, база знаний" aria-label="Поиск" autoFocus /><span className="sp"></span></div>
+        <div style={{ marginTop: 6 }}>
+          {q.trim() && hits.length === 0 && <div className="dim" style={{ padding: '14px 12px' }}>Ничего не нашлось</div>}
+          {hits.map((h) => (
+            <button type="button" className="srow2" key={h.doc.title + h.doc.kind} onClick={() => { const s = c.sessions.find((x) => x.name === h.doc.title); if (h.doc.kind === 'session' && s) onOpen(s.id); }}>
+              <div className="t">{h.doc.title}</div>
+              <div className="sn">{h.parts.map((p, i) => (p.code ? <code className="inl" key={i}>{p.text}</code> : p.hit ? <mark key={i}>{p.text}</mark> : <span key={i}>{p.text}</span>))}</div>
+              <div className="meta">{h.doc.meta}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function PSettings() {
+  const [section, setSection] = useState<SectionId | null>(null);
+  if (!section) {
+    return (
+      <>
+        <PHeader title="Настройки" back={() => setSection('general')} />
+        <div className="pbody">
+          <div className="pnav">
+            {SECTIONS.map((s) => (
+              <button type="button" className="pni" key={s.id} onClick={() => setSection(s.id)}><Icon n={s.icon as IconName} />{s.name}</button>
+            ))}
+          </div>
+        </div>
+      </>
+    );
+  }
+  return (
+    <>
+      <PHeader title={SECTIONS.find((s) => s.id === section)?.name ?? ''} back={() => setSection(null)} />
+      <div className="pbody pscroll page-scroll"><SettingsPage section={section} /></div>
+    </>
+  );
+}
+
+function PMore({ go, onOpen }: { go: (t: PTab) => void; onOpen: (id: string) => void }) {
+  const c = useConsole();
+  const [screen, setScreen] = useState<'kb' | 'search' | 'settings' | null>(null);
+  if (screen === 'kb') return <PKb />;
+  if (screen === 'search') return <PSearch onOpen={onOpen} />;
+  if (screen === 'settings') return <PSettings />;
+  return (
+    <>
+      <PHeader title="Ещё" sub={<span>{dotOk} 2 среды на связи · синк в порядке</span>} />
+      <div className="pbody">
+        <div className="pcard">
+          <div className="t">Среды</div>{'Сессии и синк проектов · обновлено только что'}
+          <div className="row"><Icon n="laptop" />Здесь · ноутбук<span className="r">{plural(byEnv(c.sessions, 'here').length)}</span></div><div className="bar"><i style={{ width: '18%' }}></i></div>
+          <div className="row"><Icon n="server" />VPS · velohost<span className="r">{plural(byEnv(c.sessions, 'vps').length)}</span></div><div className="bar"><i style={{ width: '42%' }}></i></div>
+        </div>
+        <div className="pnav">
+          <button type="button" className="pni" onClick={() => go('t')}><Icon n="tasks" />Задачи<span className="sp"></span><span className="r"><span className="pill n">3</span></span></button>
+          <button type="button" className="pni" onClick={() => setScreen('kb')}><Icon n="kb" />База знаний<span className="sp"></span><span className="r">{kbPagesAfter(c.kbDraft).length} страниц</span></button>
+          <button type="button" className="pni" onClick={() => setScreen('search')}><Icon n="search" />Поиск</button>
+          <button type="button" className="pni" onClick={() => c.showToast('Новых уведомлений нет')}><Icon n="bell" />Уведомления<span className="sp"></span><span className="r">2 новых</span></button>
+          <button type="button" className="pni" onClick={() => setScreen('settings')}><Icon n="set" />Настройки</button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+export function Phone({ chrome }: { chrome: boolean }) {
+  const c = useConsole();
+  const [tab, setTab] = useState<PTab>(() => (['s', 'f', 't', 'm'] as const).find((x) => x === new URLSearchParams(location.search).get('ptab')) ?? 's');
+  const [draft, setDraft] = useState(false);
+  const pfeedRef = useState(() => ({ current: null as HTMLDivElement | null }))[0];
+  const open = (id: string): void => { c.go({ kind: 'session', id }); setTab('f'); };
+  const id = c.view.kind === 'session' ? c.view.id : c.lastSessionId;
+  const row = c.sessions.find((s) => s.id === id);
+  const data = c.data[id];
+  // новое в ленте (запись или ещё напечатанная строка) — лента вниз, сообщение всегда видно над композером
+  useEffect(() => { const el = pfeedRef.current; if (el && tab === 'f') el.scrollTop = el.scrollHeight; }, [data?.feed, tab]);
+  return (
+    <div className={cx('phone', chrome && 'has-chrome')}>
+      {chrome && (
+        <>
+          <div className="island"></div>
+          <div className="pstat"><span>9:41</span><div className="r"><span dangerouslySetInnerHTML={{ __html: SIG }} /><span dangerouslySetInnerHTML={{ __html: WIFI }} /><span dangerouslySetInnerHTML={{ __html: BAT }} /></div></div>
+        </>
+      )}
+      {tab === 's' && <PSessions onOpen={open} onCreate={() => { setDraft(true); setTab('f'); }} />}
+      {tab === 'f' && !draft && row && data && (
+        <>
+          <PHeader title={row.name} back={() => setTab('s')} sub={`${row.project ?? ''} · ${row.env === 'vps' ? 'VPS' : 'здесь'} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}`}
+            right={<span className="btn ghost" style={{ padding: '0 8px' }}><Icon n="spark" s />{MODE[c.mode] ?? 'Normal'} <Icon n="d" s /></span>} />
+          <div className="pbody">
+            <div className="pfeed" ref={pfeedRef}>
+              {(data.feed.length ? data.feed : [{ kind: 'you' as const, paragraphs: [['Напиши агенту — лента пустая']] }]).map((item, i) => (
+                <PFeedItem key={i} item={item} onResolve={(it, r) => c.resolvePermission(it, r)} />
+              ))}
+            </div>
+            <PComposer mode="session" onSent={() => undefined} />
+          </div>
+        </>
+      )}
+      {tab === 'f' && (draft || !row) && (
+        <>
+          <PHeader title="Новая сессия" back={() => setDraft(false)} sub={`${PROJECTS.find((p) => p.id === c.draft.project)?.name ?? ''} · ${c.draft.env === 'vps' ? 'VPS' : 'здесь'}`} />
+          <div className="pbody"><div className="pfeed"><div className="pagent dim">{'Реплика в композере заведёт сессию в выбранном проекте и среде'}</div></div><PComposer mode="draft" onSent={() => { setDraft(false); setTab('f'); }} /></div>
+        </>
+      )}
+      {tab === 't' && <PTasks onOpen={open} />}
+      {tab === 'm' && <PMore go={setTab} onOpen={open} />}
+      <Toast />
+      <div className="ptabs" role="tablist">
+        {TABS.map(({ id: t, icon, label, badge }) => (
+          <button type="button" key={t} role="tab" aria-selected={tab === t} className={cx('ptab', tab === t && 'on')} onClick={() => { setTab(t); setDraft(false); }}><Icon n={icon} />{label}{badge !== undefined && <span className="b">{badge}</span>}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+

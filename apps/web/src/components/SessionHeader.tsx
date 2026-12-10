@@ -1,26 +1,40 @@
 // Шапка сессии: название, проект, статус, справа — режим доступа, колонка карточек, «развернуть».
-import type { ReactNode } from 'react';
+import { useRef, useState } from 'react';
+import type { Mode } from '../data/types';
+import { PROJECTS } from '../data/sessions';
 import { cx } from '../lib/cx';
+import { useConsole } from '../app/Console';
 import { Icon } from './Icon';
+import { AnchoredMenu, MenuHead, MenuItem, MenuSep } from './Menu';
 
-interface SessionHeaderProps {
-  title: string;
-  project: string;
-  running: boolean;
-  status?: ReactNode;
-  cards: boolean;
-  onToggleCards: () => void;
-}
+const MODES: Array<[Mode, string]> = [['normal', 'Normal'], ['auto', 'Авто'], ['accept', 'Принимать правки'], ['plan', 'План']];
 
-export function SessionHeader({ title, project, running, status, cards, onToggleCards }: SessionHeaderProps) {
+export function SessionHeader() {
+  const c = useConsole();
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
+  const mode = MODES.find(([id]) => id === c.mode)?.[1] ?? 'Normal';
+  const project = PROJECTS.find((p) => p.id === c.active?.project)?.name;
+  const cardsOn = c.view.kind === 'session' ? c.cardsOn[c.view.id] : false;
   return (
     <header className="mhead">
-      <span className="ttl">{title}</span>
-      <button type="button" className="pick">{project} <Icon n="d" s /></button>
-      {running && <span className="st"><i className="dot"></i>{status ?? 'работает'}</span>}
+      <span className="ttl">{c.active?.name ?? 'Новая сессия'}</span>
+      {project && <button type="button" className="pick">{project} <Icon n="d" s /></button>}
+      {c.active?.state === 'run' && <span className="st"><i className="dot"></i>работает</span>}
+      {c.active?.state === 'wait' && <span className="st w"><i className="dot"></i>ждёт разрешения</span>}
       <span className="sp"></span>
-      <button type="button" className="gbtn lite">Normal <Icon n="d" /></button>
-      <button type="button" className={cx('gbtn ic', cards && 'on')} title="Колонка карточек" aria-label="Колонка карточек" aria-pressed={cards} onClick={onToggleCards}>
+      <button ref={ref} type="button" className="gbtn lite" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>{mode} <Icon n="d" /></button>
+      {open && ref.current && (
+        <AnchoredMenu anchor={ref.current} onClose={() => setOpen(false)} align="right" width={300} aria-label="Режим доступа">
+          <MenuHead>Режим сессии</MenuHead>
+          {MODES.map(([id, label]) => (
+            <MenuItem key={id} hot={id === c.mode} onSelect={() => { c.setPick({ mode: id }); setOpen(false); }}>{label}</MenuItem>
+          ))}
+          <MenuSep />
+          <MenuHead>Для новой сессии — из настроек аккаунта</MenuHead>
+        </AnchoredMenu>
+      )}
+      <button type="button" className={cx('gbtn ic', cardsOn && 'on')} title="Колонка карточек" aria-label="Колонка карточек" aria-pressed={cardsOn} onClick={c.toggleCards}>
         <Icon n="panel" />
       </button>
       <button type="button" className="gbtn ic" title="Развернуть" aria-label="Развернуть"><Icon n="max" /></button>

@@ -30,3 +30,79 @@ textarea{resize:none}
 
 /* --- без колонки карточек чат занимает всю ширину: композер остаётся колонкой 680 по центру (кадр 02 в Figma) --- */
 .cbox{max-width:680px;margin:0 auto}
+
+/* --- кнопки-сегменты: те же правила, что у .seg>span из макета --- */
+.seg>button{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 14px;border-radius:8px;font-size:14px;font-weight:500;color:var(--fg2);white-space:nowrap}
+.seg>button.on{background:var(--raised);color:var(--fg);box-shadow:0 0 0 1px var(--lineS)}
+
+/* --- кольцо контекста — кнопка без лишней высоты строки --- */
+.ringbtn{display:grid;place-items:center;width:24px;height:24px;flex:none}
+.ringbtn .ring{display:block}
+
+/* --- колонка карточек: перетаскивание, палитра, карточки «Файлы», «Браузер», «Журнал» --- */
+.card.drag{opacity:.45}
+.pal .pi:hover{background:var(--hover)}
+.card .code-b{margin:2px 12px 10px;padding:8px 12px;border-radius:10px;background:var(--code);border:1px solid var(--line);font:12.5px/20px var(--mono);color:var(--fg2);white-space:pre;overflow:hidden}
+.card .urlbar{display:flex;align-items:center;gap:7px;height:32px;margin:8px 12px 0;padding:0 10px;border-radius:10px;background:var(--code);border:1px solid var(--line);font-size:13px;color:var(--dim)}
+.card .urlbar .ic{width:12px;height:12px}
+.card .shot{display:block;width:calc(100% - 24px);margin:8px 12px 10px;border-radius:10px;border:1px solid var(--line);aspect-ratio:1440/860;object-fit:cover;object-position:top center}
+.card .term-b.log{height:154px;white-space:pre;overflow:hidden}
+.mi.danger b{color:var(--err)}
+
+/* --- «Внешний вид»: без стекла — без размытия; ровный цвет вместо обоёв --- */
+html[data-glass="off"] :is(.side,.gbtn,.gcard,.perm,.cbox,.ctxp,.hl,.card,.pop,.ecard,.tile,.envc,.rowc,.bcard,.srch,.draft,.modal,.pperm,.psteps,.pcbox,.pcard,.pchip){backdrop-filter:none}
+html[data-wall="flat"] .win{background:var(--wall)}
+
+/* тело карточки без линии под заголовком — у терминала и журнала */
+.card .c-b.plain{border-top:0}
+
+/* --- кнопки-строки: кнопка сама не тянется на всю ширину, как div в макете --- */
+.sni,.srow,.mi,.pi,.frow,.kbi,.pni,.srow2,.pbtn,.swc{width:100%}
+
+/* --- раздел «Голос»: иконки mic в наборе макета нет --- */
+.ic-mic{--m:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5.75' y='1.75' width='4.5' height='8' rx='2.25'/%3E%3Cpath d='M3 7.5a5 5 0 0 0 10 0M8 12.5v2.25'/%3E%3C/svg%3E")}
+
+/* --- поля внутри «стекла»: поиск и вводная в диалоге --- */
+.srch input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--fg);font:inherit}
+.srch input::placeholder{color:var(--dim)}
+.modal textarea.tx{display:block;width:100%;resize:none;outline:0;overflow:hidden;color:var(--fg)}
+.sel.full{width:100%}
+.swc.off{opacity:.45;cursor:not-allowed}
+
+/* --- телефон · PWA (до 640px): та же раскладка, что кадры М1–М3; оболочка на весь экран --- */
+.win.phone-mode{display:block}
+.win.phone-mode .phone{width:100%;height:100%;border-radius:0;box-shadow:none;min-height:0}
+.phone .phead{padding-top:calc(4px + env(safe-area-inset-top))}
+.phone.has-chrome .phead{padding-top:4px}
+.phone .pbody.pscroll,.phone .pfeed{overflow-y:auto;overscroll-behavior:contain}
+.phone .page{padding:4px 16px 110px;overflow:visible}
+.phone .tiles,.phone .swatches{grid-template-columns:1fr 1fr}
+.phone .set{flex-wrap:wrap}
+.phone .set .tt{flex:1 1 100%}
+.phone .kanban{grid-template-columns:1fr}
+.phone .sres{grid-template-columns:1fr}
+.phone .kb{grid-template-columns:1fr;height:auto}
+.phone .ctext{display:block;width:100%;border:0;outline:0;background:transparent;color:var(--fg);overflow:auto}
+.phone .ctext::placeholder{color:var(--dim)}
+.pstep{width:100%;text-align:left}
+.pstep .ag{font-weight:600;flex:none}
+.pstep .ag.a{color:#30d158}.pstep .ag.b{color:#5ac8fa}.pstep .ag.c{color:#ffb340}
+[data-theme="light"] .pstep .ag.a{color:#146829}[data-theme="light"] .pstep .ag.b{color:#0058b8}[data-theme="light"] .pstep .ag.c{color:#7a4000}
+.pagent.dim{color:var(--dim);font-size:14px}
+
+/* лента телефона: короткая прижата вниз, длинная прокручивается с начала (flex-end обрезал бы верх) */
+.phone .pfeed{justify-content:flex-start}
+.phone .pfeed>:first-child{margin-top:auto}
+
+/* заглушка «Пульт не отрисовался» — граница ошибки в корне (App · Guard) */
+.crash{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:420px;padding:22px 22px 18px;border-radius:20px;border:1px solid var(--lineS);background:var(--surface-2);box-shadow:var(--shadow-lg);text-align:center;color:var(--fg)}
+.crash h2{margin:0 0 6px;font-size:20px;font-weight:700}
+.crash p{margin:0 0 16px;font-size:14px;line-height:1.5;color:var(--dim)}
+
+/* тост на страницах вне сессии — над содержимым, по центру колонки (App · toasthost); на телефоне — над вкладками */
+.toasthost{grid-column:2;grid-row:1;position:relative;pointer-events:none;z-index:6}
+.toasthost .toast{pointer-events:auto}
+.phone .toast{bottom:92px;max-width:calc(100% - 28px);white-space:normal;text-align:center}
+
+/* в светлой теме выключенный переключатель серый: правило темы у макета перебивало .sw.off */
+[data-theme="light"] .sw.off{background:rgba(127,127,127,.3)}

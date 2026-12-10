@@ -1,0 +1,77 @@
+// Поповер-меню у кнопки: позиция считается от якоря после вставки (внутри ближайшего позиционированного
+// предка), закрывается кликом мимо и Esc. Без стрелок — «стекло» их не рисует.
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { cx } from '../lib/cx';
+import { Icon, type IconName } from './Icon';
+
+/** Клик мимо, Esc — закрыть. */
+export function useDismiss(ref: RefObject<HTMLElement | null>, onClose: () => void, also?: RefObject<HTMLElement | null>): void {
+  useLayoutEffect(() => {
+    const down = (e: MouseEvent): void => {
+      const t = e.target as Node | null;
+      if (ref.current?.contains(t) || also?.current?.contains(t)) return;
+      onClose();
+    };
+    const key = (e: KeyboardEvent): void => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('mousedown', down);
+    document.addEventListener('keydown', key);
+    return () => { document.removeEventListener('mousedown', down); document.removeEventListener('keydown', key); };
+  }, [ref, onClose, also]);
+}
+
+export interface AnchoredMenuProps {
+  anchor: HTMLElement;
+  onClose: () => void;
+  placement?: 'bottom' | 'top';
+  /** выравнивание по краю якоря */
+  align?: 'left' | 'right';
+  /** фиксированные координаты классом (как у меню среды: .comp .menu) — тогда без расчёта */
+  className?: string;
+  width?: number;
+  role?: string;
+  'aria-label'?: string;
+  children: ReactNode;
+}
+
+export function AnchoredMenu({ anchor, onClose, placement = 'bottom', align = 'left', className, width, role, children, ...rest }: AnchoredMenuProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [style, setStyle] = useState<CSSProperties | undefined>(width ? { width } : undefined);
+  useDismiss(ref, onClose, { current: anchor });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const parent = el?.offsetParent as HTMLElement | null;
+    if (!el || !parent) return;
+    const a = anchor.getBoundingClientRect();
+    const p = parent.getBoundingClientRect();
+    const left = align === 'left' ? a.left - p.left : a.right - p.left - el.offsetWidth;
+    setStyle({
+      ...(width ? { width } : {}),
+      right: 'auto',
+      left,
+      ...(placement === 'bottom' ? { top: a.bottom - p.top + 8 } : { bottom: p.bottom - a.top + 8 }),
+    });
+  }, [anchor, placement, align, width]);
+  return (
+    <div ref={ref} className={cx('pop', 'menu', className)} style={style} role={role} aria-label={rest['aria-label']} {...rest}>
+      {children}
+    </div>
+  );
+}
+
+/** Пункт меню: иконка, текст, справа — подсказка. */
+export function MenuItem({ icon, hot, right, onSelect, children, danger }: { icon?: IconName; hot?: boolean; right?: ReactNode; onSelect?: () => void; children: ReactNode; danger?: boolean }) {
+  return (
+    <button type="button" className={cx('mi', hot && 'hot', danger && 'danger')} role="menuitem" onClick={onSelect}>
+      {icon && <Icon n={icon} />}<b>{children}</b>{right && <span className="r">{right}</span>}
+    </button>
+  );
+}
+
+export function MenuSep(): ReactNode {
+  return <div className="msep"></div>;
+}
+
+/** Заголовок блока меню — серым. */
+export function MenuHead({ children }: { children: ReactNode }) {
+  return <div className="mhead">{children}</div>;
+}

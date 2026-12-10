@@ -1,9 +1,12 @@
-// Лента сессии: сообщения человека, «размышление», карточка шагов с диффом, ответ агента, карточка разрешения.
-import { useEffect, useRef } from 'react';
+// Лента сессии: сообщения человека, «размышление», карточка шагов с диффом, ответ агента, карточка разрешения,
+// строка «переехала из VPS». Новая запись — лента вниз.
+import { useEffect, useRef, useState } from 'react';
 import type { DiffLine, FeedItem, FeedPermission, FeedSteps } from '../data/types';
 import { cx } from '../lib/cx';
+import { useConsole } from '../app/Console';
 import { Icon } from './Icon';
 import { Rich } from './Rich';
+import { Btn } from './primitives';
 
 /** Дифф: строка = номера в двух колонках, знак, код с подсветкой. */
 export function DiffBlock({ lines }: { lines: DiffLine[] }) {
@@ -30,7 +33,7 @@ function StepsCard({ item }: { item: FeedSteps }) {
     <div className="gcard steps">
       <div className="sh">
         <Icon n="d" /><b>{item.title}</b><span className="dim">{item.meta}</span>
-        <span className="r"><b className="add">+{item.added}</b> <b className="del">−{item.removed}</b></span>
+        <span className="r">{item.added > 0 && <><b className="add">+{item.added}</b> <b className="del">−{item.removed}</b></>}</span>
       </div>
       {item.steps.map((s, i) => (
         <div key={i}>
@@ -42,40 +45,69 @@ function StepsCard({ item }: { item: FeedSteps }) {
   );
 }
 
-function PermissionCard({ item, onResolve }: { item: FeedPermission; onResolve: (r: 'allow' | 'deny' | 'always') => void }) {
+/** «ждёт N с» — живой счётчик, пока карточка не решена. */
+function useWaitSeconds(at: number | undefined, fallback: string): string {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (at === undefined) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [at]);
+  if (at === undefined) return fallback;
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  return `ждёт ${s} с`;
+}
+
+function PermissionCard({ item }: { item: FeedPermission }) {
+  const c = useConsole();
+  const when = useWaitSeconds(item.at, item.when);
   return (
-    <div className="perm">
-      <div className="ph"><Icon n="warn" />{item.title}<span className="tag">{item.tag}</span><span className="when">{item.when}</span></div>
+    <div className="perm" role="alertdialog" aria-label={item.title}>
+      <div className="ph"><Icon n="warn" />{item.title}<span className="tag">{item.tag}</span><span className="when">{when}</span></div>
       <pre className="cmd"><b>$ </b>{item.command}</pre>
       <p className="why">{item.why}</p>
       <div className="pa">
-        <button type="button" className="btn primary" onClick={() => onResolve('allow')}>Разрешить</button>
-        <button type="button" className="btn" onClick={() => onResolve('deny')}>Отклонить</button>
-        <button type="button" className="btn ghost" onClick={() => onResolve('always')}>Дальше не спрашивать</button>
+        <Btn primary onClick={() => c.resolvePermission(item, 'allow')}>Разрешить</Btn>
+        <Btn onClick={() => c.resolvePermission(item, 'deny')}>Отклонить</Btn>
+        <Btn ghost onClick={() => c.resolvePermission(item, 'always')}>Дальше не спрашивать</Btn>
       </div>
     </div>
   );
 }
 
-export interface FeedProps {
-  items: FeedItem[];
-  onResolve: (item: FeedPermission, r: 'allow' | 'deny' | 'always') => void;
+function HandoffLine({ item }: { item: Extract<FeedItem, { kind: 'handoff' }> }) {
+  const from = item.env === 'vps' ? 'VPS' : 'здесь';
+  return (
+    <div className="hl">
+      <Icon n="laptop" />
+      <span>
+        {'Переехала из '}{from}{' · '}{item.host}{' — файлы снапшотом за '}{item.snapshot}{', ветка '}<code className="inl">{item.branch}</code>{'; разговор — пересказом, полный остался '}{item.env === 'vps' ? 'на VPS' : 'здесь'}
+      </span>
+    </div>
+  );
 }
 
-export function Feed({ items, onResolve }: FeedProps) {
+export function Feed() {
+  const c = useConsole();
   const ref = useRef<HTMLDivElement>(null);
+  const items = c.current?.feed ?? [];
+  // ключи — по экземпляру записи: после снятия карточки остальные не «переезжают» в чужие ключи
+  const ids = useRef(new WeakMap<object, number>());
+  const seq = useRef(0);
+  const keyOf = (item: FeedItem): number => { let k = ids.current.get(item); if (k === undefined) { k = ++seq.current; ids.current.set(item, k); } return k; };
   // новая запись — лента вниз; сообщение всегда видно над композером
   useEffect(() => { const el = ref.current; if (el) el.scrollTop = el.scrollHeight; }, [items]);
   return (
     <div className="feed" ref={ref}>
       <div className="fcol">
         {items.map((item, i) => {
-          if (item.kind === 'steps') return <StepsCard key={i} item={item} />;
-          if (item.kind === 'permission') return <PermissionCard key={i} item={item} onResolve={(r) => onResolve(item, r)} />;
-          if (item.kind === 'think') return <div key={i} className="think"><Icon n="spark" /><Rich parts={item.paragraphs[0] ?? []} /></div>;
+          if (item.kind === 'steps') return <StepsCard key={keyOf(item)} item={item} />;
+          if (item.kind === 'permission') return <PermissionCard key={keyOf(item)} item={item} />;
+          if (item.kind === 'handoff') return <HandoffLine key={keyOf(item)} item={item} />;
+          if (item.kind === 'think') return <div key={keyOf(item)} className="think"><Icon n="spark" /><Rich parts={item.paragraphs[0] ?? []} /></div>;
           const last = item.paragraphs.length - 1;
           return (
-            <div key={i} className={item.kind}>
+            <div key={keyOf(item)} className={item.kind}>
               {item.paragraphs.map((p, k) => (
                 <p key={k}><Rich parts={p} />{item.typing && k === last && <span className="caret"></span>}</p>
               ))}

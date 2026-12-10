@@ -18,6 +18,8 @@
   "scripts": {
     "dev": "vite dev",
     "stand": "node scripts/stand.mjs",
+    "e2e": "tsx scripts/e2e.mts",
+    "frames": "scripts/frames.sh",
     "build": "vite build",
     "preview": "vite preview"
   }
