@@ -894,6 +894,42 @@ function inheritedEnvWithoutCreds(): Record<string, string> {
   return env;
 }
 
+/**
+ * Ключи, которыми settings.json общей папки уводит сессию на чужой аккаунт: креды с адресом (ACCOUNT_CRED_ENV)
+ * и подмены моделей (MODEL_VARS).
+ */
+export const ROUTING_ENV_KEYS: readonly string[] = [...ACCOUNT_CRED_ENV, ...MODEL_VARS];
+
+/**
+ * Блок env из settings.json папки, где живёт профиль без своей: там же, где обычный Claude Code пользователя
+ * (аккаунт supervisor'а). Настоящий CLI применяет его ПОВЕРХ окружения процесса (проверено на 2.1.319 подставными
+ * шлюзами, 11.12: аккаунт на ключе из profiles.json ушёл с чужим токеном, адресом и подменой моделей) — так настроен
+ * GLM у владельца локально. Базовому аккаунту и профилю со своей папкой возвращать нечего: их settings.json — их.
+ */
+export function sharedSettingsEnv(p: Profile): Record<string, string> | undefined {
+  if (p.name === BASE_PROFILE && isBaseLike(p)) return undefined;
+  if (p.configDir !== undefined || p.env?.['CLAUDE_CONFIG_DIR'] !== undefined) return undefined;
+  return settingsEnv(profileConfigDir(p));
+}
+
+/**
+ * Оверлей запуска (settings.env флаг-уровня — выше settings.json папки): по каждому маршрутизирующему ключу из
+ * чужого settings.json — значение аккаунта из его настоящего окружения (applyProfile), нет у аккаунта — пустая
+ * строка: Claude Code читает её как «не задано» (адрес — Anthropic по умолчанию, подмены моделей снимаются;
+ * проверено на 2.1.319). undefined — гасить нечего (общей папки нет или в её settings.json нет таких ключей).
+ */
+export function routingEnvOverlay(p: Profile | undefined, env: Record<string, string> | undefined): Record<string, string> | undefined {
+  if (!p) return undefined;
+  const shared = sharedSettingsEnv(p);
+  if (!shared) return undefined;
+  const out: Record<string, string> = {};
+  for (const k of ROUTING_ENV_KEYS) {
+    if (shared[k] === undefined) continue;
+    out[k] = env?.[k] ?? '';
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /** Переменные Claude Code, которыми управляют настройки авто-режима аккаунта (research/auto-mode-gateway.md). */
 export const AUTO_MODE_SERVER_VAR = 'CLAUDE_CODE_AUTO_MODE_SERVER';
 export const AUTO_MODE_MODEL_VAR = 'CLAUDE_CODE_AUTO_MODE_MODEL';

@@ -13,6 +13,9 @@ export interface CapturedRequest {
   tools: string[];
   stream: boolean;
   betas: string;
+  /** с какими кредами пришёл запрос: Authorization (Bearer) и x-api-key — какой аккаунт на самом деле работает */
+  auth?: string;
+  key?: string;
   body: Record<string, unknown>;
 }
 
@@ -62,6 +65,8 @@ export async function startFakeGateway(opts: {
       ...(body['thinking'] !== undefined ? { thinking: body['thinking'] } : {}),
       extra, tools, stream,
       betas: String(req.headers['anthropic-beta'] ?? ''),
+      ...(req.headers['authorization'] !== undefined ? { auth: String(req.headers['authorization']) } : {}),
+      ...(req.headers['x-api-key'] !== undefined ? { key: String(req.headers['x-api-key']) } : {}),
       body,
     });
     const id = `msg_fake_${requests.length}`;

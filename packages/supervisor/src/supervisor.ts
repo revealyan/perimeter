@@ -15,7 +15,8 @@ import { readUserMcp } from './mcp.js';
 import { TASK_TOOLS } from './session/tasks.js';
 import { WssServer } from './wss.js';
 import { RemoteBrowserManager, chromiumLauncher, findChromium, sweepTmpProfiles } from './panels/rbrowser.js';
-import { accountEnv, applyProfile, explicitConfigDir, ProfileRegistry } from './profiles.js';
+import { accountEnv, applyProfile, explicitConfigDir, ProfileRegistry, routingEnvOverlay } from './profiles.js';
+import { launchSettingsDir, sweepLaunchSettings, writeLaunchSettings } from './session/launchSettings.js';
 import { fetchProviderModels, providerAccess } from './providerModels.js';
 import { accountsRoot } from './accounts.js';
 import { ProjectStore } from './projects.js';
@@ -86,6 +87,21 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
   // свой компьютер (приложение запускает с PERIMETER_LOCAL=1): аккаунт по умолчанию — Claude Code пользователя, не прячем
   if (process.env['PERIMETER_LOCAL'] === '1') profiles.keepBase = true;
   const projects = new ProjectStore(opts.projectsFile ?? join(homedir(), '.perimeter', 'projects.json'));
+  // файлы оверлея запуска (креды аккаунта поверх чужого settings.json общей папки) — рядом с profiles.json;
+  // после рестарта живых процессов с ними нет — чистим
+  const launchDir = launchSettingsDir(dirname(profilesFile));
+  const sweptLaunch = sweepLaunchSettings(launchDir);
+  if (sweptLaunch > 0) console.log(`[launch] убрано файлов оверлея прошлых запусков: ${sweptLaunch}`);
+  // временный процесс аккаунта (список моделей у Claude Code, лимиты подписки) — с тем же оверлеем, что и сессии:
+  // иначе чужой settings.json общей папки уведёт и его на чужой аккаунт
+  const probeOptions = (name: string | undefined): { env?: Record<string, string>; settings?: Options['settings'] } => {
+    const env = applyProfile(profiles.get(name), {}).env;
+    const routing = routingEnvOverlay(profiles.get(name), env);
+    return {
+      ...(env !== undefined ? { env } : {}),
+      ...(routing !== undefined ? { settings: writeLaunchSettings(launchDir, `probe-${name ?? 'default'}`, { env: routing }) as Options['settings'] } : {}),
+    };
+  };
 
   // параметры субпроцесса: сессионные настройки поверх профиля аккаунта (мультиакк)
   // тёплые процессы пула — пересоздать (подменяется, когда пул создан ниже)
@@ -111,9 +127,13 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
     const ultracodeKeyword = profiles.ultracodeAllowed(sess.profile);
     // лимит ответа аккаунта при усилии сессии (на ходу меняется вместе с усилием — wss → setFlags)
     const outputTokens = profiles.outputTokens(sess.profile, sess.effort);
+    // аккаунт без своей папки живёт в общей settings.json: её креды/адрес/подмены моделей Claude Code кладёт поверх
+    // env процесса — гасим оверлеем запуска (значения аккаунта, остальное — сброс)
+    const routingEnv = routingEnvOverlay(profiles.forSession(sess.profile), picked.env);
     return {
       ...withProfile,
       ...(outputTokens !== undefined ? { outputTokens } : {}),
+      ...(routingEnv !== undefined ? { routingEnv } : {}),
       ...(base.cwd !== undefined || sess.cwd !== undefined ? { cwd: sess.cwd ?? base.cwd } : {}),
       ...(sess.permissionMode !== undefined ? { permissionMode: sess.permissionMode as typeof base.permissionMode }
         : base.permissionMode !== undefined ? { permissionMode: base.permissionMode } : {}),
@@ -147,8 +167,11 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
     extra: { resume?: string; forkSession?: boolean } = {},
   ) => {
     const delegateOn = sess.parentSessionId === undefined && profiles.delegateAllowed(sess.profile);
+    const options = buildOptions(sess);
     return sdkFactory({
-      ...buildOptions(sess),
+      ...options,
+      // оверлей запуска с кредами аккаунта — файлом по id сессии (перезапуски процесса перезаписывают его)
+      ...(options.routingEnv !== undefined ? { launchSettings: { dir: launchDir, key: sessionId } } : {}),
       ...extra,
       // воркер без worktree — read-only; worktree-воркер правит свою копию свободно
       ...(sess.parentSessionId !== undefined && sess.editable !== true ? { readonly: true } : {}),
@@ -187,11 +210,15 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
 
   // форк: копия истории до текущего момента в новую сессию (SDK resume + forkSession)
   const forkFactory: NonNullable<import('./session/manager.js').SessionCreateOptions['forkFactory']> =
-    (claudeSessionId, info) => sdkFactory({
-      ...buildOptions(info),
-      resume: claudeSessionId,
-      forkSession: true,
-    });
+    (claudeSessionId, info) => {
+      const options = buildOptions(info);
+      return sdkFactory({
+        ...options,
+        ...(options.routingEnv !== undefined ? { launchSettings: { dir: launchDir, key: `fork-${claudeSessionId}` } } : {}),
+        resume: claudeSessionId,
+        forkSession: true,
+      });
+    };
 
   // инвариант 2: после kill -9 реестр восстанавливается, сессии resumable (и форкаемые)
   const restored = store.load();
@@ -212,9 +239,15 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
           return new PrewarmPool(poolSize, { ...(baseEnv !== undefined ? { env: baseEnv } : {}), ...prewarmBase(undefined) }, { defaults: base });
         }
         if (perProfile <= 0 || !profiles.get(profile)) return null;
-        // env профиля (z.ai/свой CLAUDE_CONFIG_DIR) — как у холодного пути через applyProfile
+        // env профиля (z.ai/свой CLAUDE_CONFIG_DIR) — как у холодного пути через applyProfile; чужой settings.json
+        // общей папки гасим оверлеем запуска (файл — на prewarm, в силе до первого запроса; claim его не снимает)
         const env = applyProfile(profiles.get(profile), {}).env;
-        return new PrewarmPool(perProfile, { ...(env !== undefined ? { env } : {}), ...prewarmBase(profile) }, { defaults: base });
+        const routing = routingEnvOverlay(profiles.get(profile), env);
+        return new PrewarmPool(perProfile, {
+          ...(env !== undefined ? { env } : {}),
+          ...(routing !== undefined ? { settings: writeLaunchSettings(launchDir, `pool-${profile}`, { env: routing }) as Options['settings'] } : {}),
+          ...prewarmBase(profile),
+        }, { defaults: base });
       }, warmFor)
     : null;
   pool?.fill();
@@ -255,8 +288,7 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
         return fetchZaiUsage(access.baseUrl, access.key);
       }
       if (src === 'claude') {
-        const env = applyProfile(profiles.get(profiles.internal(name)), {}).env;
-        return usageFromUsageApi(await fetchUsageApi({ ...(env !== undefined ? { env } : {}), ...(base.cwd !== undefined ? { cwd: base.cwd } : {}) }));
+        return usageFromUsageApi(await fetchUsageApi({ ...probeOptions(profiles.internal(name)), ...(base.cwd !== undefined ? { cwd: base.cwd } : {}) }));
       }
       return null;
     },
@@ -270,8 +302,7 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
           console.log(`[models] ${name}: у провайдера список не получен (${String((err as Error)?.message ?? err)}) — беру у Claude Code`);
         }
       }
-      const env = applyProfile(profiles.get(profiles.internal(name)), {}).env;
-      const models = await fetchSupportedModels({ ...(env !== undefined ? { env } : {}), ...(base.cwd !== undefined ? { cwd: base.cwd } : {}) });
+      const models = await fetchSupportedModels({ ...probeOptions(profiles.internal(name)), ...(base.cwd !== undefined ? { cwd: base.cwd } : {}) });
       return { models, from: 'claude-code' as const };
     },
   });

@@ -9,6 +9,7 @@ import { DELEGATE_SERVER } from '../delegate.js';
 import type { EngineHooks } from './engine.js';
 import type { PermissionResult, QueryLike, SdkUserInput } from './types.js';
 import { outputTokensEnv } from './outputTokens.js';
+import { defaultLaunchSettingsDir, writeLaunchSettings } from './launchSettings.js';
 export { OUTPUT_TOKENS_VAR, outputTokensEnv } from './outputTokens.js';
 
 /** Наш ответ на карточку → контракт canUseTool SDK (общий для холодного пути и пула). */
@@ -55,6 +56,13 @@ export interface SdkSessionOptions {
   disallowedTools?: string[];
   /** сессия-воркер (read-only): правки файлов запрещены, остальное — обычные разрешения */
   readonly?: boolean;
+  /**
+   * Чужие креды/адрес/подмены моделей из settings.json общей папки — гасятся оверлеем запуска (routingEnvOverlay,
+   * profiles.ts). Здесь секреты аккаунта, поэтому оверлей уходит файлом: launchSettings.
+   */
+  routingEnv?: Record<string, string>;
+  /** файл оверлея запуска: каталог и имя (id сессии); нет — ~/.perimeter/launch, ключ «session» */
+  launchSettings?: { dir: string; key: string };
 }
 
 /** Инструменты, меняющие файлы: воркеру делегирования запрещены (read-only). */
@@ -88,15 +96,33 @@ export function thinkingOption(env: Record<string, string | undefined> = process
   return undefined;
 }
 
-/** Флаги-оверлей настроек CLI для старта: ultracode, слово-триггер, окно контекста, лимит ответа. Пусто — без оверлея. */
-export function flagSettings(sess: { ultracode?: boolean; ultracodeKeyword?: boolean; window?: number; outputTokens?: number | null }): Record<string, unknown> | undefined {
+/**
+ * Флаги-оверлей настроек CLI для старта: ultracode, слово-триггер, окно контекста, лимит ответа, чужие креды общей
+ * папки (routingEnv — гасятся значениями аккаунта). Пусто — без оверлея.
+ */
+export function flagSettings(
+  sess: { ultracode?: boolean; ultracodeKeyword?: boolean; window?: number; outputTokens?: number | null; routingEnv?: Record<string, string> },
+): Record<string, unknown> | undefined {
+  const env = { ...(sess.outputTokens !== undefined ? outputTokensEnv(sess.outputTokens) : {}), ...(sess.routingEnv ?? {}) };
   const out: Record<string, unknown> = {
     ...(sess.ultracode === true && sess.ultracodeKeyword !== false ? { ultracode: true } : {}),
     ...(sess.ultracodeKeyword === false ? { workflowKeywordTriggerEnabled: false } : {}),
     ...(sess.window !== undefined ? { autoCompactWindow: sess.window } : {}),
-    ...(sess.outputTokens !== undefined ? { env: outputTokensEnv(sess.outputTokens) } : {}),
+    ...(Object.keys(env).length > 0 ? { env } : {}),
   };
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Options.settings фабрики: оверлей флагов. Без секретов — объектом (SDK уносит его в командную строку сам); с чужими
+ * кредами общей папки (routingEnv) — файлом, CLI получает только путь (launchSettings.ts).
+ */
+export function settingsOption(sess: SdkSessionOptions): Options['settings'] | undefined {
+  const flags = flagSettings(sess);
+  if (flags === undefined) return undefined;
+  if (sess.routingEnv === undefined) return flags as Options['settings'];
+  const file = writeLaunchSettings(sess.launchSettings?.dir ?? defaultLaunchSettingsDir(), sess.launchSettings?.key ?? 'session', flags);
+  return file as unknown as Options['settings'];
 }
 
 /**
@@ -113,6 +139,7 @@ export function assertCwd(cwd: string | undefined): void {
 export function sdkFactory(sess: SdkSessionOptions) {
   return (input: AsyncIterable<SdkUserInput>, hooks: EngineHooks): QueryLike => {
     assertCwd(sess.cwd);
+    const settings = settingsOption(sess);
     const options: Options = {
       includePartialMessages: sess.includePartialMessages ?? true,
       forwardSubagentText: sess.forwardSubagentText ?? true,
@@ -133,7 +160,7 @@ export function sdkFactory(sess: SdkSessionOptions) {
       ...(sess.disallowedTools !== undefined ? { disallowedTools: sess.disallowedTools } : {}),
       ...(sess.effort !== undefined ? { effort: sess.effort } : {}),
       ...(thinkingOption() !== undefined ? { thinking: thinkingOption()! } : {}),
-      ...(flagSettings(sess) !== undefined ? { settings: flagSettings(sess) as Options['settings'] } : {}),
+      ...(settings !== undefined ? { settings } : {}),
       // явный путь к CLI (packaged-приложение: бинарь в докачанном node_modules — сам SDK его из бандла не разрезолвит)
       ...(process.env.PERIMETER_CLI_PATH !== undefined ? { pathToClaudeCodeExecutable: process.env.PERIMETER_CLI_PATH } : {}),
     };
@@ -192,11 +219,11 @@ export function toModelInfo(m: Pick<ModelInfo, 'value' | 'displayName' | 'suppor
  * API экспериментальный (usage_EXPERIMENTAL_MAY_CHANGE_…): нет метода — undefined. У входа токеном подписки
  * rate_limits_available=false — тогда лимиты берутся из ответов API в сессиях (rate_limit_event).
  */
-export async function fetchUsageApi(opts: { env?: Record<string, string>; cwd?: string }, timeoutMs = 30_000): Promise<unknown> {
+export async function fetchUsageApi(opts: { env?: Record<string, string>; cwd?: string; settings?: Options['settings'] }, timeoutMs = 30_000): Promise<unknown> {
   const idle: AsyncIterable<SDKUserMessage> = {
     [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<SDKUserMessage>>(() => undefined) }),
   };
-  const q = query({ prompt: idle, options: { cwd: opts.cwd ?? homedir(), ...(opts.env !== undefined ? { env: opts.env } : {}) } });
+  const q = query({ prompt: idle, options: { cwd: opts.cwd ?? homedir(), ...(opts.env !== undefined ? { env: opts.env } : {}), ...(opts.settings !== undefined ? { settings: opts.settings } : {}) } });
   const fn = (q as unknown as { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?: (o: { skipBehaviors: boolean }) => Promise<unknown> })
     .usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -216,7 +243,7 @@ export async function fetchUsageApi(opts: { env?: Record<string, string>; cwd?: 
  * Список моделей аккаунта у самого Claude Code — без сообщения в сессию и без расхода токенов:
  * временный query с пустым потоком ввода, initialize отдаёт модели (проверено на CLI: ~2.5 с, процесс сразу закрывается).
  */
-export async function fetchSupportedModels(opts: { env?: Record<string, string>; cwd?: string }, timeoutMs = 20_000): Promise<ModelInfoFrame[]> {
+export async function fetchSupportedModels(opts: { env?: Record<string, string>; cwd?: string; settings?: Options['settings'] }, timeoutMs = 20_000): Promise<ModelInfoFrame[]> {
   // поток ввода, который никогда ничего не отдаёт: процесс поднимается, но хода нет
   const idle: AsyncIterable<SDKUserMessage> = {
     [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<SDKUserMessage>>(() => undefined) }),
@@ -226,6 +253,7 @@ export async function fetchSupportedModels(opts: { env?: Record<string, string>;
     options: {
       cwd: opts.cwd ?? homedir(),
       ...(opts.env !== undefined ? { env: opts.env } : {}),
+      ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
     },
   });
   let timer: ReturnType<typeof setTimeout> | null = null;

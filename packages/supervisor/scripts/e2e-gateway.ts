@@ -5,7 +5,7 @@
 // Запуск: npx tsx packages/supervisor/scripts/e2e-gateway.ts   (сам перезапускается с временным HOME —
 // настоящие ~/.claude и ~/.perimeter не трогает)
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -22,6 +22,7 @@ if (process.env['PERIMETER_E2E_HOME'] === undefined) {
 const { default: WebSocket } = await import('ws');
 const { startSupervisor } = await import('../src/supervisor.js');
 const { startFakeGateway } = await import('./fake-gateway.js');
+type CapturedRequest = import('./fake-gateway.js').CapturedRequest;
 
 const home = process.env['PERIMETER_E2E_HOME']!;
 const nowSec = Math.floor(Date.now() / 1000);
@@ -32,10 +33,20 @@ const gw = await startFakeGateway({ thinking: 'думаю над ответом'
   'anthropic-ratelimit-unified-5h-status': 'allowed', 'anthropic-ratelimit-unified-5h-utilization': '0.42', 'anthropic-ratelimit-unified-5h-reset': String(nowSec + 3600),
   'anthropic-ratelimit-unified-7d-status': 'allowed', 'anthropic-ratelimit-unified-7d-utilization': '0.17', 'anthropic-ratelimit-unified-7d-reset': String(nowSec + 86400),
 } });
+// «По умолчанию» — Claude Code пользователя с шлюзом в settings.json (так у владельца локально: первый аккаунт z.ai);
+// второй аккаунт — ключ из profiles.json без своей папки. До 11.12 общий settings.json ложился поверх env процесса,
+// и все сессии второго аккаунта уходили на первый — поэтому чужой settings.json здесь есть у всех сценариев.
+const gwBase = await startFakeGateway();
+const gw2 = await startFakeGateway();
+const gw2w = await startFakeGateway(); // тот же второй аккаунт из тёплого процесса (пул)
 const dir = join(home, '.perimeter');
 const proj = join(home, 'proj');
 mkdirSync(dir, { recursive: true });
 mkdirSync(proj, { recursive: true });
+mkdirSync(join(home, '.claude'), { recursive: true });
+writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ env: {
+  ANTHROPIC_BASE_URL: gwBase.url, ANTHROPIC_AUTH_TOKEN: 'token-first', ANTHROPIC_DEFAULT_SONNET_MODEL: 'glm-first', API_TIMEOUT_MS: '3000000',
+} }));
 writeFileSync(join(dir, 'profiles.json'), JSON.stringify({ version: 1, profiles: [
   { name: 'gw', env: { ANTHROPIC_BASE_URL: gw.url, ANTHROPIC_AUTH_TOKEN: 'fake', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
     modelsSource: 'manual', models: [{ id: 'glm-5.4', efforts: [] }], maxOutput: 64000, maxOutputHigh: 128000 },
@@ -44,10 +55,16 @@ writeFileSync(join(dir, 'profiles.json'), JSON.stringify({ version: 1, profiles:
   // «подписка» — токен подписки (как claude setup-token), API — тот же подставной шлюз
   { name: 'sub', env: { ANTHROPIC_BASE_URL: gw.url, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-fake', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
     modelsSource: 'manual', models: [{ id: 'claude-sonnet-5-5', efforts: [] }] },
+  // второй аккаунт на ключе: другой шлюз и другой токен; псевдоним sonnet — чтобы видно было, снялась ли чужая подмена
+  { name: 'gw2', env: { ANTHROPIC_BASE_URL: gw2.url, ANTHROPIC_AUTH_TOKEN: 'token-2', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
+    modelsSource: 'manual', models: [{ id: 'glm-5.4', efforts: [] }, { id: 'sonnet', efforts: [] }] },
+  // второй аккаунт с тёплым процессом: оверлей должен сидеть в процессе с prewarm
+  { name: 'gw2w', env: { ANTHROPIC_BASE_URL: gw2w.url, ANTHROPIC_AUTH_TOKEN: 'token-2w', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
+    modelsSource: 'manual', models: [{ id: 'glm-5.4', efforts: [] }, { id: 'sonnet', efforts: [] }] },
 ] }));
 
 const sup = await startSupervisor({
-  port: 0, host: '127.0.0.1', permissionMode: 'acceptEdits', poolSize: 0, refreshModels: false, rbProfileDir: 'temp',
+  port: 0, host: '127.0.0.1', permissionMode: 'acceptEdits', poolSize: 0, poolProfiles: 'gw2w', poolProfileSize: 1, refreshModels: false, rbProfileDir: 'temp',
   stateFile: join(dir, 'state.json'), profilesFile: join(dir, 'profiles.json'), projectsFile: join(dir, 'projects.json'),
 });
 const ws = new WebSocket(`ws://127.0.0.1:${sup.port}`);
@@ -148,6 +165,54 @@ try {
   }
   await gq.close();
 
+  // креды аккаунтов (11.12): общий settings.json («По умолчанию» — первый аккаунт) не должен подменять аккаунт на ключе
+  // без своей папки. До правки все сессии таких аккаунтов уходили на первый аккаунт с его подменой моделей
+  const mains = (g: { requests: CapturedRequest[] }) => g.requests.filter((r) => r.path.endsWith('/v1/messages') && r.tools.length > 0);
+  const creds = (g: typeof gw) => mains(g).map((r) => `${r.auth ?? (r.key !== undefined ? `x-api-key ${r.key}` : 'без кредов')} · ${r.model ?? '?'}`).join(' | ');
+  const c5 = await cmd({ type: 'cmd:session.new', profile: 'gw2', model: 'sonnet', cwd: proj });
+  const sid5 = String(((c5['data'] as Record<string, unknown>)['sessionId'] ?? (c5['data'] as { session?: { id?: string } }).session?.id));
+  await turn(sid5, 'второй аккаунт');
+  const own = mains(gw2);
+  check('второй аккаунт (ключ без своей папки): свой токен и адрес, чужая подмена sonnet снята',
+    own.length > 0 && own.every((r) => r.auth === 'Bearer token-2' && r.model !== 'glm-first'), creds(gw2) || 'нет запросов');
+  // gw принимает и аккаунт на ключе (Bearer fake), и «подписку» на токене (Bearer sk-ant-oat01-fake): чужого токена среди них нет
+  const others = [...mains(gw), ...mains(gwq)];
+  check('прочие аккаунты — со своими токенами (общий settings.json их не подменяет)',
+    others.length >= 4 && others.every((r) => r.auth === 'Bearer fake' || r.auth === 'Bearer sk-ant-oat01-fake'), [...new Set(others.map((r) => r.auth))].join(', '));
+  const leaked = mains(gwBase).length;
+  check('шлюз первого аккаунта («По умолчанию») не получил ни одного запроса сессий других аккаунтов', leaked === 0, `${leaked} зап.`);
+  // «По умолчанию» пользуется своим settings.json как раньше: адрес, токен и подмена модели первого аккаунта
+  const c6 = await cmd({ type: 'cmd:session.new', model: 'sonnet', cwd: proj });
+  const sid6 = String(((c6['data'] as Record<string, unknown>)['sessionId'] ?? (c6['data'] as { session?: { id?: string } }).session?.id));
+  await turn(sid6, 'первый аккаунт');
+  const baseMain = mains(gwBase).slice(leaked);
+  check('«По умолчанию» — как раньше: адрес и токен своего settings.json, подмена модели на месте',
+    baseMain.length > 0 && baseMain.every((r) => r.auth === 'Bearer token-first' && r.model === 'glm-first'), creds(gwBase) || 'нет запросов');
+  // токен второго аккаунта — не в командной строке процесса (видна через ps): CLI получает путь к файлу оверлея (0600)
+  const overlay = join(dir, 'launch', `${sid5}.json`);
+  const overlayText = existsSync(overlay) ? readFileSync(overlay, 'utf8') : '';
+  const overlayEnv = JSON.parse(overlayText || '{}').env as Record<string, string> | undefined;
+  check('оверлей запуска — файл 0600 в <данные>/launch: токен аккаунта и сброс чужой подмены',
+    overlayEnv?.['ANTHROPIC_AUTH_TOKEN'] === 'token-2' && overlayEnv?.['ANTHROPIC_DEFAULT_SONNET_MODEL'] === '' && (process.platform === 'win32' || (statSync(overlay).mode & 0o777) === 0o600),
+    existsSync(overlay) ? `env ${JSON.stringify(overlayEnv)}` : `нет файла ${overlay}`);
+  if (process.platform === 'linux') {
+    const cmdlines = readdirSync('/proc').filter((p) => /^\d+$/.test(p)).map((p) => { try { return readFileSync(`/proc/${p}/cmdline`, 'utf8'); } catch { return ''; } });
+    const withToken = cmdlines.filter((c) => c.includes('token-2')).length;
+    const withFile = cmdlines.filter((c) => c.includes(`${join(dir, 'launch')}${process.platform === 'win32' ? '\\' : '/'}`)).length;
+    check('токен второго аккаунта не в командной строке процессов, оверлей — путём к файлу', withToken === 0 && withFile >= 1, `с токеном ${withToken}, с файлом оверлея ${withFile}`);
+  }
+  // тот же аккаунт из тёплого процесса: оверлей ложится в процесс на prewarm (файл pool-<аккаунт>.json), claim его не снимает
+  for (let i = 0; i < 200 && (sup.pool?.warm ?? 0) < 1; i++) await new Promise((r) => setTimeout(r, 100));
+  const warmBefore = sup.pool?.warm ?? 0;
+  const c7 = await cmd({ type: 'cmd:session.new', profile: 'gw2w', model: 'sonnet', cwd: proj });
+  const sid7 = String(((c7['data'] as Record<string, unknown>)['sessionId'] ?? (c7['data'] as { session?: { id?: string } }).session?.id));
+  await turn(sid7, 'второй аккаунт, тёплый');
+  const warmOwn = mains(gw2w);
+  check('второй аккаунт из тёплого процесса: свой токен, чужая подмена снята (оверлей с prewarm)',
+    warmBefore === 1 && warmOwn.length > 0 && warmOwn.every((r) => r.auth === 'Bearer token-2w' && r.model !== 'glm-first'), `тёплых до сессии ${warmBefore}; ${creds(gw2w) || 'нет запросов'}`);
+  await gw2.close();
+  await gw2w.close();
+
   // размышления: что записал Claude Code в транскрипт, и что отдаёт supervisor
   const projects = join(home, '.claude', 'projects');
   const files = readdirSync(projects, { recursive: true }).map(String).filter((f) => f.endsWith('.jsonl'));
@@ -184,6 +249,7 @@ try {
   ws.close();
   await sup.stop();
   await gw.close();
+  await gwBase.close();
 }
 for (const [name, ok, info] of results) console.log(`${ok ? '✓' : '✗'} ${name} — ${info}`);
 process.exit(results.every((r) => r[1]) ? 0 : 1);

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { applyProfile, ProfileRegistry, profileFromTemplate } from './profiles.js';
+import { applyProfile, ProfileRegistry, profileFromTemplate, routingEnvOverlay, ROUTING_ENV_KEYS, sharedSettingsEnv, type Profile } from './profiles.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -179,6 +179,83 @@ describe('applyProfile: креды службы — только её аккау
   it('сессия без профиля и аккаунт supervisor’а (default без своего env) наследуют окружение целиком, как раньше', () => {
     expect(applyProfile(undefined, {})).toEqual({}); // SDK сам мёржит с process.env
     expect(applyProfile(new ProfileRegistry([]).get('default'), {}).env).toMatchObject(SERVICE);
+  });
+});
+
+describe('креды: второй вектор — общий settings.json (11.12): оверлей запуска гасит чужой адрес, токен и подмены моделей', () => {
+  // так настроен GLM у владельца локально: ~/.claude/settings.json ведёт на z.ai с токеном первого аккаунта;
+  // Claude Code применяет этот env поверх окружения процесса — аккаунт на ключе из profiles.json уходил на первый аккаунт
+  const FOREIGN = {
+    ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'token-A',
+    ANTHROPIC_DEFAULT_SONNET_MODEL: 'glm-5.3[1m]', ANTHROPIC_DEFAULT_OPUS_MODEL: 'glm-5.3[1m]', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'glm-5.3-flash[1m]', ANTHROPIC_MODEL: 'glm-5.3[1m]',
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS: '128000',
+  };
+  const saved: Record<string, string | undefined> = {};
+  let dir: string;
+  beforeEach(() => {
+    saved['CLAUDE_CONFIG_DIR'] = process.env['CLAUDE_CONFIG_DIR'];
+    dir = mkdtempSync(join(tmpdir(), 'cc-shared-')); dirs.push(dir);
+    process.env['CLAUDE_CONFIG_DIR'] = dir; // общая папка: базовый каталог Claude Code в тесте
+    for (const k of Object.keys(FOREIGN)) { saved[k] = process.env[k]; delete process.env[k]; }
+  });
+  afterEach(() => {
+    if (saved['CLAUDE_CONFIG_DIR'] === undefined) delete process.env['CLAUDE_CONFIG_DIR']; else process.env['CLAUDE_CONFIG_DIR'] = saved['CLAUDE_CONFIG_DIR'];
+    for (const k of Object.keys(FOREIGN)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  });
+  const shared = () => writeFileSync(join(dir, 'settings.json'), JSON.stringify({ env: FOREIGN, permissions: { allow: ['Bash'] } }));
+  const second = profileFromTemplate({ name: 'zai-2', template: 'zai', apiKey: 'token-B' });
+
+  it('ключи маршрутизации — креды с адресом и подмены моделей', () => {
+    expect([...ROUTING_ENV_KEYS]).toEqual([
+      'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN',
+      'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+    ]);
+  });
+
+  it('второй аккаунт на ключе без своей папки: его адрес и токен, чужие подмены моделей — сброс; прочие настройки не трогаем', () => {
+    shared();
+    const p = applyProfile(second, {});
+    expect(routingEnvOverlay(second, p.env)).toEqual({
+      ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'token-B',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: '', ANTHROPIC_DEFAULT_OPUS_MODEL: '', ANTHROPIC_DEFAULT_HAIKU_MODEL: '', ANTHROPIC_MODEL: '',
+    });
+    expect(sharedSettingsEnv(second)).toEqual(FOREIGN);
+  });
+
+  it('новый ключ из UI — в оверлее новый токен (оверлей считается по настоящему окружению аккаунта)', () => {
+    shared();
+    const reg = new ProfileRegistry([second], { file: join(dir, 'profiles.json') });
+    const edited = reg.update('zai-2', { apiKey: 'token-C' });
+    expect(routingEnvOverlay(edited, applyProfile(edited, {}).env)).toMatchObject({ ANTHROPIC_AUTH_TOKEN: 'token-C' });
+  });
+
+  it('ключ Anthropic на той же машине: чужой адрес и токен — сброс (Anthropic по умолчанию), свой ключ не тронут', () => {
+    shared();
+    const anth = profileFromTemplate({ name: 'anth', template: 'anthropic', apiKey: 'sk-ant-profile' });
+    const env = applyProfile(anth, {}).env!;
+    expect(routingEnvOverlay(anth, env)).toEqual({
+      ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: '', ANTHROPIC_DEFAULT_OPUS_MODEL: '', ANTHROPIC_DEFAULT_HAIKU_MODEL: '', ANTHROPIC_MODEL: '',
+    });
+    expect(env['ANTHROPIC_API_KEY']).toBe('sk-ant-profile');
+  });
+
+  it('ничего гасить не надо: базовый аккаунт, сессия без профиля, профиль со своей папкой, нет файла или в нём нет таких ключей', () => {
+    shared();
+    const reg = new ProfileRegistry([]);
+    expect(routingEnvOverlay(reg.forSession(undefined), applyProfile(reg.forSession(undefined), {}).env)).toBeUndefined(); // «По умолчанию»: settings.json — его
+    expect(routingEnvOverlay(undefined, undefined)).toBeUndefined();
+    const own = profileFromTemplate({ name: 'zai-own', template: 'zai', apiKey: 'token-D', configDir: join(dir, 'own') });
+    expect(routingEnvOverlay(own, applyProfile(own, {}).env)).toBeUndefined(); // своя папка — свой settings.json
+    const viaEnv: Profile = { name: 'zai-env', env: { ANTHROPIC_AUTH_TOKEN: 't', CLAUDE_CONFIG_DIR: join(dir, 'own2') } };
+    expect(routingEnvOverlay(viaEnv, applyProfile(viaEnv, {}).env)).toBeUndefined();
+
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ env: { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '64000' }, model: 'sonnet' }));
+    expect(routingEnvOverlay(second, applyProfile(second, {}).env)).toBeUndefined();
+    writeFileSync(join(dir, 'settings.json'), '{{{');
+    expect(routingEnvOverlay(second, applyProfile(second, {}).env)).toBeUndefined();
+    rmSync(join(dir, 'settings.json'));
+    expect(routingEnvOverlay(second, applyProfile(second, {}).env)).toBeUndefined();
   });
 });
 
