@@ -258,7 +258,10 @@ describe('хост движков и хаб', () => {
     await first.server.close();
     const blocks = (): number => journal(dir).filter((l) => (l['f'] as { type?: string } | undefined)?.type === 'event:message.assistant').length;
     const before = blocks();
-    await until('ход закончен без хаба', () => rig.driver.log.length === rig.driver.steps);
+    // конец хода — после финальных записей (итог хода и «свободна»): они приходят на шаг позже последнего блока
+    // и вытесняют из буфера самую старую запись; `kept`, посчитанный раньше, расходился с повтором на одну запись
+    // (Windows: 11 ≠ 12, Linux — примерно 1 прогон из 5)
+    await until('ход закончен без хаба', () => rig.driver.log.length === rig.driver.steps && !rig.driver.running);
     expect(blocks()).toBe(before); // без хаба журнал не растёт
     const outbox = rig.host.session(sid)!.outbox;
     const kept = outbox.after(-1).filter((r) => r['k'] === 'e' && (r['draft'] as { type: string }).type === 'event:message.assistant').length;
