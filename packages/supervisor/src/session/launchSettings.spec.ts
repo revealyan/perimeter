@@ -35,13 +35,15 @@ describe('settingsOption: что фабрика отдаёт в Options.settings
     const file = path as unknown as string; // для SDK тип — объект настроек; строку он отдаёт CLI как путь
     expect(file).toBe(join(dir, 'sess_1_2.json'));
     expect(JSON.parse(readFileSync(file!, 'utf8'))).toEqual({ workflowKeywordTriggerEnabled: false, autoCompactWindow: 400_000, env: { ANTHROPIC_AUTH_TOKEN: 'secret-B', ANTHROPIC_BASE_URL: '' } });
-    if (process.platform !== 'win32') expect(statSync(file!).mode & 0o777).toBe(0o600);
-    expect(statSync(dir).mode & 0o777).toBe(0o700);
-    // то же содержимое: mtime не меняется (Claude Code следит за файлами настроек)
-    const before = Math.floor(statSync(file!).mtimeMs) - 5000;
+    if (process.platform !== 'win32') {
+      expect(statSync(file!).mode & 0o777).toBe(0o600);
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    }
+    // то же содержимое: mtime не меняется (Claude Code следит за файлами настроек); перезапись дала бы «сейчас»
+    const before = Math.round(statSync(file!).mtimeMs) - 5000;
     utimesSync(file!, new Date(before), new Date(before));
     expect(settingsOption(sess)).toBe(file);
-    expect(Math.floor(statSync(file!).mtimeMs)).toBe(before);
+    expect(Math.abs(statSync(file!).mtimeMs - before)).toBeLessThan(1000);
     // другой ключ — другой файл; старый на месте (другая сессия)
     expect(settingsOption({ ...sess, launchSettings: { dir, key: 'sess-2' } })).toBe(join(dir, 'sess-2.json'));
     expect(readdirSync(dir).sort()).toEqual(['sess-2.json', 'sess_1_2.json']);
@@ -53,7 +55,7 @@ describe('settingsOption: что фабрика отдаёт в Options.settings
 
   it('каталог и ключ по умолчанию: ~/.perimeter/launch, «session»', () => {
     expect(defaultLaunchSettingsDir()).toBe(join(homedir(), '.perimeter', 'launch'));
-    expect(launchSettingsDir('/data')).toBe('/data/launch');
+    expect(launchSettingsDir('/data')).toBe(join('/data', 'launch'));
     const dir = tmp('cc-launch-');
     expect(writeLaunchSettings(dir, '../../etc/x', { env: { A: '1' } })).toBe(join(dir, '.._.._etc_x.json'));
     expect(launchSettingsKey('a'.repeat(300)).length).toBe(120);

@@ -3,7 +3,7 @@
 // строка процесса видна всему (`ps`, /proc) — в том числе сессиям, которые печатают её в свои транскрипты.
 // Проверено настоящим CLI 2.1.319 (11.12): путь читается и на холодном старте, и на prewarm тёплого процесса.
 
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -36,7 +36,13 @@ export function writeLaunchSettings(dir: string, key: string, settings: Record<s
   if (!same) {
     const tmp = `${file}.${process.pid}.tmp`;
     writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 });
-    renameSync(tmp, file);
+    try {
+      renameSync(tmp, file);
+    } catch {
+      // Windows не даёт заменить файл, который ещё держит другой процесс (антивирус, недавний читатель): пишем поверх
+      copyFileSync(tmp, file);
+      rmSync(tmp, { force: true });
+    }
   }
   return file;
 }
