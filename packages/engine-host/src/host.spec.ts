@@ -134,6 +134,19 @@ const journal = (dir: string): Array<Record<string, unknown>> => readFileSync(jo
 const summary = { id: sid, name: 'Сессия', state: 'idle' as const };
 
 describe('буфер потока сессии', () => {
+  it('переполнение, пока подтверждения не дошли: gap получает номер первого потерянного ПОСЛЕ курсора хаба; ничего не потеряно — gap не шлём', () => {
+    const b = new SessionOutbox({ maxRecords: 3 });
+    for (let i = 0; i < 5; i++) b.push({ k: 'e', draft: { type: 'a', i } }); // переполнилось: выпали 1 и 2, в буфере gap(1), 3, 4, 5
+    expect(b.after(-1).map((r) => `${r.k}${r.n}`)).toEqual(['gap1', 'e3', 'e4', 'e5']);
+    // хаб применял записи, пока закрывался: его курсор — 2 (1 и 2 у него есть), потеряны только те, что после
+    expect(b.after(2).map((r) => `${r.k}${r.n}`)).toEqual(['e3', 'e4', 'e5']);
+    // курсор 1: потеряна 2 — дыра от неё
+    expect(b.after(1).map((r) => `${r.k}${r.n}`)).toEqual(['gap2', 'e3', 'e4', 'e5']);
+    // курсор 3: между ним и следующей сохранённой (4) ничего не потеряно
+    expect(b.after(3).map((r) => `${r.k}${r.n}`)).toEqual(['e4', 'e5']);
+    expect(b.after(5)).toEqual([]);
+  });
+
   it('записи по номерам, подтверждение срезает голову; хвост печати схлопывается в одну запись с целым текстом', () => {
     const b = new SessionOutbox();
     expect(b.push({ k: 'e', draft: { type: 'a' } })).toBe(1);
@@ -305,6 +318,37 @@ describe('хост движков и хаб', () => {
     await until('второй ход дошёл', () => c3.of('event:turn.result').length === 1);
     expect([...c3.texts()].sort()).toEqual([...frozen, ...answers(2)].sort());
     c1.close(); c2.close(); c3.close();
+  }, 45_000);
+
+  it('переполнение, пока подтверждения не доходили: дыра — от курсора хаба, а не от первой выпавшей из буфера (условие windows-latest)', async () => {
+    const dir = feedDir();
+    const rig = await engine({ outbox: { maxRecords: 12 } });
+    rig.driver.steps = 120;
+    rig.host.open(summary);
+    // хаб применяет записи, но не подтверждает: хост не знает, что у хаба уже есть
+    const first = await hub(dir, rig, { ack: false });
+    await until('хост подключён', () => first.link.connected);
+    const c1 = await Client.open(first.server.url);
+    await c1.hello();
+    await c1.subscribe();
+    await c1.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'поехали' });
+    await until('хаб применил начало хода', () => rig.driver.log.length >= 5 && c1.texts().length >= 1);
+    await first.server.close();
+    const before = journal(dir).filter((l) => (l['f'] as { type?: string } | undefined)?.type === 'event:message.assistant').length;
+    await until('ход закончен без хаба', () => rig.driver.log.length === rig.driver.steps && !rig.driver.running, 30_000);
+    expect(before).toBeGreaterThan(0);
+    const second = await hub(dir, rig);
+    await until('хост переподключился и буфер ушёл', () => second.link.connected && rig.host.buffered === 0);
+    const lines = journal(dir);
+    const hole = lines.find((l) => (l['f'] as { type?: string } | undefined)?.type === 'event:feed.hole');
+    expect(hole, JSON.stringify(lines.map((l) => [l['seq'], (l['f'] as { type?: string } | undefined)?.type ?? '', l['x']]))).toBeDefined();
+    // дыра — сразу после того, что хаб уже применил: номер источника записи hole = курсор + 1
+    const applied = lines.filter((l) => l['t'] === 'e' && typeof l['x'] === 'string' && (l['seq'] as number) < (hole!['seq'] as number));
+    const cursor = Number(String(applied.at(-1)!['x']).split(':')[1]);
+    expect(hole!['x']).toBe(`${rig.host.hostId}:${cursor + 1}`);
+    const blocks = lines.filter((l) => (l['f'] as { type?: string } | undefined)?.type === 'event:message.assistant').length;
+    expect(blocks).toBe(before + 5); // 12 записей буфера: gap + 5 блоков с печатью + итог + сводка
+    c1.close();
   }, 45_000);
 
   it('печать в момент обрыва: хаб вернулся — текущая печать видна с начала, дописанный блок — тем же id', async () => {

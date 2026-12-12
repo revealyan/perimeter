@@ -61,8 +61,23 @@ export class SessionOutbox {
     }
   }
 
-  /** Что шлём после курсора хаба. */
-  after(cursor: number): HostRecord[] { return this.items.filter((i) => i.n > cursor).map((i) => i.r); }
+  /**
+   * Что шлём после курсора хаба. Запись gap идёт первой, если между курсором и первой сохранённой записью что-то
+   * потеряно. Её номер — первый потерянный после курсора: сам gap помнит первую выпавшую из буфера, но хаб мог
+   * успеть принять её и ещё несколько (подтверждения не дошли до хоста) — тогда по его курсору дыра позже, а записи
+   * до курсора не терялись. Ничего не потеряно — gap не шлём (поймано на windows-latest: хаб применял записи,
+   * пока закрывался, — курсор ушёл за номер gap, дыру в журнале не отметило, блоки между молча пропали).
+   */
+  after(cursor: number): HostRecord[] {
+    const rest = this.items.filter((i) => i.n > cursor).map((i) => i.r);
+    const head = this.items[0];
+    if (!head || head.r.k !== 'gap') return rest;
+    const kept = rest.filter((r) => r.k !== 'gap');
+    const firstKept = this.items[1];
+    const firstLost = cursor < 0 ? head.n : cursor + 1;
+    if (!firstKept || firstKept.n <= Math.max(1, firstLost)) return kept;
+    return [{ ...head.r, n: Math.max(1, firstLost) }, ...kept];
+  }
 
   /**
    * Хвост из дельт одной печати — одна запись с целым текстом: хаб вернётся посреди печати и увидит её с начала.
