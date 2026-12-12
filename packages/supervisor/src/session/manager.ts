@@ -6,6 +6,10 @@ import {
   EventSchema, PROTOCOL_VERSION, type EffortLevel, type Event, type SessionState, type ProviderId, type QueuedMessage,
 } from '@perimeter/protocol';
 import { assertTransition, SeqCounter } from './state.js';
+import type { SpawnInfo } from '@perimeter/engine/src/session/types';
+
+// параметры процесса — в ядре сессии (движок открывает по ним нить рантайма); по старому пути — перепродажа
+export type { SpawnInfo };
 import { SessionEngine, type EngineHooks, type EventDraft } from './engine.js';
 import type { HarnessRuntime } from '../harness/types.js';
 import type { QueryLike, SdkUserInput } from './types.js';
@@ -50,21 +54,6 @@ export interface SessionInfo {
    * закрытие UI и рестарт; взятие подтверждается по транскрипту, смерть процесса возвращает реплики в «ждёт запуска».
    */
   queue?: QueuedMessage[];
-}
-
-/** Параметры процесса, которые переживают respawn/форк: всё, что нужно, чтобы поднять сессию заново. */
-export interface SpawnInfo {
-  cwd?: string;
-  model?: string;
-  permissionMode?: string;
-  profile?: string;
-  effort?: EffortLevel;
-  ultracode?: boolean;
-  compactWindow?: number;
-  /** провайдер агента (claude | codex); нет — claude */
-  provider?: ProviderId;
-  /** харнес (см. SessionInfo.harness): respawn и форк поднимают тем же */
-  harness?: string;
 }
 
 /** Запись реестра для персистентности (state-store). */

@@ -20,7 +20,9 @@ import type { ProfileRegistry } from './profiles.js';
 import { realGit, type GitRunner } from './storage.js';
 import { SUPERVISOR_VERSION } from './version.js';
 
-export const DELEGATE_SERVER = 'perimeter';
+// имя сервера делегирования — в ядре сессии (фабрика SDK выставляет ему режим разрешений)
+import { DELEGATE_SERVER } from '@perimeter/engine/src/session/sdk';
+export { DELEGATE_SERVER };
 export const DELEGATE_TOOL = 'delegate_to_agent';
 /** Сколько наблюдатель ждёт первый ход воркера (итог всё равно приедет родителю сообщением). */
 export const DELEGATE_WAIT_MS = 30 * 60_000;

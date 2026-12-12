@@ -3,7 +3,9 @@
   "compilerOptions": {
     "baseUrl": ".",
     "paths": {
-      "@perimeter/protocol": ["packages/protocol/src/index.ts"]
+      "@perimeter/protocol": ["packages/protocol/src/index.ts"],
+      "@perimeter/engine": ["packages/engine/src/index.ts"],
+      "@perimeter/engine/src/*": ["packages/engine/src/*"]
     }
   },
   "include": [
