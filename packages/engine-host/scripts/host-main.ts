@@ -3,13 +3,16 @@
 //   PERIMETER_DATA            папка данных (по умолчанию ~/.perimeter-v2)
 //   PERIMETER_HOST_PORT       порт канала для хаба (по умолчанию 8791; слушает только 127.0.0.1)
 //   PERIMETER_HOST_TOKEN_FILE файл пароля канала (по умолчанию <данные>/host-token; нет — создаётся, 0600)
-//   PERIMETER_IDLE_MS         простой спокойной сессии до остановки процесса (по умолчанию 300000; 0 — не гасить)
+//   PERIMETER_IDLE_MS         простой спокойной сессии до остановки процесса (по умолчанию 0: теплота — по памяти)
+//   PERIMETER_WARM_IDLE_MS    N: после какого простоя сессию можно погасить при нехватке памяти (по умолчанию 600000)
+//   PERIMETER_WARM_MIN_FREE_MB гасить, пока свободно меньше этого (по умолчанию 300)
+//   PERIMETER_WARM_HEAVY_MB   M: легче этого — не кандидат, когда вес известен (по умолчанию 0 — вес не смотрим)
 // Аккаунт — окружение самого процесса (как у службы беты); выбор аккаунта на сессию — с профилями в хосте.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ensureHostToken } from '@perimeter/protocol';
 import { sdkFactory, type SdkSessionOptions } from '@perimeter/engine';
-import { FileSeedStore, startEngineHost, type SessionSeed } from '../src/index.js';
+import { FileSeedStore, freeBytes, sessionWeight, startEngineHost, type SessionSeed } from '../src/index.js';
 
 const env = process.env;
 const dataDir = env['PERIMETER_DATA'] ?? join(homedir(), '.perimeter-v2');
@@ -34,7 +37,15 @@ const { host, driver, url } = await startEngineHost({
   driver: {
     factory: (seed) => sdkFactory(launch(seed, false)),
     resumeFactory: (seed) => sdkFactory(launch(seed, true)),
-    idleTimeoutMs: Number(env['PERIMETER_IDLE_MS'] ?? 300_000),
+    idleTimeoutMs: Number(env['PERIMETER_IDLE_MS'] ?? 0),
+    // теплота по памяти (принцип 6): занятые не гасим, спокойных — LRU, тяжелее M, простоявших не меньше N
+    warmth: {
+      idleMs: Number(env['PERIMETER_WARM_IDLE_MS'] ?? 600_000),
+      minFreeBytes: Number(env['PERIMETER_WARM_MIN_FREE_MB'] ?? 300) * 1024 * 1024,
+      minWeightBytes: Number(env['PERIMETER_WARM_HEAVY_MB'] ?? 0) * 1024 * 1024 || undefined,
+      freeMem: freeBytes,
+      weightOf: (c) => sessionWeight(c.claudeSessionId, env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude')),
+    },
     store: new FileSeedStore(join(dataDir, 'sessions.json')),
   },
 });

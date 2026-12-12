@@ -3,3 +3,5 @@ export { EngineHost, type EngineHostOptions, type EngineDriver, type HostSession
 export { SessionOutbox, type OutboxOptions } from './outbox.js';
 export { SessionDriver, startEngineHost, type SessionDriverOptions, type SessionSeed, type EngineQueryFactory } from './driver.js';
 export { FileSeedStore, normalizeSeed, type SeedStore } from './registry.js';
+export { pickForEviction, evictUntilFree, type WarmthOptions, type WarmthCandidate } from './warmth.js';
+export { rssOfPid, pidOfSession, sessionWeight, freeBytes } from './weight.js';

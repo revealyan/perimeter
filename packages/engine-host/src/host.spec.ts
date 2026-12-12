@@ -246,9 +246,10 @@ describe('хост движков и хаб', () => {
   it('буфер хоста переполнился: у сессии hole — курсор ниже даёт снапшот с причиной, на дыре и выше — догон; дальше лента целая', async () => {
     const dir = feedDir();
     const rig = await engine({ outbox: { maxRecords: 12 } });
-    // ход длинный (3 с): закрытие хаба на медленном CI занимает до секунды (сокеты клиентов закрываются по таймеру),
-    // и за это время движок не должен успеть закончить — иначе буфер не переполнится и дыры не будет
-    rig.driver.steps = 200;
+    // ход длинный (4,5 с): на медленном CI кадры доходят до клиента с отставанием, а закрытие хаба занимает до секунды
+    // (сокеты клиентов закрываются по таймеру); хаб должен уйти, пока движок не закончил — иначе буфер не
+    // переполнится и дыры не будет. Поэтому ждём прогресса движка, а не текстов у клиента
+    rig.driver.steps = 300;
     rig.host.open(summary);
     const first = await hub(dir, rig);
     await until('хост подключён', () => first.link.connected);
@@ -256,9 +257,10 @@ describe('хост движков и хаб', () => {
     await c1.hello();
     await c1.subscribe();
     await c1.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'поехали' });
-    // начало хода видно и движку (он уже прошёл несколько шагов), и клиенту — его курсор ниже будущей дыры
-    await until('начало хода в журнале', () => c1.texts().length >= 3 && rig.driver.log.length >= 5);
+    // движок уже прошёл несколько шагов, а клиент видел хоть один кадр — его курсор ниже будущей дыры
+    await until('начало хода', () => rig.driver.log.length >= 5 && c1.lastSeq() >= 0);
     // хаб умер — ход пошёл дальше и не влез в буфер
+    const closedAt = rig.driver.log.length;
     await first.server.close();
     expect(rig.driver.running).toBe(true);
     const blocks = (): number => journal(dir).filter((l) => (l['f'] as { type?: string } | undefined)?.type === 'event:message.assistant').length;
@@ -266,7 +268,7 @@ describe('хост движков и хаб', () => {
     // конец хода — после финальных записей (итог хода и «свободна»): они приходят на шаг позже последнего блока
     // и вытесняют из буфера самую старую запись; `kept`, посчитанный раньше, расходился с повтором на одну запись
     // (Windows: 11 ≠ 12, Linux — примерно 1 прогон из 5)
-    await until('ход закончен без хаба', () => rig.driver.log.length === rig.driver.steps && !rig.driver.running, 15_000);
+    await until('ход закончен без хаба', () => rig.driver.log.length === rig.driver.steps && !rig.driver.running, 30_000);
     expect(blocks()).toBe(before); // без хаба журнал не растёт
     const outbox = rig.host.session(sid)!.outbox;
     const kept = outbox.after(-1).filter((r) => r['k'] === 'e' && (r['draft'] as { type: string }).type === 'event:message.assistant').length;
@@ -274,8 +276,10 @@ describe('хост движков и хаб', () => {
     expect(kept).toBeLessThan(rig.driver.steps);
     const second = await hub(dir, rig);
     await until('хост переподключился и буфер ушёл', () => second.link.connected && rig.host.buffered === 0);
-    const hole = journal(dir).find((l) => (l['f'] as { type?: string } | undefined)?.type === 'event:feed.hole');
-    expect(hole).toBeDefined();
+    const lines = journal(dir);
+    const hole = lines.find((l) => (l['f'] as { type?: string } | undefined)?.type === 'event:feed.hole');
+    // для разбора на другом CI: что в журнале и что было в буфере (запись gap — первая потерянная)
+    expect(hole, `журнал ${JSON.stringify(lines.map((l) => [l['t'], l['seq'], (l['f'] as { type?: string } | undefined)?.type ?? '', l['x']]))}; буфер ${JSON.stringify(outbox.after(-1).map((r) => `${r.k}${r.n}`))}; шагов на момент закрытия ${String(closedAt)}`).toBeDefined();
     const holeSeq = hole!['seq'] as number;
     expect(holeSeq).toBeGreaterThan(c1.lastSeq());
     expect(blocks()).toBe(before + kept);
@@ -301,7 +305,7 @@ describe('хост движков и хаб', () => {
     await until('второй ход дошёл', () => c3.of('event:turn.result').length === 1);
     expect([...c3.texts()].sort()).toEqual([...frozen, ...answers(2)].sort());
     c1.close(); c2.close(); c3.close();
-  });
+  }, 45_000);
 
   it('печать в момент обрыва: хаб вернулся — текущая печать видна с начала, дописанный блок — тем же id', async () => {
     const dir = feedDir();

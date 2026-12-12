@@ -13,6 +13,7 @@ import { canTransition, SessionEngine, type EngineHooks, type EngineOptions, typ
 import { FEED_QUEUE_TEXT_MAX, type EffortLevel, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { EngineHost, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
 import type { SeedStore } from './registry.js';
+import { evictUntilFree, type WarmthOptions } from './warmth.js';
 
 /** Что хост знает о сессии: всё, чтобы поднять её заново (реестр хоста; на диск — следующим шагом). */
 export interface SessionSeed extends SpawnInfo {
@@ -36,6 +37,8 @@ export interface SessionDriverOptions {
   permissionTimeoutMs?: number;
   /** простой спокойной сессии до остановки процесса, мс (нет/0 — не гасить); сообщение поднимет снова */
   idleTimeoutMs?: number;
+  /** теплота по памяти (принцип 6): гасить спокойных при нехватке памяти — LRU, тяжелее M МБ, простоявших не меньше N */
+  warmth?: WarmthOptions;
   /** печать размышлений с подписью (журнал thinking) и окна лимитов аккаунта */
   onThinking?: (sessionId: string, signature: string, text: string) => void;
   onRateLimit?: (sessionId: string, profile: string | undefined, info: unknown) => void;
@@ -65,6 +68,8 @@ interface Live {
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
 const isBusy = (st: SessionState | undefined): boolean => st === 'working' || st === 'waiting_permission' || st === 'waiting_input';
+/** Сессия ничем не занята: между ходами, после Esc, упавшая — процесс можно остановить, ничего не прервав. */
+const isCalmState = (st: SessionState | undefined): boolean => st === 'idle' || st === 'interrupted' || st === 'error';
 const needsOf = (req: { toolName: string; questions?: Array<{ question: string }> }): string =>
   Array.isArray(req.questions) && req.questions[0] ? req.questions[0].question : `разрешение: ${req.toolName}`;
 
@@ -94,7 +99,35 @@ export class SessionDriver implements EngineDriver {
   constructor(private readonly o: SessionDriverOptions) {}
 
   /** Хост, в который драйвер кладёт поток: вызывается после создания EngineHost с этим драйвером. */
-  attach(host: EngineHost): void { this.host = host; }
+  attach(host: EngineHost): void {
+    this.host = host;
+    this.armWarmth();
+  }
+
+  /** Проверка памяти по расписанию: не хватает — гасим спокойных по старшинству, занятых не трогаем. */
+  private armWarmth(): void {
+    const w = this.o.warmth;
+    if (!w || this.warmthTimer !== null) return;
+    const ms = w.checkMs ?? 30_000;
+    const tick = async (): Promise<void> => {
+      if (!this.warmthOn) return;
+      try {
+        await evictUntilFree(() => [...this.sessions.values()]
+          .filter((s) => s.engine?.isRunning === true && isCalmState(this.stateOf(s.seed.id)))
+          .map((s) => ({ id: s.seed.id, claudeSessionId: s.seed.claudeSessionId, idleForMs: Date.now() - s.touchedAt,
+            weightBytes: w.weightOf({ id: s.seed.id, claudeSessionId: s.seed.claudeSessionId, idleForMs: Date.now() - s.touchedAt }) })), w, (id) => this.halt(id));
+      } catch (err) {
+        this.o.log?.(`[warmth] проверка памяти не удалась (${String((err as Error)?.message ?? err).slice(0, 200)})`);
+      }
+      if (this.warmthOn) { this.warmthTimer = setTimeout(() => void tick(), ms); this.warmthTimer.unref?.(); }
+    };
+    this.warmthOn = true;
+    this.warmthTimer = setTimeout(() => void tick(), ms);
+    this.warmthTimer.unref?.();
+  }
+
+  private warmthTimer: NodeJS.Timeout | null = null;
+  private warmthOn = false;
 
   /** Сессии из реестра на диске: регистрируются остывшими, без процесса (сообщение или wake возродят по resume). */
   load(): number {
@@ -148,6 +181,8 @@ export class SessionDriver implements EngineDriver {
 
   /** Хост останавливается: погасить движки (висящие карточки харнес гасит с отказом сам). */
   async stop(): Promise<void> {
+    this.warmthOn = false;
+    if (this.warmthTimer !== null) { clearTimeout(this.warmthTimer); this.warmthTimer = null; }
     for (const s of this.sessions.values()) {
       if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
       await s.engine?.stop().catch(() => undefined);
