@@ -12,6 +12,7 @@ import { startHub, type HubWithHost } from '../../../packages/hub/src/index.js';
 import { startEngineHost, type EngineHost } from '../../../packages/engine-host/src/index.js';
 import { echo, fakeQuery, newIo, sleep } from '../../../packages/engine-host/src/testkit.js';
 import { HubClient, type ClientFrame } from '../src/lib/client.js';
+import { LiveSource } from '../src/data/live.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'pm-live-client-'));
 const token = randomBytes(8).toString('hex');
@@ -22,12 +23,13 @@ const check = (name: string, ok: boolean, info: string) => { results.push([name,
 const until = async (what: string, test: () => boolean, ms = 15_000) => { const end = Date.now() + ms; while (!test()) { if (Date.now() > end) throw new Error(`не дождался: ${what}`); await sleep(10); } };
 
 const events: ClientFrame[] = [];
+let live: LiveSource | undefined; // источник данных поверх клиента — включается в конце прогона
 const resub: ClientFrame[] = [];
 let closes = 0;
 const client = new HubClient({
   url: hub.server.url, retryMs: [100, 400],
   socket: (u) => { const ws: Ws = new WebSocket(u); return { send: (d) => ws.send(d), close: () => ws.close(), onOpen: (fn) => { ws.onopen = fn; }, onMessage: (fn) => { ws.onmessage = (e: { data: unknown }) => fn(String(e.data)); }, onClose: (fn) => { ws.onclose = fn; } }; },
-  onEvent: (f) => { events.push(f); if (f['type'] === 'client:resubscribed') resub.push(f); },
+  onEvent: (f) => { events.push(f); live?.ingest(f); if (f['type'] === 'client:resubscribed') resub.push(f); },
   onClose: () => { closes++; },
 });
 try {
@@ -63,6 +65,23 @@ try {
   check('реплика после переподключения доходит и отвечается; seq монотонный', turnResults.length === 2 && client.lastSeq(sid) > cursor, `итогов ${turnResults.length}; seq ${String(client.lastSeq(sid))}`);
   const fail = await client.cmd({ type: 'cmd:message.send', sessionId: '11111111-1111-4111-8111-111111111111', text: 'x' }).then(() => 'ok', (e) => e.code);
   check('отказ сервера — ошибка с кодом', fail === 'SESSION_NOT_FOUND', String(fail));
+
+  // источник данных поверх клиента: список сессий, лента из настоящего журнала и живых кадров, команда
+  const source = new LiveSource(client, { env: 'here' });
+  live = source;
+  await source.start();
+  const row = source.sessions.find((x) => x.id === sid);
+  check('источник: список сессий из хаба — строка сессии с состоянием и моделью', row !== undefined && row.state === 'idle' && row.model.includes('m') && row.env === 'here', JSON.stringify(row));
+  await source.open(sid); // подписка с курсором — сервер дошлёт снапшот, лента соберётся из элементов журнала
+  await until('лента собрана из журнала', () => source.feed(sid).filter((x) => x.kind === 'you').length >= 2, 15_000);
+  const feed = source.feed(sid);
+  check('источник: лента — реплики человека и ответы агента из журнала хаба', feed[0]?.kind === 'you' && feed.filter((x) => x.kind === 'you').length === 2 && feed.filter((x) => x.kind === 'agent').length >= 20 && feed.at(-1)?.kind !== 'permission',
+    `записей ${feed.length}: ${JSON.stringify(Object.fromEntries([...new Set(feed.map((x) => x.kind))].map((k) => [k, feed.filter((x) => x.kind === k).length])))}`);
+  await source.send(sid, 'третья');
+  await until('третья реплика и ответ дошли', () => source.feed(sid).filter((x) => x.kind === 'you').length >= 3 && source.feed(sid).filter((x) => x.kind === 'agent').length >= 40, 30_000);
+  await until('сессия снова спокойна', () => source.sessions.find((x) => x.id === sid)?.state === 'idle', 15_000);
+  const typing = source.feed(sid).filter((x) => x.kind === 'agent' && x.typing === true).length;
+  check('источник: команда через хаб, живые кадры — в ленту; «печатает» снято на конце хода', typing === 0, `печатающих ${String(typing)}; записей ${String(source.feed(sid).length)}`);
 } catch (e) {
   check('прогон', false, String((e as Error).message));
 } finally {

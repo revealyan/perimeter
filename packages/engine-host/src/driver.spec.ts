@@ -197,8 +197,10 @@ describe('SessionDriver: команды клиентов и поток сесс�
     await until('процесс умер', () => hub.registry.summary(sid)?.state === 'dead');
     await until('снова ждёт запуска', () => hub.registry.queue(sid)?.some((x) => x.id === 'later' && x.sent === false) === true);
     await c.cmd({ type: 'cmd:session.wake', sessionId: sid });
-    await until('реплика из очереди отвечена', () => c.items('turn').length === 1, 8000);
+    // реплика уходит новому процессу, когда тот готов (onReady) — после ответа на wake: ждём, а не проверяем сразу
+    await until('новый процесс получил реплику из очереди', () => r.made[1]!.io.received.length === 1, 8000);
     expect(r.made[1]!.io.received.map(userText)).toEqual(['ждущая']);
+    await until('реплика из очереди отвечена', () => c.items('turn').length === 1, 8000);
     c.close();
   });
 
@@ -334,8 +336,10 @@ describe('SessionDriver: команды клиентов и поток сесс�
     expect((woken['data'] as { result: string }).result).toBe('woken');
     expect(r.made[1]).toMatchObject({ resume: true, seed: expect.objectContaining({ claudeSessionId: 'claude-9' }) });
     expect(r.made[1]!.io.received.map(userText)).toEqual(['ждущая']);
-    await until('реплика из очереди отвечена', () => c.items('turn').length === 1, 8000);
+    // реплика уходит новому процессу, когда тот готов (onReady) — после ответа на wake: ждём, а не проверяем сразу
+    await until('новый процесс получил реплику из очереди', () => r.made[1]!.io.received.length === 1, 8000);
     expect(r.made[1]!.io.received.map(userText)).toEqual(['ждущая']);
+    await until('реплика из очереди отвечена', () => c.items('turn').length === 1, 8000);
     await until('очередь пуста', () => hub.registry.queue(sid) === undefined);
     expect(c.items('user').find((i) => (i['data'] as { text: string }).text === 'ждущая')?.['data']).toMatchObject({ status: 'sent' });
     c.close();
