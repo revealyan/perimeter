@@ -2,3 +2,4 @@
 export { EngineHost, type EngineHostOptions, type EngineDriver, type HostSession, type CommandResult } from './host.js';
 export { SessionOutbox, type OutboxOptions } from './outbox.js';
 export { SessionDriver, startEngineHost, type SessionDriverOptions, type SessionSeed, type EngineQueryFactory } from './driver.js';
+export { FileSeedStore, normalizeSeed, type SeedStore } from './registry.js';

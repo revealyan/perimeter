@@ -4,13 +4,15 @@
 // Состояния выводит из семантики кадров, как менеджер supervisor'а беты (session/manager.ts): там же очередь реплик,
 // возрождение по resume и простой. seq и журнал — не здесь: хаб — арбитр и писатель (вопрос 5 спецификации).
 //
-// Чего пока нет (следующие шаги среза 1): реестр холодных сессий на диске (seeds() — заготовка), LRU по памяти
+// Чего пока нет (следующие шаги среза 1): LRU по памяти
 // (сейчас простой по таймеру, как в бете), сверка взятия реплик по транскрипту (очередь закрывается на конце хода).
+// Реестр на диске — registry.ts (SeedStore): после рестарта хоста сессии возвращаются остывшими.
 
 import { randomUUID } from 'node:crypto';
 import { canTransition, SessionEngine, type EngineHooks, type EngineOptions, type EventDraft, type SpawnInfo } from '@perimeter/engine';
 import { FEED_QUEUE_TEXT_MAX, type EffortLevel, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { EngineHost, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
+import type { SeedStore } from './registry.js';
 
 /** Что хост знает о сессии: всё, чтобы поднять её заново (реестр хоста; на диск — следующим шагом). */
 export interface SessionSeed extends SpawnInfo {
@@ -37,6 +39,8 @@ export interface SessionDriverOptions {
   /** печать размышлений с подписью (журнал thinking) и окна лимитов аккаунта */
   onThinking?: (sessionId: string, signature: string, text: string) => void;
   onRateLimit?: (sessionId: string, profile: string | undefined, info: unknown) => void;
+  /** реестр хоста на диске: после рестарта хоста сессии возвращаются остывшими (load() — в начале работы) */
+  store?: SeedStore;
   log?: (line: string) => void;
 }
 
@@ -92,10 +96,20 @@ export class SessionDriver implements EngineDriver {
   /** Хост, в который драйвер кладёт поток: вызывается после создания EngineHost с этим драйвером. */
   attach(host: EngineHost): void { this.host = host; }
 
-  /** Сессии, известные до хоста (реестр на диске — следующим шагом): регистрируются остывшими, без процесса. */
+  /** Сессии из реестра на диске: регистрируются остывшими, без процесса (сообщение или wake возродят по resume). */
+  load(): number {
+    const seeds = this.o.store?.load() ?? [];
+    this.restore(seeds);
+    return seeds.length;
+  }
+
+  /** Сессии, известные до хоста: регистрируются остывшими, без процесса. */
   restore(seeds: SessionSeed[]): void {
     for (const seed of seeds) if (!this.sessions.has(seed.id)) this.open({ ...seed }, 'dead');
   }
+
+  /** Слова хоста изменились — в реестр на диске (с коалесценцией; flush — на остановке). */
+  private persist(): void { this.o.store?.save(this.seeds()); }
 
   /** Что хост знает о сессиях — снимок для реестра на диске. */
   seeds(): SessionSeed[] { return [...this.sessions.values()].map((s) => ({ ...s.seed })); }
@@ -108,6 +122,7 @@ export class SessionDriver implements EngineDriver {
     host.open(summaryOf(seed, state));
     const s: Live = { seed: { ...seed }, engine: null, pending: new Map(), refs: new Map(), full: new Map(), idleTimer: null, touchedAt: Date.now(), wokeUnused: false };
     this.sessions.set(seed.id, s);
+    this.persist();
     // первая запись m: хаб узнаёт сессию (реестр-зеркало, клиентам — session.created), даже пока событий нет
     host.meta(seed.id, host.session(seed.id)!.summary);
     // сразу, не дожидаясь окна батча: ответ на cmd:session.new уйдёт после записи — клиент, подписавшийся
@@ -137,6 +152,7 @@ export class SessionDriver implements EngineDriver {
       if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
       await s.engine?.stop().catch(() => undefined);
     }
+    this.o.store?.flush();
   }
 
   // ─── команды ───────────────────────────────────────────────────────────────
@@ -190,6 +206,7 @@ export class SessionDriver implements EngineDriver {
         const name = str(f['name']);
         if (!name) throw new Refusal('BAD_REQUEST', 'имя сессии пустое');
         s.seed.name = name;
+        this.persist();
         this.publishSeed(id);
         return undefined;
       }
@@ -214,6 +231,7 @@ export class SessionDriver implements EngineDriver {
         await s.engine?.stop().catch(() => undefined);
         this.host?.remove(id);
         this.sessions.delete(id);
+        this.persist();
         return undefined;
       }
       default:
@@ -269,6 +287,7 @@ export class SessionDriver implements EngineDriver {
     if (f['compactWindow'] !== undefined) {
       if (f['compactWindow'] === null) delete s.seed.compactWindow; else s.seed.compactWindow = f['compactWindow'] as number;
     }
+    this.persist();
     this.publishSeed(id);
     return {};
   }
@@ -429,7 +448,10 @@ export class SessionDriver implements EngineDriver {
   private deriveState(id: string, s: Live, draft: EventDraft): void {
     switch (draft.type) {
       case 'event:session.init': {
-        if (draft.claudeSessionId !== undefined) s.seed.claudeSessionId = draft.claudeSessionId;
+        if (draft.claudeSessionId !== undefined && s.seed.claudeSessionId !== draft.claudeSessionId) {
+          s.seed.claudeSessionId = draft.claudeSessionId;
+          this.persist(); // с этим id хост возродит сессию после своего рестарта
+        }
         // init приходит лениво — нередко уже после нашего send (ход идёт): idle только из initializing
         if (this.stateOf(id) === 'initializing') this.setState(id, 'idle');
         return;
