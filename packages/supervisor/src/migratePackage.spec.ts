@@ -118,7 +118,8 @@ function target() {
   return { home, root, accounts, mcp, projects, sessions, thinking, deps };
 }
 
-describe('переезд пакетом', () => {
+// настоящий git и tar: на нагруженном windows-latest один тест выходил за таймаут 5 с — даём минуту
+describe('переезд пакетом', { timeout: 60_000 }, () => {
   it('экспорт: манифест по выбранному; ключи — только с галкой «с ключами»; сессия без транскрипта не едет', async () => {
     const s = source();
     const r = await exportPackage(ALL, s.deps);

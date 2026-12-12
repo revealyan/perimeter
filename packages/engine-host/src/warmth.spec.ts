@@ -10,7 +10,7 @@ import { evictUntilFree, pickForEviction, pidOfSession, rssOfPid, type WarmthCan
 import { startEngineHost, type EngineHost } from './index.js';
 import { echo, fakeQuery, newIo, TestClient, until, type FakeIo } from './testkit.js';
 
-const it = (name: string, fn: () => Promise<void> | void) => itRaw(name, fn, 25_000);
+const it = (name: string, fn: () => Promise<void> | void) => itRaw(name, fn, 60_000);
 const dirs: string[] = [];
 afterEach(async () => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 const MB = 1024 * 1024;
@@ -72,12 +72,15 @@ describe('теплота в хосте', () => {
     let next: { steps: number; stepMs: number } = { steps: 1, stepMs: 5 };
     let heavy = '';
     let busy = '';
+    // N сначала велико (пока сессии поднимаются, никого не гасим), после готовности уменьшаем — так исход не зависит
+    // от того, сколько на медленном CI занимает подъём: иначе тяжёлая гаснет раньше, чем лёгкая станет готова
+    const warmth = { idleMs: 3_600_000, minFreeBytes: 1000, checkMs: 30, minWeightBytes: 400 * MB, freeMem: () => 500, weightOf: (x: { id: string }) => (x.id === light ? 100 * MB : 900 * MB) };
     const { host, url } = await startEngineHost({
       port: 0, token,
       driver: {
         factory: () => { const io = newIo(); ios.push(io); const o = next; return fakeQuery(io, (x) => echo(x, o)); },
         // памяти «не хватает», пока тяжёлая жива; вес: тяжёлая и занятая — 900 МБ, лёгкая — 100 МБ (легче M = 400 МБ)
-        warmth: { idleMs: 400, minFreeBytes: 1000, checkMs: 30, minWeightBytes: 400 * MB, freeMem: () => (host?.session(heavy)?.summary.state === 'dead' ? 5000 : 500), weightOf: (x) => (x.id === light ? 100 * MB : 900 * MB) },
+        warmth: Object.assign(warmth, { freeMem: () => (host.session(heavy)?.summary.state === 'dead' ? 5000 : 500) }),
       },
     });
     let light = '';
@@ -89,12 +92,13 @@ describe('теплота в хосте', () => {
       next = { steps: 1, stepMs: 5 };
       heavy = await mk({ name: 'тяжёлая спокойная' });
       light = await mk({ name: 'лёгкая' });
-      await until('обе готовы', () => host.session(heavy)?.summary.state === 'idle' && host.session(light)?.summary.state === 'idle');
-      next = { steps: 400, stepMs: 15 };
+      await until('обе готовы', () => host.session(heavy)?.summary.state === 'idle' && host.session(light)?.summary.state === 'idle', 20_000);
+      next = { steps: 4000, stepMs: 15 };
       busy = await mk({ name: 'занятая' });
       await client.cmd({ type: 'cmd:session.subscribe', sessionId: busy });
       await client.cmd({ type: 'cmd:message.send', sessionId: busy, text: 'долгий ход' });
-      await until('занятая работает', () => host.session(busy)?.summary.state === 'working');
+      await until('занятая работает', () => host.session(busy)?.summary.state === 'working', 20_000);
+      warmth.idleMs = 400; // теперь простой считается от момента готовости — тяжёлая гаснет через ~0,4 с
       await until('тяжёлая погашена', () => host.session(heavy)?.summary.state === 'dead', 20_000);
       await new Promise((r) => setTimeout(r, 150));
       expect(host.session(light)?.summary.state).toBe('idle'); // легче M — не кандидат, хотя простаивает так же
