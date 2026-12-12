@@ -3,9 +3,9 @@
 Половина supervisor'а v2, которая держит движки сессий. Хаб (`packages/hub`: сеть, реестр, журнал) — другой
 процесс: обновление и падение хаба сессий не обрывают (`docs/design/v2/scope-v1.md` §2).
 
-**Состояние — срез 1, шаг 3:** канал «хост ↔ хаб», буфер потока, переподключение — на подставном движке
-(скриптованном в тесте). Настоящий `SessionEngine` и adapters харнесов из `packages/supervisor/src/session/` в хост
-ещё не перенесены — следующий шаг; юнитов systemd и запускающего скрипта тоже нет.
+**Состояние — срез 1, шаг 4 (12.12):** в хосте настоящий движок — `SessionDriver` держит по `SessionEngine`
+(`@perimeter/engine`) на сессию и исполняет команды клиентов; проверено на настоящем Claude Code через подставной
+шлюз (`scripts/e2e-driver.ts`). Юнитов systemd, запускающего скрипта и реестра холодных сессий на диске ещё нет.
 
 ## Как это работает
 
@@ -37,16 +37,61 @@ host.meta(sessionId, { state: 'idle' });
 const hub = await startHub({ port: 8791, feedsDir: '<данные>/feeds', version: '0.4.0', engine: { url, token } });
 ```
 
-`driver` — тот, кто исполняет команды и кормит хост потоком: сейчас его место занимает подставной движок теста.
+`driver` — тот, кто исполняет команды и кормит хост потоком. Настоящий — `SessionDriver` (ниже); в тестах канала
+его место занимает подставной движок (`host.spec.ts`).
 
 ```
-npm test packages/engine-host   # 8 тестов, на настоящих сокетах с настоящим хабом
+npm test packages/engine-host   # 18 тестов, на настоящих сокетах с настоящим хабом
+npx tsx packages/engine-host/scripts/e2e-driver.ts   # живая проверка: настоящий Claude Code через подставной шлюз
 ```
 
+## Настоящий движок: `SessionDriver`
+
+```ts
+import { startEngineHost, type SessionSeed } from '@perimeter/engine-host';
+import { sdkFactory } from '@perimeter/engine';
+
+const { host, driver, url } = await startEngineHost({
+  port: 0, token,
+  driver: {
+    // кто запускает Claude Code и с каким окружением — владелец хоста (аккаунты, модели)
+    factory: (seed: SessionSeed) => sdkFactory({ cwd: seed.cwd, model: seed.model, env, permissionMode: seed.permissionMode }),
+    // возрождение остывшей: resume по claudeSessionId (нет — та же фабрика)
+    resumeFactory: (seed) => sdkFactory({ cwd: seed.cwd, model: seed.model, env, resume: seed.claudeSessionId }),
+    idleTimeoutMs: 300_000,   // простой спокойной сессии до остановки процесса (0 — не гасить)
+    onThinking: (sid, signature, text) => { /* журнал thinking */ },
+  },
+});
+const hub = await startHub({ feedsDir, engine: { url, token } });
+driver.open({ id: randomUUID(), cwd, model: 'glm-5.4' });      // новая сессия (то же делает cmd:session.new)
+driver.restore([{ id, cwd, claudeSessionId, state... }]);       // известные до хоста — остывшими, без процесса
+```
+
+- **Поток.** Кадры движка — записи `e`, печать — `d`, реплика человека — `u` и сразу `q sent` (в занятой сессии —
+  элемент «в очереди» и строка в сводке, «взята» — на конце хода), сведения — `m`: состояние (`event:session.state`
+  кадром потока), имя, модель, усилие, очередь. Состояния выводятся из семантики кадров, как в менеджере беты
+  (`session/manager.ts`): `initializing → idle ⇄ working → waiting_permission`, `interrupted`, `dead`.
+- **Команды клиента** (хаб передаёт чужие ему команды хосту): `cmd:session.new`, `message.send`, `permission.respond`,
+  `interrupt`, `session.settings` (модель, режим, усилие, окно; смена аккаунта — `UNSUPPORTED`), `session.context`,
+  `session.wake` (`woken` | `alive`), `session.stop`, `session.rename`, `session.unqueue`, `session.delete`
+  (запись `x`: хаб снимает сессию с реестра и убирает журнал). Остальное — `UNSUPPORTED`, чужая сессия —
+  `SESSION_NOT_FOUND`, занятая — `SESSION_BUSY`.
+- **Порядок.** Записи, родившиеся командой, уходят хабу сразу, не дожидаясь окна батча (16 мс): ответ клиенту идёт
+  после них — подписка вслед за `session.new` не получает `SESSION_NOT_FOUND`, очередь в ответе на реплику уже в
+  реестре хаба.
+- **Хаб объявляет изменения сведений всем** (§4.2, §9.3): новая сессия — `event:session.created`, изменение —
+  `event:session.updated`, очередь — `event:session.queue`, удаление — `event:session.deleted` (уровню 1 — создание и
+  очередь в форме v1).
+- **Живая проверка** (`scripts/e2e-driver.ts`, настоящий CLI 2.1.319): реплика → ответ; карточка разрешения на
+  настоящий `Edit` — «разрешить» через хаб, правка исполнена; рестарт хаба посреди хода — процесс один, клиент с
+  курсором догоняется; stop → wake → реплика — возобновление настоящим CLI по `claudeSessionId`; удаление.
 ## Приёмка среза 1 и чего не хватает
 
 «Рестарт хаба посреди хода ничего не обрывает» — проверена (`host.spec.ts`): хаб закрывается посреди хода, движок
 (скриптованный) доходит до конца не перезапускаясь, события за простой доходят из буфера, клиент с курсором
-получает догон, в журнале каждая запись по одному разу. Не проверено и не сделано: настоящий движок (Agent SDK,
-`fake-claude.mjs`), отдельный процесс и юниты systemd, реестр холодных сессий на диске (сейчас сводки — только
-слова живого хоста), сессии без хоста в реестре хаба.
+получает догон, в журнале каждая запись по одному разу. С настоящим движком то же проверено 12.12 (`driver.spec.ts`, `scripts/e2e-driver.ts`).
+Не сделано: отдельный процесс и юниты systemd, реестр холодных сессий на диске (сейчас сводки — только слова живого
+хоста; `driver.seeds()` — заготовка снимка), LRU по памяти (сейчас простой по таймеру, как в бете), сверка взятия
+реплик из очереди по транскрипту (очередь закрывается на конце хода — процесс, умерший сразу после итога хода,
+не взяв реплику, её теряет), сессии без хоста в реестре хаба, Codex/ACP-харнесы в хосте (их рантаймы остались в
+supervisor'е).

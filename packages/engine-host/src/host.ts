@@ -12,6 +12,8 @@ export type CommandResult = { ok: true; data?: unknown } | { ok: false; code: st
 /** Движок: исполняет команду клиента (реплика, ответ на карточку, стоп…) и кормит хост потоком. */
 export interface EngineDriver {
   command(sessionId: string, frame: Record<string, unknown>): Promise<CommandResult> | CommandResult;
+  /** хост останавливается: погасить движки (SessionDriver); подставному движку не нужно */
+  stop?(): Promise<void>;
 }
 
 export interface HostSession {
@@ -19,6 +21,8 @@ export interface HostSession {
   /** сводка сессии — слова хоста: состояние, имя, модель, очередь */
   summary: SessionSummaryWithQueueV2;
   readonly outbox: SessionOutbox;
+  /** сессия удалена: записи больше не принимаются, запись x доезжает до хаба — сессия уходит из хоста */
+  removed?: boolean;
 }
 
 export interface EngineHostOptions {
@@ -86,14 +90,31 @@ export class EngineHost {
     return created;
   }
 
-  /** Сессии у хоста больше нет (удалена, выгружена). */
+  /** Сессии у хоста больше нет (удалена, выгружена) — сразу, без слова хабу. */
   forget(sessionId: string): void { this.sessions.delete(sessionId); }
+
+  /**
+   * Сессия удалена: в поток — запись x (хаб снимает её с реестра и убирает журнал), новые записи не принимаются.
+   * Сессия живёт в хосте, пока хаб не подтвердит x (хаба нет — ждёт в буфере, как остальной поток).
+   */
+  remove(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.removed) return;
+    s.removed = true;
+    this.push(sessionId, { k: 'x' });
+  }
+
+  /** Удалённая сессия с пустым буфером (хаб подтвердил запись x) — уходит из хоста. */
+  private retire(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (s?.removed && s.outbox.size === 0) this.sessions.delete(sessionId);
+  }
 
   session(sessionId: string): HostSession | undefined { return this.sessions.get(sessionId); }
 
   private push(sessionId: string, r: HostRecordDraft): number | undefined {
     const s = this.sessions.get(sessionId);
-    if (!s) return undefined;
+    if (!s || (s.removed === true && r.k !== 'x')) return undefined;
     const n = s.outbox.push(r);
     this.touch(sessionId);
     return n;
@@ -119,11 +140,17 @@ export class EngineHost {
   private touch(sessionId: string): void {
     this.dirty.add(sessionId);
     if (!this.resumed || this.timer !== null) return;
-    this.timer = setTimeout(() => { this.timer = null; this.flush(); }, this.batchMs);
+    this.timer = setTimeout(() => { this.timer = null; this.flushNow(); }, this.batchMs);
     this.timer.unref?.();
   }
 
-  private flush(): void {
+  /** Выплеснуть накопленное сейчас, не дожидаясь окна батча: ответ на команду уходит после — хаб применит записи раньше него. */
+  flush(): void {
+    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
+    this.flushNow();
+  }
+
+  private flushNow(): void {
     if (!this.hub || !this.resumed) return;
     for (const sid of this.dirty) {
       const s = this.sessions.get(sid);
@@ -144,7 +171,10 @@ export class EngineHost {
     switch (frame.type) {
       case 'hub.hello': return this.attach(ws, frame.token);
       case 'hub.resume': return this.resume(frame.cursors);
-      case 'hub.ack': this.sessions.get(frame.sessionId)?.outbox.ack(frame.n); return;
+      case 'hub.ack':
+        this.sessions.get(frame.sessionId)?.outbox.ack(frame.n);
+        this.retire(frame.sessionId);
+        return;
       case 'hub.command': {
         if (ws !== this.hub) return;
         const sessionId = String(frame.frame['sessionId'] ?? '');
@@ -173,7 +203,7 @@ export class EngineHost {
     this.sent.clear();
     this.send({
       v: 1, ts: Date.now(), type: 'host.attach', hostId: this.hostId, version: this.o.version ?? '0.0.0',
-      sessions: [...this.sessions.values()].map((s) => ({ session: s.summary, ...(s.outbox.oldestN !== null ? { buffered: s.outbox.oldestN } : {}) })),
+      sessions: [...this.sessions.values()].filter((s) => !s.removed).map((s) => ({ session: s.summary, ...(s.outbox.oldestN !== null ? { buffered: s.outbox.oldestN } : {}) })),
     });
   }
 
@@ -201,6 +231,7 @@ export class EngineHost {
     if (this.closed) return;
     this.closed = true;
     if (this.timer !== null) clearTimeout(this.timer);
+    await this.o.driver.stop?.();
     this.hub?.close(4405, 'shutdown');
     await new Promise<void>((resolve) => { this.wss.close(() => resolve()); });
   }

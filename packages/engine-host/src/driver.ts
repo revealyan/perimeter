@@ -1,0 +1,539 @@
+// Настоящий движок в хосте (срез 1, шаг 4). SessionDriver держит по движку (@perimeter/engine) на сессию,
+// исполняет команды клиентов — хаб передаёт их сюда (реплика, карточка, стоп, создание) — и кормит хост потоком:
+// кадры движка — записи e, печать — d, реплики человека — u и q (взята агентом / снята из очереди), сведения — m.
+// Состояния выводит из семантики кадров, как менеджер supervisor'а беты (session/manager.ts): там же очередь реплик,
+// возрождение по resume и простой. seq и журнал — не здесь: хаб — арбитр и писатель (вопрос 5 спецификации).
+//
+// Чего пока нет (следующие шаги среза 1): реестр холодных сессий на диске (seeds() — заготовка), LRU по памяти
+// (сейчас простой по таймеру, как в бете), сверка взятия реплик по транскрипту (очередь закрывается на конце хода).
+
+import { randomUUID } from 'node:crypto';
+import { canTransition, SessionEngine, type EngineHooks, type EngineOptions, type EventDraft, type SpawnInfo } from '@perimeter/engine';
+import { FEED_QUEUE_TEXT_MAX, type EffortLevel, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
+import { EngineHost, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
+
+/** Что хост знает о сессии: всё, чтобы поднять её заново (реестр хоста; на диск — следующим шагом). */
+export interface SessionSeed extends SpawnInfo {
+  /** uuid: по нему клиент подписывается и его пишет хаб */
+  id: string;
+  name?: string;
+  projectId?: string;
+  /** настоящий id сессии харнеса (у Claude — resume); приходит из event:session.init */
+  claudeSessionId?: string;
+}
+
+/** Фабрика запроса движка: вход-очередь и хуки → QueryLike (адаптер Claude — @perimeter/engine, sdkFactory). */
+export type EngineQueryFactory = Extract<EngineOptions, { factory: unknown }>['factory'];
+
+export interface SessionDriverOptions {
+  /** поднять новую сессию: кто запускает Claude Code и с каким окружением — владелец хоста (аккаунты, модели) */
+  factory: (seed: SessionSeed) => EngineQueryFactory;
+  /** возрождение остывшей: по умолчанию та же фабрика — seed уже с claudeSessionId, resume решает она */
+  resumeFactory?: (seed: SessionSeed) => EngineQueryFactory;
+  /** таймаут карточки разрешения, мс (нет — без таймаута) */
+  permissionTimeoutMs?: number;
+  /** простой спокойной сессии до остановки процесса, мс (нет/0 — не гасить); сообщение поднимет снова */
+  idleTimeoutMs?: number;
+  /** печать размышлений с подписью (журнал thinking) и окна лимитов аккаунта */
+  onThinking?: (sessionId: string, signature: string, text: string) => void;
+  onRateLimit?: (sessionId: string, profile: string | undefined, info: unknown) => void;
+  log?: (line: string) => void;
+}
+
+/** Отказ на команду: код уйдёт клиенту как есть. */
+class Refusal extends Error {
+  constructor(readonly code: string, message: string) { super(message); }
+}
+
+interface Live {
+  seed: SessionSeed;
+  engine: SessionEngine | null;
+  /** висящие карточки: requestId → кадр */
+  pending: Map<string, Extract<EventDraft, { type: 'event:permission.request' }>>;
+  /** реплика в очереди → номер её записи u (отметится «взята» или «снята») и полный текст с картинками */
+  refs: Map<string, number>;
+  full: Map<string, { text: string; images?: string[] }>;
+  idleTimer: NodeJS.Timeout | null;
+  touchedAt: number;
+  /** разбудили заранее, без сообщения: дольше простоя не держим — то же время, что и обычный простой */
+  wokeUnused: boolean;
+}
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
+const isBusy = (st: SessionState | undefined): boolean => st === 'working' || st === 'waiting_permission' || st === 'waiting_input';
+const needsOf = (req: { toolName: string; questions?: Array<{ question: string }> }): string =>
+  Array.isArray(req.questions) && req.questions[0] ? req.questions[0].question : `разрешение: ${req.toolName}`;
+
+/** Сводка из того, что хост знает о сессии (слова хоста: реестр хаба — зеркало). */
+function summaryOf(seed: SessionSeed, state: SessionState): SessionSummaryWithQueueV2 {
+  return {
+    id: seed.id,
+    name: seed.name ?? `сессия-${seed.id.slice(0, 8)}`,
+    state,
+    needs: null,
+    ...(seed.model !== undefined ? { model: seed.model } : {}),
+    ...(seed.permissionMode !== undefined ? { permissionMode: seed.permissionMode } : {}),
+    ...(seed.profile !== undefined ? { profile: seed.profile } : {}),
+    ...(seed.projectId !== undefined ? { projectId: seed.projectId } : {}),
+    ...(seed.effort !== undefined ? { effort: seed.effort } : {}),
+    ...(seed.ultracode === true ? { ultracode: true } : {}),
+    ...(seed.compactWindow !== undefined ? { compactWindow: seed.compactWindow } : {}),
+    ...(seed.provider !== undefined ? { provider: seed.provider } : {}),
+    ...(seed.harness !== undefined ? { harness: seed.harness } : {}),
+  };
+}
+
+export class SessionDriver implements EngineDriver {
+  private host: EngineHost | null = null;
+  private readonly sessions = new Map<string, Live>();
+
+  constructor(private readonly o: SessionDriverOptions) {}
+
+  /** Хост, в который драйвер кладёт поток: вызывается после создания EngineHost с этим драйвером. */
+  attach(host: EngineHost): void { this.host = host; }
+
+  /** Сессии, известные до хоста (реестр на диске — следующим шагом): регистрируются остывшими, без процесса. */
+  restore(seeds: SessionSeed[]): void {
+    for (const seed of seeds) if (!this.sessions.has(seed.id)) this.open({ ...seed }, 'dead');
+  }
+
+  /** Что хост знает о сессиях — снимок для реестра на диске. */
+  seeds(): SessionSeed[] { return [...this.sessions.values()].map((s) => ({ ...s.seed })); }
+
+  /** Новая сессия: регистрируется в хосте и поднимает движок. */
+  open(seed: SessionSeed, state: SessionState = 'initializing'): void {
+    const host = this.host;
+    if (!host) throw new Refusal('HOST_UNAVAILABLE', 'драйвер не подключён к хосту');
+    if (this.sessions.has(seed.id)) throw new Refusal('SESSION_EXISTS', `сессия ${seed.id} уже у хоста`);
+    host.open(summaryOf(seed, state));
+    const s: Live = { seed: { ...seed }, engine: null, pending: new Map(), refs: new Map(), full: new Map(), idleTimer: null, touchedAt: Date.now(), wokeUnused: false };
+    this.sessions.set(seed.id, s);
+    // первая запись m: хаб узнаёт сессию (реестр-зеркало, клиентам — session.created), даже пока событий нет
+    host.meta(seed.id, host.session(seed.id)!.summary);
+    // сразу, не дожидаясь окна батча: ответ на cmd:session.new уйдёт после записи — клиент, подписавшийся
+    // вслед за созданием, не получит SESSION_NOT_FOUND (хаб применит m раньше ответа)
+    host.flush();
+    if (state !== 'dead') this.spawn(s, false);
+  }
+
+  command(sessionId: string, frame: Record<string, unknown>): Promise<CommandResult> {
+    const type = String(frame['type'] ?? '');
+    return this.exec(sessionId, frame).then(
+      (data): CommandResult => {
+        // записи, родившиеся командой (сводка, очередь, реплика), — к хабу сейчас, не дожидаясь окна батча:
+        // ответ уйдёт после них, клиент не увидит ack раньше, чем хаб узнает об изменениях
+        this.host?.flush();
+        return data === undefined ? { ok: true } : { ok: true, data };
+      },
+      (err: unknown): CommandResult => (err instanceof Refusal
+        ? { ok: false, code: err.code, message: err.message }
+        : { ok: false, code: 'INTERNAL', message: `${type}: ${String((err as Error)?.message ?? err).slice(0, 1800)}` }),
+    );
+  }
+
+  /** Хост останавливается: погасить движки (висящие карточки харнес гасит с отказом сам). */
+  async stop(): Promise<void> {
+    for (const s of this.sessions.values()) {
+      if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
+      await s.engine?.stop().catch(() => undefined);
+    }
+  }
+
+  // ─── команды ───────────────────────────────────────────────────────────────
+
+  private async exec(id: string, f: Record<string, unknown>): Promise<unknown> {
+    switch (f['type']) {
+      case 'cmd:session.new': return this.create(f);
+      case 'cmd:message.send': {
+        const images = Array.isArray(f['images']) ? (f['images'] as unknown[]).filter((x): x is string => typeof x === 'string') : undefined;
+        return this.send(id, String(f['text'] ?? ''), images, { clientTag: str(f['clientTag']), internal: f['internal'] === true });
+      }
+      case 'cmd:permission.respond': {
+        const s = this.require(id);
+        const behavior = f['behavior'] === 'deny' ? 'deny' : 'allow';
+        if (!s.engine || !s.engine.respondPermission(String(f['requestId'] ?? ''), behavior, f['updatedInput'], f['updatedPermissions'])) {
+          throw new Refusal('PERMISSION_NOT_FOUND', 'запрос уже отвечен или чужой');
+        }
+        return undefined;
+      }
+      case 'cmd:interrupt': {
+        const s = this.require(id);
+        await s.engine?.interrupt();
+        const st = this.stateOf(id);
+        if (isBusy(st)) this.setState(id, 'interrupted');
+        return undefined;
+      }
+      case 'cmd:session.settings': return this.settings(id, f);
+      case 'cmd:session.context': {
+        const ctx = await this.require(id).engine?.context();
+        if (ctx === null || ctx === undefined) throw new Refusal('CONTEXT_UNAVAILABLE', 'движок не отдал контекст (процесс не запущен?)');
+        return ctx;
+      }
+      case 'cmd:session.wake': {
+        const s = this.require(id);
+        s.touchedAt = Date.now();
+        const st = this.stateOf(id);
+        if (st !== 'dead' && st !== 'error') {
+          if (st === 'idle') this.armIdle(id, s);
+          return { result: 'alive' };
+        }
+        s.wokeUnused = true;
+        this.respawn(id);
+        return { result: 'woken' };
+      }
+      case 'cmd:session.stop': {
+        await this.halt(id);
+        return undefined;
+      }
+      case 'cmd:session.rename': {
+        const s = this.require(id);
+        const name = str(f['name']);
+        if (!name) throw new Refusal('BAD_REQUEST', 'имя сессии пустое');
+        s.seed.name = name;
+        this.publishSeed(id);
+        return undefined;
+      }
+      case 'cmd:session.unqueue': {
+        const s = this.require(id);
+        const queue = this.queueOf(id);
+        const qid = String(f['queueId'] ?? '');
+        const item = queue.find((x) => x.id === qid);
+        if (!item) throw new Refusal('QUEUE_NOT_FOUND', 'такой реплики в очереди нет');
+        if (item.sent) throw new Refusal('QUEUE_SENT', 'реплика уже ушла агенту — убрать нельзя');
+        this.setQueue(id, queue.filter((x) => x !== item));
+        const ref = s.refs.get(qid);
+        if (ref !== undefined) this.host?.userStatus(id, ref, 'dropped');
+        s.refs.delete(qid);
+        s.full.delete(qid);
+        return { queue: this.queueOf(id) };
+      }
+      case 'cmd:session.delete': {
+        const s = this.require(id);
+        if (isBusy(this.stateOf(id))) throw new Refusal('SESSION_BUSY', 'сессия работает — дождитесь конца хода');
+        if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
+        await s.engine?.stop().catch(() => undefined);
+        this.host?.remove(id);
+        this.sessions.delete(id);
+        return undefined;
+      }
+      default:
+        throw new Refusal('UNSUPPORTED', `хост движков не исполняет ${String(f['type'] ?? '—')}`);
+    }
+  }
+
+  private create(f: Record<string, unknown>): { sessionId: string } {
+    const id = randomUUID();
+    const name = str(f['name']);
+    const model = str(f['model']);
+    const permissionMode = str(f['permissionMode']);
+    const profile = str(f['profile']);
+    const projectId = str(f['projectId']);
+    const harness = str(f['harness']);
+    const effort = f['effort'];
+    this.open({
+      id,
+      ...(name !== undefined ? { name } : {}),
+      cwd: str(f['cwd']) ?? process.cwd(),
+      ...(model !== undefined ? { model } : {}),
+      ...(permissionMode !== undefined ? { permissionMode } : {}),
+      ...(profile !== undefined ? { profile } : {}),
+      ...(projectId !== undefined ? { projectId } : {}),
+      ...(effort !== undefined && effort !== null ? { effort: effort as EffortLevel } : {}),
+      ...(f['ultracode'] === true ? { ultracode: true } : {}),
+      ...(typeof f['compactWindow'] === 'number' ? { compactWindow: f['compactWindow'] } : {}),
+      ...(harness !== undefined ? { harness } : {}),
+    });
+    return { sessionId: id };
+  }
+
+  private async settings(id: string, f: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const s = this.require(id);
+    const e = s.engine;
+    if (f['profile'] !== undefined) throw new Refusal('UNSUPPORTED', 'смена аккаунта сессии — пока не в хосте движков');
+    if (typeof f['model'] === 'string') {
+      if (e && !(await e.setModel(f['model']))) throw new Refusal('UNSUPPORTED', 'харнес не меняет модель на лету');
+      s.seed.model = f['model'];
+    }
+    if (typeof f['permissionMode'] === 'string') {
+      if (e) await e.setPermissionMode(f['permissionMode']);
+      s.seed.permissionMode = f['permissionMode'];
+    }
+    if (f['effort'] !== undefined || f['ultracode'] !== undefined) {
+      const effort = f['effort'] === null ? undefined : f['effort'] !== undefined ? (f['effort'] as EffortLevel) : s.seed.effort;
+      const ultracode = f['ultracode'] === true;
+      // остывшей сессии — только в реестр: возьмёт следующий процесс
+      if (e && !(await e.applyFlags({ effortLevel: effort ?? null, ultracode }))) throw new Refusal('UNSUPPORTED', 'харнес не меняет усилие на лету');
+      if (effort === undefined) delete s.seed.effort; else s.seed.effort = effort;
+      if (ultracode) s.seed.ultracode = true; else delete s.seed.ultracode;
+    }
+    if (f['compactWindow'] !== undefined) {
+      if (f['compactWindow'] === null) delete s.seed.compactWindow; else s.seed.compactWindow = f['compactWindow'] as number;
+    }
+    this.publishSeed(id);
+    return {};
+  }
+
+  // ─── реплики и очередь ─────────────────────────────────────────────────────
+
+  /**
+   * Реплика человека. Остывшая — сначала возрождается. В занятой (ход, карточка) — уходит в очередь CLI, а в сводке
+   * остаётся «в очереди», пока ход не кончится; окно закрывается — реплика не теряется со смертью процесса.
+   * В ленте реплика — элемент user: «взята агентом» сразу, из очереди — на конце хода; снятая из очереди — «снята».
+   */
+  private send(id: string, text: string, images: string[] | undefined, o: { clientTag?: string; internal?: boolean }): Record<string, unknown> {
+    const s = this.require(id);
+    const before = this.stateOf(id);
+    const busy = isBusy(before);
+    if (before === 'dead' || before === 'error') {
+      this.respawn(id);
+      this.flushQueue(id, s);
+    }
+    if (!s.engine) throw new Refusal('ENGINE_DOWN', 'движок сессии не запущен');
+    s.engine.send(text, images);
+    s.touchedAt = Date.now();
+    const ref = this.host?.user(id, text, {
+      ...(images !== undefined && images.length > 0 ? { images: images.length } : {}),
+      ...(o.clientTag !== undefined ? { clientTag: o.clientTag } : {}),
+      ...(o.internal ? { internal: true } : {}),
+    });
+    const queue = this.queueOf(id);
+    if (ref !== undefined && busy && !o.internal) {
+      const qid = o.clientTag !== undefined && !queue.some((x) => x.id === o.clientTag) ? o.clientTag : randomUUID();
+      s.refs.set(qid, ref);
+      s.full.set(qid, { text, ...(images !== undefined && images.length > 0 ? { images } : {}) });
+      this.setQueue(id, [...queue, {
+        id: qid, text: text.length > FEED_QUEUE_TEXT_MAX ? text.slice(0, FEED_QUEUE_TEXT_MAX) : text,
+        ...(text.length > FEED_QUEUE_TEXT_MAX ? { truncated: true } : {}),
+        ...(images !== undefined && images.length > 0 ? { images: images.length } : {}),
+        ts: Date.now(), sent: true,
+      }]);
+    } else if (ref !== undefined) {
+      this.host?.userStatus(id, ref, 'sent');
+    }
+    // после возрождения сессия уже «запускается»: ход начинается с неё, а не с прежнего dead
+    const st = this.stateOf(id);
+    if (st === 'idle' || st === 'initializing') this.setState(id, 'working');
+    const now = this.queueOf(id);
+    return now.length > 0 ? { queue: now } : {};
+  }
+
+  /** Реплики, ждавшие запуска процесса (процесс умер, агент их не взял), — агенту, в порядке очереди. */
+  private flushQueue(id: string, s: Live): number {
+    const waiting = this.queueOf(id).filter((x) => !x.sent);
+    if (!s.engine || waiting.length === 0) return 0;
+    const gone = new Set(waiting.map((x) => x.id));
+    for (const x of waiting) {
+      const full = s.full.get(x.id);
+      s.engine.send(full?.text ?? x.text, full?.images);
+    }
+    this.setQueue(id, this.queueOf(id).map((x) => (gone.has(x.id) ? { ...x, sent: true } : x)));
+    return waiting.length;
+  }
+
+  /** Конец хода: отданные агенту в очереди реплики взяты (Claude Code забирает свою очередь, когда ход кончился). */
+  private confirmQueue(id: string, s: Live): void {
+    const queue = this.queueOf(id);
+    if (queue.length === 0) return;
+    for (const x of queue) {
+      const ref = s.refs.get(x.id);
+      if (ref !== undefined && x.sent) this.host?.userStatus(id, ref, 'sent');
+      s.refs.delete(x.id);
+      s.full.delete(x.id);
+    }
+    this.setQueue(id, []);
+  }
+
+  /** Процесс умер: отданные агенту, но не взятые реплики снова ждут запуска (убрать — можно). */
+  private revertQueue(id: string, s: Live): void {
+    const queue = this.queueOf(id);
+    if (!queue.some((x) => x.sent)) return;
+    this.setQueue(id, queue.map((x) => (x.sent ? { ...x, sent: false } : x)));
+  }
+
+  private queueOf(id: string): QueuedMessageV2[] { return this.host?.session(id)?.summary.queue ?? []; }
+
+  /** Очередь — в сводке; пустая уходит из сводки целиком (очередь меняется чаще сведений). */
+  private setQueue(id: string, queue: QueuedMessageV2[]): void {
+    if (!this.host?.session(id)) return;
+    this.host.meta(id, { queue: queue.length > 0 ? queue : undefined });
+  }
+
+  // ─── движок ────────────────────────────────────────────────────────────────
+
+  private spawn(s: Live, resume: boolean): void {
+    const id = s.seed.id;
+    const make = resume && s.seed.claudeSessionId !== undefined ? (this.o.resumeFactory ?? this.o.factory) : this.o.factory;
+    s.pending.clear();
+    const engine = this.makeEngine(id, make({ ...s.seed }));
+    s.engine = engine;
+    void engine.start().catch(() => undefined);
+  }
+
+  /** Остановить процесс: карточки гасятся (харнес), отданные очереди — снова «ждут запуска», сессия — dead. */
+  private async halt(id: string): Promise<void> {
+    const s = this.require(id);
+    const engine = s.engine;
+    if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
+    await engine?.stop().catch(() => undefined);
+    // за время остановки сессию могли уже возродить новым сообщением — тогда новый движок не трогаем
+    if (s.engine === engine) { this.revertQueue(id, s); this.setState(id, 'dead'); }
+  }
+
+  /** Возрождение: dead → initializing; движок поднимается фабрикой возобновления (seed уже с claudeSessionId). */
+  private respawn(id: string): void {
+    const s = this.require(id);
+    const st = this.stateOf(id);
+    if (st !== 'dead' && st !== 'error') return;
+    if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
+    this.forceState(id, 'initializing');
+    this.spawn(s, true);
+  }
+
+  /** Движок, чьи события идут в поток сессии, пока он текущий (после respawn старый — немой). */
+  private makeEngine(id: string, factory: EngineQueryFactory): SessionEngine {
+    let engine!: SessionEngine;
+    engine = new SessionEngine({
+      ...(this.o.permissionTimeoutMs !== undefined ? { permissionTimeoutMs: this.o.permissionTimeoutMs } : {}),
+      onThinking: (signature, text) => this.o.onThinking?.(id, signature, text),
+      onRateLimit: (info) => this.o.onRateLimit?.(id, this.sessions.get(id)?.seed.profile, info),
+      // процесс поднялся: «запускается» → «готова», не дожидаясь system/init (его CLI шлёт только с первым ходом);
+      // реплики, ждавшие запуска со смерти прошлого процесса, уходят агенту — ход начинается
+      onReady: () => {
+        const s = this.sessions.get(id);
+        if (!s || s.engine !== engine) return;
+        if (this.stateOf(id) === 'initializing') this.setState(id, 'idle');
+        if (this.stateOf(id) === 'idle' && this.flushQueue(id, s) > 0) this.setState(id, 'working');
+      },
+      onEvent: (draft) => {
+        const s = this.sessions.get(id);
+        if (!s || s.engine !== engine) return; // хвост заменённого или уже удалённого движка
+        this.dispatch(id, s, draft);
+      },
+      factory,
+    });
+    return engine;
+  }
+
+  private dispatch(id: string, s: Live, draft: EventDraft): void {
+    // вывод состояния из семантики события; конфликт перехода не должен ронять кадр
+    try {
+      this.deriveState(id, s, draft);
+    } catch (err) {
+      this.host?.event(id, { type: 'event:error', code: 'STATE_TRANSITION', message: String(err).slice(0, 300) });
+    }
+    // схему кадра проверяет хаб до выдачи номера (отвергнутый кадр не оставляет дыры — инвариант 1)
+    if (draft.type === 'event:stream.delta') this.host?.delta(id, draft.kind, draft.delta, draft.tool);
+    else this.host?.event(id, draft as Record<string, unknown>);
+  }
+
+  private deriveState(id: string, s: Live, draft: EventDraft): void {
+    switch (draft.type) {
+      case 'event:session.init': {
+        if (draft.claudeSessionId !== undefined) s.seed.claudeSessionId = draft.claudeSessionId;
+        // init приходит лениво — нередко уже после нашего send (ход идёт): idle только из initializing
+        if (this.stateOf(id) === 'initializing') this.setState(id, 'idle');
+        return;
+      }
+      case 'event:message.assistant':
+      case 'event:stream.delta':
+        // ход мог стартовать не от нашего send (resume, автоход) — активность агента = working
+        if (this.stateOf(id) === 'idle') this.setState(id, 'working');
+        return;
+      case 'event:permission.request':
+        s.pending.set(draft.requestId, draft);
+        this.setState(id, 'waiting_permission', needsOf(draft));
+        return;
+      case 'event:permission.result': {
+        s.pending.delete(draft.requestId);
+        if (this.stateOf(id) !== 'waiting_permission') return;
+        // параллельные карточки: пока висит хоть одна — ждём её, needs — по оставшейся
+        const next = [...s.pending.values()][0];
+        if (next) this.setState(id, 'waiting_permission', needsOf(next));
+        else this.setState(id, 'working');
+        return;
+      }
+      case 'event:context.compact':
+        // /compact пришёл сообщением: ход формально кончился, а сжатие идёт до минуты — сессия занята, как в ходе
+        if (draft.phase === 'start' && this.stateOf(id) === 'idle') this.setState(id, 'working');
+        return;
+      case 'event:turn.result':
+        this.confirmQueue(id, s);
+        this.setState(id, 'idle');
+        return;
+      case 'event:error':
+        if (draft.code === 'ENGINE_EXIT' || draft.code === 'ENGINE_CRASH') {
+          this.revertQueue(id, s); // процесс ушёл: отданные ему реплики снова ждут запуска
+          this.setState(id, 'dead');
+        }
+        return;
+      default:
+        return;
+    }
+  }
+
+  private stateOf(id: string): SessionState | undefined { return this.host?.session(id)?.summary.state; }
+
+  /** Состояние — кадром потока (event:session.state) и сведениями (запись m): реестр хаба и клиенты узнают в порядке потока. */
+  private setState(id: string, to: SessionState, needs?: string): void {
+    const s = this.sessions.get(id);
+    const cur = this.host?.session(id)?.summary;
+    if (!s || !cur || !this.host) return;
+    const from = cur.state;
+    if (from === to && needs === undefined) return;
+    if (from === to && needs === cur.needs) return; // ничего не поменялось — кадр не нужен
+    if (from !== to && !canTransition(from, to)) throw new Error(`запрещённый переход состояния сессии: ${from} → ${to}`);
+    const next = needs !== undefined ? needs : to !== 'waiting_permission' && to !== 'waiting_input' ? null : cur.needs ?? null;
+    s.touchedAt = Date.now();
+    if (to === 'idle') this.armIdle(id, s);
+    else if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
+    if (from !== to) this.host.event(id, { type: 'event:session.state', state: to, ...(next !== null ? { needs: next } : {}) });
+    this.host.meta(id, { state: to, needs: next });
+  }
+
+  /** Возрождение: dead → initializing — единственный выход из dead, error → initializing — тоже (таблица его не знает). */
+  private forceState(id: string, to: SessionState): void {
+    const cur = this.host?.session(id)?.summary;
+    if (!cur || cur.state === to) return;
+    this.host?.event(id, { type: 'event:session.state', state: to, ...(cur.needs ? { needs: cur.needs } : {}) });
+    this.host?.meta(id, { state: to, needs: cur.needs ?? null });
+  }
+
+  /** Сведения из реестра хоста — в сводку (имя, модель, усилие…): состояние и очередь не трогаем. */
+  private publishSeed(id: string): void {
+    const cur = this.host?.session(id)?.summary;
+    const s = this.sessions.get(id);
+    if (!cur || !s) return;
+    const { state: _s, needs: _n, queue: _q, ...rest } = summaryOf(s.seed, cur.state);
+    this.host?.meta(id, { ...rest, needs: cur.needs ?? null });
+  }
+
+  /** Таймер простоя: спокойную живую сессию останавливаем — сообщение поднимет через resume. */
+  private armIdle(id: string, s: Live): void {
+    if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
+    const ms = this.o.idleTimeoutMs ?? 0;
+    if (ms <= 0 || !s.engine?.isRunning) return;
+    s.idleTimer = setTimeout(() => {
+      s.idleTimer = null;
+      if (this.stateOf(id) === 'idle') void this.halt(id).catch(() => undefined);
+    }, ms);
+    s.idleTimer.unref?.();
+  }
+
+  private require(id: string): Live {
+    const s = this.sessions.get(id);
+    if (!s || !this.host?.session(id)) throw new Refusal('SESSION_NOT_FOUND', `нет сессии ${id}`);
+    return s;
+  }
+}
+
+/**
+ * Хост с настоящим движком: слушает канал для хаба и возвращает адрес, с которым хаб подключается сам
+ * (`startHub({ engine: { url, token } })`). Остановка хоста (`host.close()`) гасит и движки.
+ */
+export async function startEngineHost(o: Omit<EngineHostOptions, 'driver'> & { driver: SessionDriverOptions }): Promise<{ host: EngineHost; driver: SessionDriver; url: string }> {
+  const driver = new SessionDriver(o.driver);
+  const host = new EngineHost({ ...o, driver });
+  driver.attach(host);
+  const { url } = await host.listen();
+  return { host, driver, url };
+}

@@ -4,7 +4,7 @@
 import {
   ENVELOPE_VERSION, FEED_QUEUE_TEXT_MAX, HELLO_FEATURES, PROTOCOL_LEVEL, SERVER_FEATURES, SUBSCRIPTION_MAX,
   negotiateLevel, parseFrame, parseFrameV2,
-  type CmdHello, type SessionSummaryV2, type SubscribeMode,
+  type CmdHello, type SessionSummaryV2, type SessionSummaryWithQueueV2, type SubscribeMode,
 } from '@perimeter/protocol';
 import { SessionStream, type Draft, type EmitResult, type HubClient } from './stream.js';
 import type { Effect } from './projector.js';
@@ -134,6 +134,36 @@ export class Hub {
   userStatus(sessionId: string, itemId: string, status: 'sent' | 'dropped'): Effect | null { return this.stream(sessionId).userStatus(itemId, status); }
   /** Несброшенные батчи — наружу (остановка хаба). */
   closeAll(): void { for (const s of this.streams.values()) s.close('shutdown'); }
+
+  /**
+   * Слова хоста о сессии изменились (запись m или список attach): сводка — в реестр-зеркало, клиентам — сигналы
+   * (§4.2, §9.3): новая сессия — `session.created`, изменение сведений — `session.updated` (полная сводка), очередь —
+   * своим кадром `session.queue`. Всем прошедшим рукопожатие, не только подписчикам. Уровню 1 — как в v1: создание и
+   * очередь в его форме (кадр updated его схема не знает). Кто держит реестр-зеркало — HostLink (hostlink.ts).
+   */
+  sessionChanged(session: SessionSummaryWithQueueV2, prev: SessionSummaryWithQueueV2 | undefined): void {
+    const ts = this.now();
+    const queueChanged = JSON.stringify(prev?.queue ?? []) !== JSON.stringify(session.queue ?? []);
+    for (const c of this.conns.values()) {
+      if (!this.ready.has(c.id)) continue;
+      const queue = queueFor(c.level, session.queue);
+      const full = { ...session, ...(queue !== undefined ? { queue } : {}) };
+      if (!prev) c.send({ v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:session.created', session: full });
+      else if (c.level === 2) c.send({ v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:session.updated', session: full });
+      if (queueChanged && (session.queue !== undefined || prev?.queue !== undefined)) {
+        c.send({ v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:session.queue', sessionId: session.id, queue: queue ?? [] });
+      }
+    }
+  }
+
+  /** Сессия удалена (запись x): реестр и журнал — дело звавшего; клиенты узнают `session.deleted`, поток закрывается. */
+  sessionDeleted(sessionId: string): void {
+    this.drop(sessionId);
+    const ts = this.now();
+    for (const c of this.conns.values()) {
+      if (this.ready.has(c.id) && c.level === 2) c.send({ v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:session.deleted', sessionId });
+    }
+  }
 
   /** Общий кадр всем прошедшим рукопожатие (profiles, projects, usage). */
   broadcast(frame: Record<string, unknown>): void { for (const c of this.conns.values()) if (this.ready.has(c.id)) c.send(frame); }

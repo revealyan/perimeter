@@ -145,6 +145,7 @@ export class HostLink {
     const cursors: Record<string, number> = {};
     for (const s of sessions) {
       this.o.registry.sessions.set(s.session.id, s.session);
+      this.mirror(s.session);
       const cursor = this.hub.stream(s.session.id).sourceCursor(hostId);
       if (cursor !== undefined) cursors[s.session.id] = cursor;
     }
@@ -166,12 +167,23 @@ export class HostLink {
         case 'd': if (live) stream.delta(r.kind, r.text, r.tool); break;
         case 'u': stream.user(r.text, { images: r.images, clientTag: r.clientTag, internal: r.internal, x }); break;
         case 'q': stream.userStatusBySource(r.ref, r.status, x); break;
-        case 'm': this.o.registry.sessions.set(sessionId, r.session); break;
+        case 'm': this.mirror(r.session); break;
+        case 'x':
+          this.o.registry.sessions.delete(sessionId);
+          this.hub.sessionDeleted(sessionId);
+          break;
         case 'gap': stream.markHole(x); break;
       }
     }
     if (items.length > 0) this.applied.set(sessionId, last);
     return items.length > 0 ? last : -1;
+  }
+
+  /** Сводка — в реестр-зеркало и всем клиентам (создание, изменение сведений, очередь). */
+  private mirror(session: SessionSummaryWithQueueV2): void {
+    const prev = this.o.registry.sessions.get(session.id);
+    this.o.registry.sessions.set(session.id, session);
+    this.hub.sessionChanged(session, prev);
   }
 
   private send(frame: HostLinkFrame): void {
