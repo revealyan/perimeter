@@ -5,11 +5,12 @@
 // возрождение по resume и простой. seq и журнал — не здесь: хаб — арбитр и писатель (вопрос 5 спецификации).
 //
 // Чего пока нет (следующие шаги среза 1): LRU по памяти
-// (сейчас простой по таймеру, как в бете), сверка взятия реплик по транскрипту (очередь закрывается на конце хода).
+// (сейчас простой по таймеру, как в бете); очередь реплик сверяется с транскриптом, когда дан пробник
+// (queueTakenProbe), иначе закрывается на конце хода; в реестр на диске очередь не пишется.
 // Реестр на диске — registry.ts (SeedStore): после рестарта хоста сессии возвращаются остывшими.
 
 import { randomUUID } from 'node:crypto';
-import { canTransition, SessionEngine, type EngineHooks, type EngineOptions, type EventDraft, type SpawnInfo } from '@perimeter/engine';
+import { canTransition, SessionEngine, takenHas, type EngineHooks, type EngineOptions, type EventDraft, type SpawnInfo, type TakenMessage } from '@perimeter/engine';
 import { FEED_QUEUE_TEXT_MAX, type EffortLevel, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { EngineHost, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
 import type { SeedStore } from './registry.js';
@@ -44,6 +45,12 @@ export interface SessionDriverOptions {
   onRateLimit?: (sessionId: string, profile: string | undefined, info: unknown) => void;
   /** реестр хоста на диске: после рестарта хоста сессии возвращаются остывшими (load() — в начале работы) */
   store?: SeedStore;
+  /**
+   * Сверка очереди реплик с транскриптом Claude Code (как в бете): какие реплики агент уже взял — эха реплики в
+   * потоке SDK нет. full — прочесть весь файл (перед повтором ждущих реплик: взята могла быть давно). Нет пробника —
+   * очередь закрывается на конце хода, а после смерти процесса отдаётся агенту снова.
+   */
+  queueTakenProbe?: (sessionId: string, fromTs: number, full?: boolean) => TakenMessage[];
   log?: (line: string) => void;
 }
 
@@ -61,6 +68,9 @@ interface Live {
   refs: Map<string, number>;
   full: Map<string, { text: string; images?: string[] }>;
   idleTimer: NodeJS.Timeout | null;
+  /** отложенная сверка очереди (после шага хода) и финальная (после итога хода) */
+  queueCheck: NodeJS.Timeout | null;
+  queueFinal: NodeJS.Timeout | null;
   touchedAt: number;
   /** разбудили заранее, без сообщения: дольше простоя не держим — то же время, что и обычный простой */
   wokeUnused: boolean;
@@ -153,7 +163,7 @@ export class SessionDriver implements EngineDriver {
     if (!host) throw new Refusal('HOST_UNAVAILABLE', 'драйвер не подключён к хосту');
     if (this.sessions.has(seed.id)) throw new Refusal('SESSION_EXISTS', `сессия ${seed.id} уже у хоста`);
     host.open(summaryOf(seed, state));
-    const s: Live = { seed: { ...seed }, engine: null, pending: new Map(), refs: new Map(), full: new Map(), idleTimer: null, touchedAt: Date.now(), wokeUnused: false };
+    const s: Live = { seed: { ...seed }, engine: null, pending: new Map(), refs: new Map(), full: new Map(), idleTimer: null, queueCheck: null, queueFinal: null, touchedAt: Date.now(), wokeUnused: false };
     this.sessions.set(seed.id, s);
     this.persist();
     // первая запись m: хаб узнаёт сессию (реестр-зеркало, клиентам — session.created), даже пока событий нет
@@ -373,8 +383,11 @@ export class SessionDriver implements EngineDriver {
 
   /** Реплики, ждавшие запуска процесса (процесс умер, агент их не взял), — агенту, в порядке очереди. */
   private flushQueue(id: string, s: Live): number {
-    const waiting = this.queueOf(id).filter((x) => !x.sent);
+    let waiting = this.queueOf(id).filter((x) => !x.sent);
     if (!s.engine || waiting.length === 0) return 0;
+    // процесс умер, но агент мог успеть взять реплику (транскрипт знает) — повторять её не нужно
+    waiting = this.dropTaken(id, s, waiting);
+    if (waiting.length === 0) return 0;
     const gone = new Set(waiting.map((x) => x.id));
     for (const x of waiting) {
       const full = s.full.get(x.id);
@@ -384,21 +397,82 @@ export class SessionDriver implements EngineDriver {
     return waiting.length;
   }
 
-  /** Конец хода: отданные агенту в очереди реплики взяты (Claude Code забирает свою очередь, когда ход кончился). */
-  private confirmQueue(id: string, s: Live): void {
+  /** Перед повтором ждущих реплик — полный проход транскрипта: взята могла быть час назад, за пределами хвоста. */
+  private dropTaken(id: string, s: Live, candidates: QueuedMessageV2[]): QueuedMessageV2[] {
+    const probe = this.probeOf(s);
+    if (!probe) return candidates;
+    const taken = probe(id, Math.min(...candidates.map((q) => q.ts)) - 2000, true);
+    const used = new Set<number>();
+    const gone = candidates.filter((q) => this.isTaken(q, s, taken, used));
+    if (gone.length === 0) return candidates;
+    this.closeQueue(id, s, gone);
+    return candidates.filter((q) => !gone.includes(q));
+  }
+
+  /** Сверка с задержкой: агент забирает реплики из своей очереди, когда шаг хода прошёл или ход кончился. */
+  private scheduleQueueCheck(id: string, s: Live, delayMs = 300): void {
+    if (s.queueCheck) return; // уже назначена — не отодвигаем: при частых событиях иначе не сработает никогда
+    if (this.queueOf(id).length === 0) return;
+    s.queueCheck = setTimeout(() => {
+      s.queueCheck = null;
+      const cur = this.sessions.get(id);
+      if (cur) this.confirmQueue(id, cur, false);
+    }, delayMs);
+    s.queueCheck.unref?.();
+  }
+
+  /**
+   * Сверка очереди. С транскриптом: взятые агентом реплики уходят из очереди; на конце хода транскрипт молчит —
+   * Claude Code к этому моменту забрал свою очередь, закрываем. Без транскрипта (нет пробника или ещё нет
+   * claudeSessionId) — закрываем на конце хода. Сразу после итога хода не закрываем: процесс, умерший следом,
+   * не успев взять реплику, вернёт её в «ждёт запуска» (ENGINE_EXIT).
+   */
+  private confirmQueue(id: string, s: Live, atTurnEnd: boolean): void {
     const queue = this.queueOf(id);
     if (queue.length === 0) return;
-    for (const x of queue) {
+    const st = this.stateOf(id);
+    const turnOver = st === 'idle' || st === 'interrupted';
+    const probe = this.probeOf(s);
+    if (!probe) {
+      if (turnOver) this.closeQueue(id, s, queue);
+      return;
+    }
+    const taken = probe(id, Math.min(...queue.map((q) => q.ts)) - 2000);
+    if (taken.length === 0 && atTurnEnd && turnOver) {
+      this.closeQueue(id, s, queue);
+      return;
+    }
+    const used = new Set<number>();
+    const gone = queue.filter((q) => this.isTaken(q, s, taken, used));
+    if (gone.length === 0) return; // ничего нового не взято — проверим на следующем шаге
+    this.closeQueue(id, s, gone);
+  }
+
+  private probeOf(s: Live): SessionDriverOptions['queueTakenProbe'] {
+    return s.seed.claudeSessionId === undefined ? undefined : this.o.queueTakenProbe;
+  }
+
+  /** Реплика очереди — среди взятых агентом: сверяем полный текст (в очереди превью) и число картинок. */
+  private isTaken(q: QueuedMessageV2, s: Live, taken: TakenMessage[], used: Set<number>): boolean {
+    const full = s.full.get(q.id);
+    return takenHas({ text: full?.text ?? q.text, ts: q.ts, imageCount: full?.images?.length ?? q.images ?? 0 }, taken, used);
+  }
+
+  /** Реплики покидают очередь: отданные агенту помечаются взятыми (снятые — не трогаем: они уже помечены). */
+  private closeQueue(id: string, s: Live, gone: QueuedMessageV2[]): void {
+    for (const x of gone) {
       const ref = s.refs.get(x.id);
       if (ref !== undefined && x.sent) this.host?.userStatus(id, ref, 'sent');
       s.refs.delete(x.id);
       s.full.delete(x.id);
     }
-    this.setQueue(id, []);
+    this.setQueue(id, this.queueOf(id).filter((x) => !gone.includes(x)));
   }
 
-  /** Процесс умер: отданные агенту, но не взятые реплики снова ждут запуска (убрать — можно). */
+  /** Процесс умер: отложенные сверки отменяются, отданные агенту, но не взятые реплики снова ждут запуска. */
   private revertQueue(id: string, s: Live): void {
+    if (s.queueCheck) { clearTimeout(s.queueCheck); s.queueCheck = null; }
+    if (s.queueFinal) { clearTimeout(s.queueFinal); s.queueFinal = null; }
     const queue = this.queueOf(id);
     if (!queue.some((x) => x.sent)) return;
     this.setQueue(id, queue.map((x) => (x.sent ? { ...x, sent: false } : x)));
@@ -477,7 +551,11 @@ export class SessionDriver implements EngineDriver {
     }
     // схему кадра проверяет хаб до выдачи номера (отвергнутый кадр не оставляет дыры — инвариант 1)
     if (draft.type === 'event:stream.delta') this.host?.delta(id, draft.kind, draft.delta, draft.tool);
-    else this.host?.event(id, draft as Record<string, unknown>);
+    else {
+      this.host?.event(id, draft as Record<string, unknown>);
+      // шаг хода прошёл: агент мог взять реплики из очереди — сверяемся с транскриптом (с задержкой)
+      this.scheduleQueueCheck(id, s);
+    }
   }
 
   private deriveState(id: string, s: Live, draft: EventDraft): void {
@@ -514,7 +592,15 @@ export class SessionDriver implements EngineDriver {
         if (draft.phase === 'start' && this.stateOf(id) === 'idle') this.setState(id, 'working');
         return;
       case 'event:turn.result':
-        this.confirmQueue(id, s);
+        // очередь — не сразу: агент забирает реплики из своей очереди сразу после итога; процесс, умерший следом,
+        // вернёт их в «ждёт запуска»; финальная сверка — когда транскрипт уже записал взятие
+        this.scheduleQueueCheck(id, s);
+        if (s.queueFinal) clearTimeout(s.queueFinal);
+        s.queueFinal = setTimeout(() => {
+          s.queueFinal = null;
+          if (this.sessions.get(id) === s) this.confirmQueue(id, s, true);
+        }, 2500);
+        s.queueFinal.unref?.();
         this.setState(id, 'idle');
         return;
       case 'event:error':

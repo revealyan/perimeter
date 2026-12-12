@@ -14,6 +14,7 @@ import { SessionEngine, type EngineHooks, type EventDraft } from './engine.js';
 import type { HarnessRuntime } from '../harness/types.js';
 import type { QueryLike, SdkUserInput } from './types.js';
 import type { TakenMessage } from '../transcript.js';
+import { takenHas } from '@perimeter/engine/src/transcript';
 
 export interface SessionInfo {
   id: string;
@@ -1112,18 +1113,4 @@ export class SessionManager {
     if (!s) throw new Error(`SESSION_NOT_FOUND: ${sessionId}`);
     return s;
   }
-}
-
-/**
- * Реплика q — среди взятых агентом (taken). Claude Code приклеивает реплику из очереди к следующему инструментальному
- * сообщению и пишет её в транскрипт позже самой отправки: точное совпадение — или реплика внутри более длинной записи;
- * окно — 10 минут. Картинки сверяем, только когда запись их знает (user); операция очереди знает лишь текст.
- */
-function takenHas(q: QueuedMessage, taken: TakenMessage[], used: Set<number>): boolean {
-  const i = taken.findIndex((t, k) => !used.has(k) && t.ts >= q.ts - 600_000
-    && (t.images === null || t.images === (q.images?.length ?? 0))
-    && (t.text === q.text || (t.text.length > q.text.length && t.text.includes(q.text))));
-  if (i < 0) return false;
-  used.add(i);
-  return true;
 }

@@ -11,8 +11,8 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ensureHostToken } from '@perimeter/protocol';
-import { sdkFactory, type SdkSessionOptions } from '@perimeter/engine';
-import { FileSeedStore, freeBytes, sessionWeight, startEngineHost, type SessionSeed } from '../src/index.js';
+import { scanTakenMessages, sdkFactory, transcriptPath, type SdkSessionOptions, type TakenMessage } from '@perimeter/engine';
+import { FileSeedStore, freeBytes, sessionWeight, startEngineHost, type SessionDriver, type SessionSeed } from '../src/index.js';
 
 const env = process.env;
 const dataDir = env['PERIMETER_DATA'] ?? join(homedir(), '.perimeter-v2');
@@ -32,6 +32,20 @@ const launch = (seed: SessionSeed, resume: boolean): SdkSessionOptions => ({
   env: accountEnv,
 });
 
+/** Очередь реплик сверяется с транскриптом Claude Code (как в бете): файл — по папке сессии и её claudeSessionId. */
+let driverRef: SessionDriver | undefined;
+const scanned = new Map<string, number>(); // по пути файла — сколько уже прочитано (файл растёт на десятки МБ за ход)
+const queueTakenProbe = (sessionId: string, fromTs: number, full = false): TakenMessage[] => {
+  const seed = driverRef?.seeds().find((x) => x.id === sessionId);
+  if (!seed?.claudeSessionId) return [];
+  const file = transcriptPath(env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude'), seed.cwd ?? process.cwd(), seed.claudeSessionId);
+  // перед повтором ждущих реплик — весь файл: взята могла быть час назад, за пределами хвоста
+  if (full) return scanTakenMessages(file, fromTs, 0, 1024 * 1024 * 1024).items;
+  const r = scanTakenMessages(file, fromTs, scanned.get(file) ?? 0);
+  scanned.set(file, r.offset);
+  return r.items;
+};
+
 const { host, driver, url } = await startEngineHost({
   port, token, version: env['PERIMETER_VERSION'] ?? 'v2-dev',
   driver: {
@@ -47,8 +61,10 @@ const { host, driver, url } = await startEngineHost({
       weightOf: (c) => sessionWeight(c.claudeSessionId, env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude')),
     },
     store: new FileSeedStore(join(dataDir, 'sessions.json')),
+    queueTakenProbe,
   },
 });
+driverRef = driver;
 const restored = driver.load();
 console.log(`[host] канал ${url} · данные ${dataDir} · сессий в реестре ${restored}`);
 

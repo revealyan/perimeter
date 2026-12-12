@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it as itRaw } from 'vitest';
 import { startHub, type HubWithHost } from '@perimeter/hub';
-import type { SdkMsg } from '@perimeter/engine';
+import type { SdkMsg, TakenMessage } from '@perimeter/engine';
 import { FileSeedStore, SessionDriver, startEngineHost, type EngineHost, type SessionSeed, type SessionDriverOptions } from './index.js';
-import { echo, fakeQuery, initMsg, newIo, sleep, TestClient, textMsg, until, userText, type EchoOptions, type FakeIo } from './testkit.js';
+import { echo, fakeQuery, initMsg, newIo, resultMsg, sleep, TestClient, textMsg, until, userText, type EchoOptions, type FakeIo } from './testkit.js';
 
 interface Made { seed: SessionSeed; resume: boolean; io: FakeIo }
 interface Rig {
@@ -35,7 +35,7 @@ const it = (name: string, fn: () => Promise<void>) => itRaw(name, fn, 25_000);
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
 
-async function rig(o: { idleTimeoutMs?: number; store?: boolean } = {}): Promise<Rig> {
+async function rig(o: { idleTimeoutMs?: number; store?: boolean; probe?: (sessionId: string, fromTs: number, full?: boolean) => TakenMessage[] } = {}): Promise<Rig> {
   const dir = mkdtempSync(join(tmpdir(), 'engine-driver-'));
   const token = randomBytes(8).toString('hex');
   const r: Rig = { dir, token, made: [], next: undefined, resumeWith: undefined, scripts: new Map(), driverOpts: {} } as unknown as Rig;
@@ -52,6 +52,7 @@ async function rig(o: { idleTimeoutMs?: number; store?: boolean } = {}): Promise
     factory: make(false), resumeFactory: make(true),
     ...(o.idleTimeoutMs !== undefined ? { idleTimeoutMs: o.idleTimeoutMs } : {}),
     ...(o.store ? { store: new FileSeedStore(join(dir, 'sessions.json'), 0) } : {}),
+    ...(o.probe ? { queueTakenProbe: o.probe } : {}),
   };
   const started = await startEngineHost({ port: 0, token, driver: r.driverOpts });
   Object.assign(r, started);
@@ -76,6 +77,17 @@ async function subscribe(c: TestClient, sid: string, since?: number): Promise<Re
   expect(ack['ok'], JSON.stringify(ack)).toBe(true);
   return ack;
 }
+
+/** Сценарий «умер сразу после итога хода»: ответил началом, дождался ещё n реплик в очередь, итог — и процесс ушёл. */
+const dieAfterTurn = (received: number, nativeId: string) => async function* (io: FakeIo): AsyncGenerator<SdkMsg> {
+  while (io.received.length < 1) { if (io.closed) return; await sleep(5); }
+  yield initMsg(nativeId);
+  yield textMsg('msg-1', 'начало ответа');
+  while (io.received.length < received) { if (io.closed) return; await sleep(5); }
+  await sleep(100);
+  yield resultMsg('готово');
+  return;
+};
 
 const journal = (r: Rig, sid: string): Array<Record<string, unknown>> =>
   readFileSync(join(r.dir, `${sid}.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
@@ -166,6 +178,78 @@ describe('SessionDriver: команды клиентов и поток сесс�
     await until('очередь пуста', () => hub.registry.queue(sid) === undefined);
     expect(c.items('user').find((i) => (i['data'] as { text: string }).text === 'вторая')?.['data']).toMatchObject({ status: 'sent' });
     expect(c.items('text').map((i) => (i['data'] as { text: string }).text).filter((t) => t.endsWith('на «вторая»'))).toHaveLength(30);
+    c.close();
+  });
+
+  it('процесс умер сразу после итога хода, не взяв реплику из очереди: она не теряется — снова ждёт запуска и уходит новому процессу', async () => {
+    const r = await rig();
+    r.next = { script: dieAfterTurn(2, 'claude-5') };
+    r.resumeWith = (io) => echo(io, { nativeId: 'claude-5' });
+    const hub = await hubFor(r);
+    const c = await TestClient.open(hub.server.url);
+    await c.hello();
+    const sid = await newSession(r, c);
+    await subscribe(c, sid);
+    await c.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'первая' });
+    await until('ход идёт', () => c.items('text').length >= 1);
+    await c.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'ждущая', clientTag: 'later' });
+    await until('в очереди', () => hub.registry.queue(sid)?.some((x) => x.id === 'later' && x.sent === true) === true);
+    await until('процесс умер', () => hub.registry.summary(sid)?.state === 'dead');
+    await until('снова ждёт запуска', () => hub.registry.queue(sid)?.some((x) => x.id === 'later' && x.sent === false) === true);
+    await c.cmd({ type: 'cmd:session.wake', sessionId: sid });
+    await until('реплика из очереди отвечена', () => c.items('turn').length === 1, 8000);
+    expect(r.made[1]!.io.received.map(userText)).toEqual(['ждущая']);
+    c.close();
+  });
+
+  it('сверка с транскриптом: взятая агентом реплика уходит из очереди и помечается взятой, не взятая — ждёт', async () => {
+    const taken: TakenMessage[] = [];
+    const r = await rig({ probe: (_sid, fromTs) => taken.filter((t) => t.ts >= fromTs) });
+    r.next = { script: (io) => echo(io, { steps: 400, stepMs: 15, nativeId: 'claude-6' }) };
+    const hub = await hubFor(r);
+    const c = await TestClient.open(hub.server.url);
+    await c.hello();
+    const sid = await newSession(r, c);
+    await subscribe(c, sid);
+    await c.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'первая' });
+    await until('ход идёт', () => c.items('text').length >= 1);
+    await c.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'вторая', clientTag: 'a' });
+    await c.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'третья', clientTag: 'b' });
+    await until('обе в очереди', () => hub.registry.queue(sid)?.length === 2);
+    const status = (text: string): unknown => c.items('user').find((i) => (i['data'] as { text: string }).text === text)?.['data'];
+    expect([status('вторая'), status('третья')]).toEqual([expect.objectContaining({ status: 'queued' }), expect.objectContaining({ status: 'queued' })]);
+    taken.push({ text: 'вторая', images: 0, ts: Date.now() }); // агент взял первую из очереди (записал в транскрипт)
+    await until('взята ушла из очереди', () => JSON.stringify(hub.registry.queue(sid)?.map((x) => x.id)) === '["b"]');
+    await until('отмечена взятой', () => (status('вторая') as { status?: string } | undefined)?.status === 'sent');
+    expect(status('третья')).toMatchObject({ status: 'queued' });
+    taken.push({ text: 'третья', images: 0, ts: Date.now() });
+    await until('очередь пуста', () => hub.registry.queue(sid) === undefined);
+    await until('вторая отмечена взятой', () => (status('третья') as { status?: string } | undefined)?.status === 'sent');
+    c.close();
+  });
+
+  it('перед повтором ждущих реплик: взятые до смерти процесса не повторяются (полный проход транскрипта)', async () => {
+    const taken: TakenMessage[] = [];
+    const r = await rig({ probe: (_sid, fromTs, full) => (full ? takenAll : taken).filter((t) => t.ts >= fromTs) });
+    const takenAll: TakenMessage[] = [];
+    r.next = { script: dieAfterTurn(3, 'claude-8') };
+    r.resumeWith = (io) => echo(io, { nativeId: 'claude-8' });
+    const hub = await hubFor(r);
+    const c = await TestClient.open(hub.server.url);
+    await c.hello();
+    const sid = await newSession(r, c);
+    await subscribe(c, sid);
+    await c.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'первая' });
+    await until('ход идёт', () => c.items('text').length >= 1);
+    await c.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'взята', clientTag: 'x' });
+    await c.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'не взята', clientTag: 'y' });
+    await until('процесс умер', () => hub.registry.summary(sid)?.state === 'dead');
+    // агент успел взять «взята» до смерти процесса — знает только полный проход транскрипта
+    takenAll.push({ text: 'взята', images: 0, ts: Date.now() });
+    await c.cmd({ type: 'cmd:session.wake', sessionId: sid });
+    await until('новый процесс получил оставшуюся', () => r.made[1]!.io.received.map(userText).length === 1, 8000);
+    expect(r.made[1]!.io.received.map(userText)).toEqual(['не взята']);
+    await until('очередь пуста', () => hub.registry.queue(sid) === undefined);
     c.close();
   });
 
