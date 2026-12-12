@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it as itRaw } from 'vitest';
 import { startHub, type HubWithHost } from '@perimeter/hub';
 import type { SdkMsg } from '@perimeter/engine';
-import { SessionDriver, startEngineHost, type EngineHost, type SessionSeed } from './index.js';
+import { FileSeedStore, SessionDriver, startEngineHost, type EngineHost, type SessionSeed, type SessionDriverOptions } from './index.js';
 import { echo, fakeQuery, initMsg, newIo, sleep, TestClient, textMsg, until, userText, type EchoOptions, type FakeIo } from './testkit.js';
 
 interface Made { seed: SessionSeed; resume: boolean; io: FakeIo }
@@ -22,6 +22,8 @@ interface Rig {
   made: Made[];
   /** сценарий следующего нового запроса; дальше — по id сессии (возобновление тем же сценарием) */
   next: { script: (io: FakeIo) => AsyncGenerator<SdkMsg> } | undefined;
+  /** опции драйвера — тот же драйвер (книги учёта) поднимет и перезапущенный хост */
+  driverOpts: SessionDriverOptions;
   /** сценарий возобновления для следующей новой сессии (по умолчанию — тот же, что у нового процесса) */
   resumeWith: ((io: FakeIo) => AsyncGenerator<SdkMsg>) | undefined;
   scripts: Map<string, (io: FakeIo) => AsyncGenerator<SdkMsg>>;
@@ -33,10 +35,10 @@ const it = (name: string, fn: () => Promise<void>) => itRaw(name, fn, 25_000);
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
 
-async function rig(o: { idleTimeoutMs?: number } = {}): Promise<Rig> {
+async function rig(o: { idleTimeoutMs?: number; store?: boolean } = {}): Promise<Rig> {
   const dir = mkdtempSync(join(tmpdir(), 'engine-driver-'));
   const token = randomBytes(8).toString('hex');
-  const r: Rig = { dir, token, made: [], next: undefined, resumeWith: undefined, scripts: new Map() } as unknown as Rig;
+  const r: Rig = { dir, token, made: [], next: undefined, resumeWith: undefined, scripts: new Map(), driverOpts: {} } as unknown as Rig;
   const make = (resume: boolean) => (seed: SessionSeed) => {
     const plain = (io: FakeIo) => echo(io);
     const script = resume ? (r.scripts.get(seed.id) ?? plain) : (r.next?.script ?? plain);
@@ -46,7 +48,12 @@ async function rig(o: { idleTimeoutMs?: number } = {}): Promise<Rig> {
     r.made.push({ seed: { ...seed }, resume, io });
     return fakeQuery(io, script);
   };
-  const started = await startEngineHost({ port: 0, token, driver: { factory: make(false), resumeFactory: make(true), ...(o.idleTimeoutMs !== undefined ? { idleTimeoutMs: o.idleTimeoutMs } : {}) } });
+  r.driverOpts = {
+    factory: make(false), resumeFactory: make(true),
+    ...(o.idleTimeoutMs !== undefined ? { idleTimeoutMs: o.idleTimeoutMs } : {}),
+    ...(o.store ? { store: new FileSeedStore(join(dir, 'sessions.json'), 0) } : {}),
+  };
+  const started = await startEngineHost({ port: 0, token, driver: r.driverOpts });
   Object.assign(r, started);
   cleanups.push(async () => { try { await started.host.close(); } catch { /* уже остановлен */ } rmSync(dir, { recursive: true, force: true }); });
   return r;
@@ -300,6 +307,38 @@ describe('SessionDriver: команды клиентов и поток сесс�
     expect((await c.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'куда' }))['code']).toBe('SESSION_NOT_FOUND');
     expect(r.driver.seeds().map((x) => x.id)).not.toContain(sid);
     expect((await c.cmd({ type: 'cmd:session.list' }))['data']).toEqual({ sessions: [] });
+    c.close();
+  });
+
+  it('хост перезапущен, хаб жив: сессия вернулась из реестра остывшей — записи нового воплощения хоста применяются', async () => {
+    const r = await rig({ store: true });
+    r.next = { script: (io) => echo(io, { nativeId: 'claude-r', steps: 5 }) }; // первый хост оставит по сессии >20 записей
+    const hub = await hubFor(r);
+    const c = await TestClient.open(hub.server.url);
+    await c.hello();
+    const sid = await newSession(r, c);
+    await subscribe(c, sid);
+    await c.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'до рестарта' });
+    await until('первый ход', () => c.of('event:turn.result').length === 1);
+    await until('свободна', () => hub.registry.summary(sid)?.state === 'idle');
+    const port = Number(new URL(r.url).port);
+    await r.host.close();
+    // тот же порт и тот же реестр: хаб переподключается сам, сессия — та же, номера источника — с начала
+    const again = await startEngineHost({ port, token: r.token, driver: r.driverOpts });
+    cleanups.push(async () => { try { await again.host.close(); } catch { /* уже остановлен */ } });
+    expect(again.driver.load()).toBe(1);
+    await until('хаб переподключился', () => hub.link.connected);
+    await until('в реестре хаба — остывшая (слово нового хоста)', () => hub.registry.summary(sid)?.state === 'dead');
+    expect((await c.cmd({ type: 'cmd:session.wake', sessionId: sid }))['data']).toEqual({ result: 'woken' });
+    await c.cmd({ type: 'cmd:session.subscribe', sessionId: sid });
+    await c.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'после рестарта' });
+    await until('второй ход', () => c.frames.filter((f) => f['type'] === 'event:turn.result' && f['sessionId'] === sid).length === 2, 8000);
+    await until('свободна', () => hub.registry.summary(sid)?.state === 'idle');
+    expect(r.made.at(-1)).toMatchObject({ resume: true, seed: expect.objectContaining({ id: sid, claudeSessionId: 'claude-r' }) }); // id взят из реестра
+    // записи нового воплощения с малыми номерами не пропущены: реплика второго хода и его состояния дошли клиенту
+    const since = c.frames.filter((f) => f['sessionId'] === sid);
+    expect(c.items('user').map((i) => (i['data'] as { text: string }).text)).toEqual(['до рестарта', 'после рестарта']);
+    expect(since.filter((f) => f['type'] === 'event:session.state').map((f) => f['state']).slice(-4)).toEqual(['initializing', 'idle', 'working', 'idle']);
     c.close();
   });
 

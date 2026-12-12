@@ -246,6 +246,9 @@ describe('хост движков и хаб', () => {
   it('буфер хоста переполнился: у сессии hole — курсор ниже даёт снапшот с причиной, на дыре и выше — догон; дальше лента целая', async () => {
     const dir = feedDir();
     const rig = await engine({ outbox: { maxRecords: 12 } });
+    // ход длинный (3 с): закрытие хаба на медленном CI занимает до секунды (сокеты клиентов закрываются по таймеру),
+    // и за это время движок не должен успеть закончить — иначе буфер не переполнится и дыры не будет
+    rig.driver.steps = 200;
     rig.host.open(summary);
     const first = await hub(dir, rig);
     await until('хост подключён', () => first.link.connected);
@@ -253,15 +256,17 @@ describe('хост движков и хаб', () => {
     await c1.hello();
     await c1.subscribe();
     await c1.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'поехали' });
-    await until('начало хода в журнале', () => c1.texts().length >= 5);
+    // начало хода видно и движку (он уже прошёл несколько шагов), и клиенту — его курсор ниже будущей дыры
+    await until('начало хода в журнале', () => c1.texts().length >= 3 && rig.driver.log.length >= 5);
     // хаб умер — ход пошёл дальше и не влез в буфер
     await first.server.close();
+    expect(rig.driver.running).toBe(true);
     const blocks = (): number => journal(dir).filter((l) => (l['f'] as { type?: string } | undefined)?.type === 'event:message.assistant').length;
     const before = blocks();
     // конец хода — после финальных записей (итог хода и «свободна»): они приходят на шаг позже последнего блока
     // и вытесняют из буфера самую старую запись; `kept`, посчитанный раньше, расходился с повтором на одну запись
     // (Windows: 11 ≠ 12, Linux — примерно 1 прогон из 5)
-    await until('ход закончен без хаба', () => rig.driver.log.length === rig.driver.steps && !rig.driver.running);
+    await until('ход закончен без хаба', () => rig.driver.log.length === rig.driver.steps && !rig.driver.running, 15_000);
     expect(blocks()).toBe(before); // без хаба журнал не растёт
     const outbox = rig.host.session(sid)!.outbox;
     const kept = outbox.after(-1).filter((r) => r['k'] === 'e' && (r['draft'] as { type: string }).type === 'event:message.assistant').length;

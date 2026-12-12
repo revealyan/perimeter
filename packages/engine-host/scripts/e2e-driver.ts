@@ -22,6 +22,7 @@ const { default: WebSocket } = await import('ws');
 const { startHub } = await import('@perimeter/hub');
 const { sdkFactory } = await import('@perimeter/engine');
 const { startEngineHost } = await import('../src/index.js');
+type SessionSeed = import('../src/index.js').SessionSeed;
 const { TestClient, until } = await import('../src/testkit.js');
 const { startFakeGateway } = await import('../../supervisor/scripts/fake-gateway.js');
 
@@ -39,7 +40,7 @@ const gwSlow = await startFakeGateway({ script: () => ({ delayMs: 2500, text: '�
 
 /** Фабрика движка как у владельца хоста: настоящий Claude Code через sdkFactory, окружение аккаунта — шлюз. */
 const made: Array<{ resume: boolean; claudeSessionId?: string }> = [];
-const factoryFor = (base: string) => (seed: { id: string; cwd: string; claudeSessionId?: string }) => {
+const factoryFor = (base: string) => (seed: SessionSeed) => {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '', HOME: home, LANG: 'C.UTF-8', CLAUDE_CONFIG_DIR: join(home, '.claude'),
     ANTHROPIC_BASE_URL: base, ANTHROPIC_AUTH_TOKEN: 'fake',
@@ -80,7 +81,7 @@ try {
   await until('итог хода', () => c.of('event:turn.result').length === 1, 60_000);
   await until('свободна', () => hub.registry.summary(sid)?.state === 'idle', 20_000);
   check('реплика → ответ: настоящий Claude Code через хост и хаб',
-    c.items('user')[0]?.['data']?.['status'] === 'sent' && c.items('text').map((i) => (i['data'] as { text: string }).text).join('|') === 'ок' && c.items('turn').length === 1
+    (c.items('user')[0]?.['data'] as { status?: string } | undefined)?.status === 'sent' && c.items('text').map((i) => (i['data'] as { text: string }).text).join('|') === 'ок' && c.items('turn').length === 1
       && (hub.registry.summary(sid)?.model ?? '') === 'glm-5.4',
     `user ${JSON.stringify(c.items('user')[0]?.['data'])}; text ${JSON.stringify(c.items('text').map((i) => (i['data'] as { text: string }).text))}; сводка ${JSON.stringify(hub.registry.summary(sid))}`);
   const init = c.of('event:session.init')[0];

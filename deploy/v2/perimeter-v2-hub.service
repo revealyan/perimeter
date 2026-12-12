@@ -1,0 +1,26 @@
+# Хаб v2 — сеть, реестр-зеркало, журнал ленты. Движков не держит: его рестарт и обновление сессий не обрывают.
+# Шаблон (срез 1, шаг 6): v2 ещё без своего релизного канала, поэтому процессы идут из исходников репозитория;
+# установщик v2 (срез 2) соберёт бандлы и подставит пути. Ставить руками на прод нельзя — через продукт.
+[Unit]
+Description=Perimeter v2 hub (клиенты, реестр, журнал ленты)
+After=network.target
+
+[Service]
+Type=simple
+User=perimeter
+Environment=PERIMETER_DATA=%h/.perimeter-v2
+Environment=PERIMETER_HUB_PORT=8792
+Environment=PERIMETER_HOST_URL=ws://127.0.0.1:8791
+WorkingDirectory=%h/projects/perimeter
+ExecStart=/usr/bin/node --import %h/projects/perimeter/node_modules/tsx/dist/loader.mjs %h/projects/perimeter/packages/hub/scripts/hub-main.ts
+Restart=always
+RestartSec=1
+# хаб — сокеты и файл журнала; ничего вне своей папки данных
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=%h/.perimeter-v2
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

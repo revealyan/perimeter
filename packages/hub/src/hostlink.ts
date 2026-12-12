@@ -44,6 +44,8 @@ interface Pending { resolve: (r: ReplyData) => void; timer: NodeJS.Timeout }
 export class HostLink {
   private ws: WebSocket | null = null;
   private hostId = '';
+  /** воплощение хоста, для которого держим applied: номера источника у нового начинаются с 1 */
+  private appliedHostId = '';
   private resumed = false;
   private stopped = true;
   private attempt = 0;
@@ -142,6 +144,12 @@ export class HostLink {
   /** Хост показал живые сессии: сводки — в реестр, хосту — курсоры из наших журналов. */
   private attached(hostId: string, sessions: Array<{ session: SessionSummaryWithQueueV2; buffered?: number }>): void {
     this.hostId = hostId;
+    // хост перезапустился при живом хабе: его номера источника снова идут с 1 — «уже применённое» прошлого
+    // воплощения к ним не относится (иначе записи нового хоста молча пропускались бы до прежнего номера)
+    if (this.appliedHostId !== hostId) {
+      this.applied.clear();
+      this.appliedHostId = hostId;
+    }
     const cursors: Record<string, number> = {};
     for (const s of sessions) {
       this.o.registry.sessions.set(s.session.id, s.session);

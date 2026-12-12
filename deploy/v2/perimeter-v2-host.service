@@ -1,0 +1,26 @@
+# Хост движков v2 — держит Claude Code (Agent SDK), реестр сессий на диске и канал для хаба (пароль — файлом).
+# Шаблон (срез 1, шаг 6): из исходников репозитория до своего релизного канала v2; установщик v2 (срез 2)
+# соберёт бандлы и подставит пути. Окружение аккаунта — как у службы беты (Environment= или EnvironmentFile=).
+[Unit]
+Description=Perimeter v2 engine host (движки сессий, реестр)
+After=network.target
+
+[Service]
+Type=simple
+User=perimeter
+Environment=PERIMETER_DATA=%h/.perimeter-v2
+Environment=PERIMETER_HOST_PORT=8791
+Environment=PERIMETER_IDLE_MS=300000
+WorkingDirectory=%h/projects/perimeter
+ExecStart=/usr/bin/node --import %h/projects/perimeter/node_modules/tsx/dist/loader.mjs %h/projects/perimeter/packages/engine-host/scripts/host-main.ts
+Restart=always
+RestartStopSec=5
+# движки — дочерние процессы: останавливаем всё вместе, ничего не остаётся сиротой
+KillMode=control-group
+# хосту нужны репозитории пользователя и сам Claude Code; лишнего — не даём
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
