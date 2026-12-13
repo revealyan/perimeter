@@ -1,8 +1,10 @@
 // «Чистка после себя» (владелец 29.11: «ушёл с впс и почисти всё»): убрать Perimeter с сервера после переезда —
 // панель в блоке «Supervisor на сервере». Два шага: план с сервера (только читает) → сухой прогон (перечислить,
 // что уйдёт) → после слова «убрать» — настоящее удаление. Скрипт на сервере трогает только своё и отмеченное.
+// Убрано — запись о сервере можно удалить здесь же (13.12: «удалил периметр, а из настроек аккаунт не удалился» —
+// ссылки «удалить подключение» в настройках не было с 30.11).
 import { useEffect, useRef, useState } from 'react';
-import type { Conn } from '../connections';
+import { connections, type Conn } from '../connections';
 import type { UninstallPlan } from '../lib/serverInstallModel';
 import { uninstallAlways, uninstallBlocked, uninstallOptions } from '../lib/serverInstallModel';
 import { Icon } from './Icon';
@@ -10,18 +12,35 @@ import { Icon } from './Icon';
 type PlanReply = { ok: boolean; message?: string } & Partial<UninstallPlan>;
 type Picks = { projects: boolean; claudeHome: boolean; docker: boolean };
 
+/**
+ * Убрано: слово и следующий шаг — удалить запись о сервере здесь же (13.12: «удалил периметр, а из настроек аккаунт
+ * не удалился»). Оставить запись — чтобы поставить Perimeter сюда снова.
+ */
+export function UninstallDone({ conn, busy, onRemove }: { conn: { id: string; name: string; host?: string }; busy: boolean; onRemove: () => void }) {
+  return (
+    <>
+      <p className="ok-text acct-note" role="status">Perimeter убран с сервера {conn.host ?? conn.name}.</p>
+      <p className="dim acct-note">Запись о сервере осталась в настройках: по ней можно поставить Perimeter сюда снова — или удалить её.</p>
+      <div className="conn-form-actions">
+        <button type="button" className="btn sm stop" disabled={busy} aria-label={`Удалить подключение «${conn.name}»`} onClick={onRemove}>{busy ? 'Удаляю…' : `Удалить подключение «${conn.name}»`}</button>
+      </div>
+    </>
+  );
+}
+
 const errText = (e: unknown): string => {
   const t = e instanceof Error ? e.message : String(e);
   const i = t.lastIndexOf('Error: ');
   return i >= 0 ? t.slice(i + 7) : t;
 };
 
-export function ServerUninstall({ conn }: { conn: Conn }) {
+export function ServerUninstall({ conn, onRemoved }: { conn: Conn; onRemoved: () => void }) {
   const ipcM = window.perimeterIPC;
   const [plan, setPlan] = useState<PlanReply | null>(null);
   const [pick, setPick] = useState<Picks>({ projects: false, claudeHome: false, docker: false });
   /** plan — выбираем; dry — показываем, что уйдёт; ready — можно убирать; run — убираю; done — убрано */
   const [phase, setPhase] = useState<'plan' | 'dry' | 'ready' | 'run' | 'done'>('plan');
+  const [removing, setRemoving] = useState(false);
   const [log, setLog] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [typed, setTyped] = useState('');
@@ -54,6 +73,12 @@ export function ServerUninstall({ conn }: { conn: Conn }) {
         if (again?.ok) setPlan(again);
       } else { setError(r.message); setPhase('plan'); }
     } catch (e) { setError(errText(e)); setPhase('plan'); }
+  };
+  /** Запись о сервере уходит из настроек — только из приложения, на сервере уже всё убрано. */
+  const removeConnection = async () => {
+    setRemoving(true);
+    setError('');
+    try { await connections.remove(conn.id); onRemoved(); } catch (e) { setError(errText(e)); setRemoving(false); }
   };
   const remove = async () => {
     setPhase('run');
@@ -95,7 +120,7 @@ export function ServerUninstall({ conn }: { conn: Conn }) {
           {blocked !== null && <p className="warn-text acct-note" role="alert">{blocked}</p>}
           {error !== '' && <p className="err-text acct-note" role="alert">{error}</p>}
           {phase === 'done' ? (
-            <p className="ok-text acct-note" role="status">Perimeter убран с сервера. Подключение можно удалить там же, где его добавляли.</p>
+            <UninstallDone conn={conn} busy={removing} onRemove={() => void removeConnection()} />
           ) : (
             <div className="conn-form-actions">
               {(phase === 'plan' || phase === 'ready') && (

@@ -11,7 +11,7 @@ export default defineConfig({
     ],
   },
   test: {
-    include: ['packages/*/src/**/*.spec.ts', 'apps/desktop/renderer/src/**/*.spec.ts', 'apps/desktop/main/**/*.spec.mjs', 'apps/web/src/**/*.spec.{ts,tsx}'],
+    include: ['packages/*/src/**/*.spec.ts', 'apps/desktop/renderer/src/**/*.spec.{ts,tsx}', 'apps/desktop/main/**/*.spec.mjs', 'apps/web/src/**/*.spec.{ts,tsx}'],
     setupFiles: ['./vitest.setup.ts'],
   },
 });

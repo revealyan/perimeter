@@ -229,7 +229,15 @@ export function NewServer({ onDone, onCancel, onAccounts }: { onDone: (id: EnvId
 
 // ─── выбранный сервер: версия, возможности, ключи, действия ────────────────
 
-function ServerDetail({ conn, client, st, onRefresh, onMigrate, onAccounts }: { conn: Conn; client: SupervisorClient; st: ServerStatus | null; onRefresh: () => void; onMigrate: () => void; onAccounts: () => void }) {
+/**
+ * Подключение удалили из настроек: в селекторе и карточках остаётся первый из оставшихся серверов (он же —
+ * «Этот компьютер», если VPS был последним), пусто — форма нового.
+ */
+export function nextServerAfterRemove(remaining: Conn[]): EnvId | 'new' {
+  return remaining[0]?.id ?? 'new';
+}
+
+function ServerDetail({ conn, client, st, onRefresh, onMigrate, onAccounts, onRemoved }: { conn: Conn; client: SupervisorClient; st: ServerStatus | null; onRefresh: () => void; onMigrate: () => void; onAccounts: () => void; onRemoved: () => void }) {
   const ipcM = window.perimeterIPC;
   const [busy, setBusy] = useState<'' | 'install' | 'rollback' | 'packages' | 'features' | 'feat'>('');
   const [log, setLog] = useState<string[]>([]);
@@ -382,8 +390,8 @@ function ServerDetail({ conn, client, st, onRefresh, onMigrate, onAccounts }: { 
           <Button variant="danger" icon="archive" onClick={() => setUninstall(!uninstall)} data-tip="После переезда на другой сервер: убрать службу, данные Perimeter и ключ приложения с этого сервера">Убрать Perimeter с этого сервера…</Button>
         )}
       </div>
-      {edit && conn.kind === 'vps' && <div className="sv-edit"><ConnForm key={conn.id} conn={conn} onSaved={() => undefined} /></div>}
-      {uninstall && <ServerUninstall conn={conn} />}
+      {edit && conn.kind === 'vps' && <div className="sv-edit"><ConnForm key={conn.id} conn={conn} onSaved={() => undefined} onRemoved={onRemoved} /></div>}
+      {uninstall && <ServerUninstall conn={conn} onRemoved={onRemoved} />}
       {result && <div className={`${result.ok ? 'ok-text' : 'err-text'} acct-note`} role="status">{result.text}</div>}
       {log.length > 0 && <pre ref={logRef} className="srv-log mono">{log.join('\n')}</pre>}
     </div>
@@ -459,7 +467,7 @@ export function ServersSettings({ clients, conns, selected, onSelect, onMigrate,
           })}
           <button type="button" className="sv-card sv-card-add" onClick={() => onSelect('new')}><Icon name="plus" size={16} /> Подключить сервер</button>
         </div>
-        <ServerDetail key={sel.id} conn={sel} client={clients.get(sel.id)} st={sts[sel.id] ?? null} onRefresh={() => void refresh(sel.id)} onMigrate={() => onMigrate(sel.id)} onAccounts={() => onAccounts(sel.id)} />
+        <ServerDetail key={sel.id} conn={sel} client={clients.get(sel.id)} st={sts[sel.id] ?? null} onRefresh={() => void refresh(sel.id)} onMigrate={() => onMigrate(sel.id)} onAccounts={() => onAccounts(sel.id)} onRemoved={() => onSelect(nextServerAfterRemove(list.filter((c) => c.id !== sel.id)))} />
       </div>
     </div>
   );
