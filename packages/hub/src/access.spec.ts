@@ -413,7 +413,9 @@ describe('реестр устройств на диске', () => {
       const devices = new DeviceRegistry(new FileDeviceStore(file, 0, log), Date.now, log);
       await devices.load();
       devices.add({ id: d.id, name: d.name, rights: ['read'], pubkey: d.pubkey });
-      expect(statSync(file).mode & 0o777).toBe(0o600);
+      // права файла — только там, где они есть (на Windows Node всем файлам пишет 0o666)
+      const posix = process.platform !== 'win32';
+      if (posix) expect(statSync(file).mode & 0o777).toBe(0o600);
       const saved = JSON.parse(readFileSync(file, 'utf8')) as { version: number; devices: unknown[] };
       expect(saved.version).toBe(1);
       expect(deviceRecordSchema.parse(saved.devices[0])).toMatchObject({ id: d.id, name: 'Телефон · PWA', rights: ['read'], pubkey: d.pubkey });
@@ -426,11 +428,13 @@ describe('реестр устройств на диске', () => {
       writeFileSync(file, JSON.stringify({ version: 1, devices: [{ id: d.id, name: d.name, rights: ['read'], pubkey: evil.pubkey, pairedAt: 1 }] }));
       expect(await st.devices.load()).toBe(0);
       expect(lines.some((l) => l.includes('отпечаток не сходится'))).toBe(true);
-      // права файла сохраняются при перезаписи; битый JSON — пусто и строка в журнале
-      chmodSync(file, 0o640);
-      st.devices.add({ id: d.id, name: 'снова', rights: ['read'], pubkey: d.pubkey });
-      expect(statSync(file).mode & 0o777).toBe(0o640);
-      chmodSync(file, 0o600);
+      // права файла сохраняются при перезаписи (POSIX); битый JSON — пусто и строка в журнале
+      if (posix) {
+        chmodSync(file, 0o640);
+        st.devices.add({ id: d.id, name: 'снова', rights: ['read'], pubkey: d.pubkey });
+        expect(statSync(file).mode & 0o777).toBe(0o640);
+        chmodSync(file, 0o600);
+      } else st.devices.add({ id: d.id, name: 'снова', rights: ['read'], pubkey: d.pubkey });
       writeFileSync(file, '{ не json');
       expect(await new DeviceRegistry(new FileDeviceStore(file, 0, log), Date.now, log).load()).toBe(0);
       expect(lines.some((l) => l.includes('реестр устройств битый'))).toBe(true);
