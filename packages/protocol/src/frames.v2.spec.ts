@@ -3,17 +3,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as v1 from './frames.js';
 import * as v2 from './frames.v2.js';
+import * as device from './device.js';
+import { createHash, generateKeyPairSync, sign as nodeSign } from 'node:crypto';
+import { KNOWN_CMD_TYPES } from './frames.js';
 import {
   CATCHUP_MAX_EVENTS, CLIENT_HARD_GRACE_MS, CLOSE_CODES, DELTA_BATCH_MAX_BYTES, DELTA_WINDOW_MAX_MS, DELTA_WINDOW_MS,
-  ENVELOPE_VERSION, ERROR_CODES_V2, FEED_CHUNK_MAX_CHARS, FEED_EDIT_MAX_BYTES, FEED_ITEM_MAX_BYTES, FEED_KINDS,
+  DEVICE_DEFAULT_RIGHTS, DEVICE_RIGHTS, ENVELOPE_VERSION, ERROR_CODES_V2, FEED_CHUNK_MAX_CHARS, FEED_EDIT_MAX_BYTES, FEED_ITEM_MAX_BYTES, FEED_KINDS,
   FEED_PAGE_BUDGET_BYTES, FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FEED_PREVIEW_MAX_BYTES, FEED_QUEUE_MAX, FEED_QUEUE_TEXT_MAX,
   FEED_TEXT_MAX, MAX_FRAME_BYTES, MIN_PROTOCOL_LEVEL, PING_CLIENT_MS, PING_CLIENT_MISSES_MAX, PING_CLIENT_TIMEOUT_MS,
-  PONG_TIMEOUT_MS, PROTOCOL_LEVEL, PROTOCOL_LEVELS, SERVER_FEATURES, SNAPSHOT_PAGE_BUDGET_BYTES, SUBSCRIPTION_MAX, V2_CMD_TYPES,
+  PAIR_TTL_MS, PONG_TIMEOUT_MS, PROTOCOL_LEVEL, PROTOCOL_LEVELS, SERVER_FEATURES, SNAPSHOT_PAGE_BUDGET_BYTES, SUBSCRIPTION_MAX, V2_CMD_TYPES,
   V2_EVENT_TYPES,
   CmdV2Schema, DeltaBatcher, EventV2Schema, applyUpsert, cmdHelloSchema, decodeFeedCursor, deviceAuthSchema,
   editSchema, encodeFeedCursor, eventAuthChallenge, eventFeedDelta, eventFeedItem, eventSessionQueueV2,
   feedChunkDataSchema, feedCursorSchema, feedItemSchema, feedPageDataSchema, fitFeedPage, fitsFrame, frameBytes,
-  helloAck, journalRecordSchema, negotiateLevel, parseFrameV2, queuedMessageSchemaV2, resumeDecision,
+  cmdDevicePairConfirm, cmdDevicePairJoin, helloAck, journalRecordSchema, negotiateLevel, parseFrameV2, queuedMessageSchemaV2, rightFor,
+  resumeDecision,
   sessionSummarySchemaV2, snapshotSchema, sortFeed, subscribeAckDataSchema,
   type FeedItem, type JournalState,
 } from './frames.v2.js';
@@ -36,6 +40,8 @@ afterEach(() => { vi.useRealTimers(); });
 // ─── образцы ───────────────────────────────────────────────────────────────
 
 const auth = { device: fp, nonce, alg: 'ES256', sig };
+/** Публичный ключ устройства на проводе — настоящий SPKI P-256, base64 (синхронно: нужен в образцах). */
+const PUBKEY: string = generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
 
 const toolItem = (extra: Record<string, unknown> = {}): FeedItem => ({
   id: 'toolu_01A', v: 2, seq: 41, ts, kind: 'tool',
@@ -82,6 +88,9 @@ const cmdSamples: unknown[] = [
   env({ id: 'd2', type: 'cmd:device.revoke', deviceId: fp }),
   env({ id: 'd3', type: 'cmd:device.pair.start', name: 'телефон' }),
   env({ id: 'd4', type: 'cmd:device.pair.confirm', pairId: 'pair_1' }),
+  env({ id: 'd5', type: 'cmd:device.pair.join', pairId: 'pair_1', secret: 'k'.repeat(43), name: 'Телефон · PWA', platform: 'iOS · Safari', pubkey: PUBKEY }),
+  env({ id: 'd6', type: 'cmd:device.pair.confirm', pairId: 'pair_1', rights: ['read'] }),
+  env({ id: 'd7', type: 'cmd:device.pair.cancel', pairId: 'pair_1' }),
 ];
 
 const eventSamples: unknown[] = [
@@ -89,6 +98,8 @@ const eventSamples: unknown[] = [
   env({ seq: 0, type: 'event:session.updated', session: summary }),
   env({ seq: 0, type: 'event:session.deleted', sessionId: sid }),
   env({ seq: 0, type: 'event:projects', projects: [{ id: 'p1', name: 'perimeter', path: '/home/yan/projects/perimeter' }] }),
+  env({ seq: 0, type: 'event:device.pair', pair: { pairId: 'pair_1', phase: 'started', code: '042917', expiresAt: ts + PAIR_TTL_MS } }),
+  env({ seq: 0, type: 'event:device.pair', pair: { pairId: 'pair_1', phase: 'joined', code: '042917', expiresAt: ts + PAIR_TTL_MS, device: { name: 'Телефон · PWA', platform: 'iOS · Safari' } } }),
   env({ sessionId: sid, seq: 91, type: 'event:feed.sync', phase: 'start', fromSeq: 120, toSeq: 900 }),
   env({ sessionId: sid, seq: 91, type: 'event:feed.sync', phase: 'end', toSeq: 900 }),
   env({ sessionId: sid, seq: 91, type: 'event:feed.sync', phase: 'abort', reason: 'overflow' }),
@@ -437,6 +448,9 @@ describe('v2: снапшот и страница истории', () => {
     };
     expect(snapshotSchema.safeParse(snap).success).toBe(true);
     expect(snapshotSchema.safeParse({ ...snap, partial: null, permissions: [], items: [], next: null }).success).toBe(true);
+    // новорождённая или перенесённая сессия без событий: lastSeq −1 — как в ack подписки (иначе открыть её сразу после session.new нельзя)
+    expect(snapshotSchema.safeParse({ ...snap, lastSeq: -1, items: [], next: null, partial: null, permissions: [] }).success).toBe(true);
+    expect(snapshotSchema.safeParse({ ...snap, lastSeq: -2, items: [], next: null }).success).toBe(false);
     expect(snapshotSchema.safeParse({ ...snap, permissions: [{ requestId: 'p1', toolName: 'Bash', input: {} }] }).success).toBe(false); // без seq карточки
     expect(snapshotSchema.safeParse({ ...snap, permissions: Array.from({ length: 51 }, (_, i) => ({ requestId: `p${i}`, seq: i })) }).success).toBe(false);
     expect(fitsFrame(ack('n1', snap))).toBe(true);
@@ -716,5 +730,155 @@ describe('event:hello на уровне 2 — без списков (3.5)', () =
   it('битый hello — ошибка схемы, не unknownType', () => {
     const r = parseFrameV2({ v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:hello' });
     expect(r).toMatchObject({ ok: false, code: 'SCHEMA' });
+  });
+});
+
+// ─── Устройства: права, реестр, спаривание (срез 2 «Доступ», §3.2–3.4) ──────
+
+describe('v2: ключ устройства — WebCrypto, отпечаток, вызов-подпись (device.ts)', () => {
+  it('пара ключей: приватный неисвлекаемый, отпечаток — sha-256 публичного ключа (SPKI), 64 hex, стабильный', async () => {
+    const keys = await device.generateDeviceKey();
+    expect(keys.privateKey.extractable).toBe(false);
+    expect(keys.privateKey.usages).toEqual(['sign']);
+    expect(keys.publicKey.usages).toEqual(['verify']);
+    await expect(crypto.subtle.exportKey('pkcs8', keys.privateKey)).rejects.toThrow(); // ключ не покидает устройство
+    const spki = await device.exportDeviceKey(keys.publicKey);
+    expect(spki).toHaveLength(124); // 91 байт DER
+    const fpA = await device.deviceFingerprint(spki);
+    expect(fpA).toMatch(/^[a-f0-9]{64}$/);
+    expect(await device.deviceFingerprint(spki)).toBe(fpA);
+    expect(await device.deviceFingerprint(device.base64ToBytes(spki)!)).toBe(fpA);
+    expect(createHash('sha256').update(Buffer.from(spki, 'base64')).digest('hex')).toBe(fpA); // то же, что node:crypto
+    await expect(device.deviceFingerprint('не base64')).rejects.toThrow(); // не ключ — исключение: вызывающий решает, чем это станет
+  });
+
+  it('подпись вызова проверяется своим ключом и только им: чужой nonce, чужой ключ, битая подпись — false', async () => {
+    const keys = await device.generateDeviceKey();
+    const other = await device.generateDeviceKey();
+    const spki = await device.exportDeviceKey(keys.publicKey);
+    const sig = await device.signDeviceNonce(keys.privateKey, nonce);
+    expect(device.base64ToBytes(sig)).toHaveLength(64); // r‖s — как отдаёт WebCrypto
+    expect(await device.verifyDeviceNonce(spki, nonce, sig)).toBe(true);
+    expect(await device.verifyDeviceNonce(spki, `${nonce}0`, sig)).toBe(false);
+    expect(await device.verifyDeviceNonce(await device.exportDeviceKey(other.publicKey), nonce, sig)).toBe(false);
+    const tampered = device.base64ToBytes(sig)!;
+    tampered[10] = (tampered[10] ?? 0) ^ 1;
+    expect(await device.verifyDeviceNonce(spki, nonce, device.bytesToBase64(tampered))).toBe(false);
+    // что подписано — ровно perimeter-hello-v2:<nonce>: подпись над другим текстом (даже без двоеточия) не проходит
+    const rawSign = async (text: string): Promise<string> => device.bytesToBase64(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(text))));
+    expect(await device.verifyDeviceNonce(spki, nonce, await rawSign(`${v2.DEVICE_AUTH_MESSAGE}:${nonce}`))).toBe(true);
+    expect(await device.verifyDeviceNonce(spki, nonce, await rawSign(`${v2.DEVICE_AUTH_MESSAGE} ${nonce}`))).toBe(false);
+    expect(await device.verifyDeviceNonce(spki, nonce, await rawSign(nonce))).toBe(false);
+    // мусор вместо base64 или ключа — false, не исключение
+    expect(await device.verifyDeviceNonce(spki, nonce, '***')).toBe(false);
+    expect(await device.verifyDeviceNonce(spki, nonce, 'AAAA')).toBe(false);
+    expect(await device.verifyDeviceNonce('не ключ', nonce, sig)).toBe(false);
+    // не P-256 — ключ не импортируется, отказ один
+    const p384 = generateKeyPairSync('ec', { namedCurve: 'secp384r1' }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    expect(await device.verifyDeviceNonce(p384, nonce, sig)).toBe(false);
+  });
+
+  it('DER-подпись (node:crypto) принимается тоже: derToRaw и сверка с WebCrypto', async () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const spki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const data = Buffer.from(`${v2.DEVICE_AUTH_MESSAGE}:${nonce}`);
+    const der = nodeSign('sha256', data, privateKey); // DER
+    expect(der[0]).toBe(0x30);
+    expect(await device.verifyDeviceNonce(spki, nonce, der.toString('base64'))).toBe(true);
+    expect(await device.verifyDeviceNonce(spki, 'другой вызов', der.toString('base64'))).toBe(false);
+    // DER → r‖s даёт ту же подпись, что WebCrypto для того же ключа (детерминизм ECDSA у OpenSSL — нет: сверяем через verify)
+    const raw = device.derToRaw(new Uint8Array(der))!;
+    expect(raw).toHaveLength(64);
+    const key = await device.importDeviceKey(spki);
+    expect(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw as BufferSource, data)).toBe(true);
+    // целые с ведущим нулём знака и короче 32 байт — добираются слева
+    // r = 00 01 02 (ведущий ноль знака), s = 00 ff — оба короче 32 байт: добираются нулями слева
+    const pad = device.derToRaw(new Uint8Array([0x30, 0x09, 0x02, 0x03, 0x00, 0x01, 0x02, 0x02, 0x02, 0x00, 0xff]));
+    expect(pad && [...pad.slice(0, 32)]).toEqual([...new Uint8Array(30), 1, 2]);
+    expect(pad?.[63]).toBe(0xff);
+    expect(device.derToRaw(new Uint8Array([0x30, 0x08, 0x02, 0x03, 0x00, 0x01, 0x02, 0x02, 0x00, 0xff]))).toBeNull(); // длина SEQUENCE не сходится
+    expect(device.derToRaw(new Uint8Array([0x31, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02]))).toBeNull(); // не SEQUENCE
+    expect(device.derToRaw(new Uint8Array([0x30, 0x07, 0x02, 0x01, 0x01, 0x02, 0x02, 0x01]))).toBeNull(); // длина не сходится
+    expect(device.derToRaw(new Uint8Array(8))).toBeNull();
+  });
+});
+
+describe('v2: ссылка спаривания и код сверки', () => {
+  it('секрет и pairId — во фрагменте; ссылка разбирается обратно; не ссылка — null', () => {
+    const secret = device.newPairSecret();
+    expect(secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(device.newPairSecret()).not.toBe(secret);
+    expect(device.isValidPairSecret(secret)).toBe(true);
+    expect(device.isValidPairSecret(`${secret}=`)).toBe(false);
+    expect(device.isValidPairSecret('')).toBe(false);
+    const url = device.pairLinkUrl('https://perimeter.example/', '6f1c2d3e-aaaa-4bbb-8ccc-1234567890ab', secret);
+    expect(url).toBe(`https://perimeter.example/pair#p=6f1c2d3e-aaaa-4bbb-8ccc-1234567890ab&s=${secret}`);
+    expect(url.split('?')[0]).toBe(url); // в адресе до фрагмента ничего секретного — в журналах прокси только /pair
+    expect(device.parsePairLink(url)).toEqual({ pairId: '6f1c2d3e-aaaa-4bbb-8ccc-1234567890ab', secret });
+    expect(device.parsePairLink(`#p=6f1c2d3e-aaaa-4bbb-8ccc-1234567890ab&s=${secret}`)).toEqual({ pairId: '6f1c2d3e-aaaa-4bbb-8ccc-1234567890ab', secret });
+    expect(device.parsePairLink('https://perimeter.example/pair')).toBeNull();
+    expect(device.parsePairLink('https://perimeter.example/pair#p=only')).toBeNull();
+    expect(device.parsePairLink('https://perimeter.example/pair?s=' + secret)).toBeNull(); // секрет в запросе — не ссылка спаривания
+  });
+
+  it('кадры спаривания: join — до hello, с секретом и ключом; confirm — с правами; событие пульту; ack hello называет устройство', () => {
+    expect(PAIR_TTL_MS).toBe(5 * 60_000);
+    const joined = parsed(parseFrameV2(cmdSamples.find((s) => (s as { type: string }).type === 'cmd:device.pair.join')));
+    expect(joined).toMatchObject({ type: 'cmd:device.pair.join', pairId: 'pair_1', secret: 'k'.repeat(43), pubkey: PUBKEY, name: 'Телефон · PWA', platform: 'iOS · Safari' });
+    const bad = (extra: Record<string, unknown>) => cmdDevicePairJoin.safeParse(env({ id: 'j', type: 'cmd:device.pair.join', pairId: 'pair_1', secret: 'k'.repeat(43), pubkey: PUBKEY, ...extra })).success;
+    expect(bad({ secret: 'коротко' })).toBe(false);
+    expect(bad({ pubkey: 'не ключ' })).toBe(false);
+    expect(bad({ name: '' })).toBe(false);
+    expect(bad({ platform: 'x'.repeat(41) })).toBe(false);
+    expect(cmdDevicePairConfirm.safeParse(env({ id: 'c', type: 'cmd:device.pair.confirm', pairId: 'pair_1' })).success).toBe(true);
+    expect(cmdDevicePairConfirm.safeParse(env({ id: 'c', type: 'cmd:device.pair.confirm', pairId: 'pair_1', rights: ['read', 'admin'] })).success).toBe(true); // допустимость admin решает сервер
+    expect(cmdDevicePairConfirm.safeParse(env({ id: 'c', type: 'cmd:device.pair.confirm', pairId: 'pair_1', rights: [] })).success).toBe(false);
+    const ev = parsed<{ pair: { phase: string; device?: unknown } }>(parseFrameV2(eventSamples[5]));
+    expect((parsed(parseFrameV2(eventSamples[4])) as { pair: { phase: string } }).pair.phase).toBe('started');
+    expect(ev?.pair).toEqual({ pairId: 'pair_1', phase: 'joined', code: '042917', expiresAt: ts + PAIR_TTL_MS, device: { name: 'Телефон · PWA', platform: 'iOS · Safari' } });
+    expect(parseFrameV2(env({ seq: 0, type: 'event:device.pair', pair: { pairId: 'p', phase: 'unknown' } })).ok).toBe(false);
+    expect(parseFrameV2(env({ seq: 0, type: 'event:device.pair', pair: { pairId: 'p', phase: 'joined', code: '12345' } })).ok).toBe(false);
+    expect(device.formatPairCode(42917)).toBe('042917');
+    expect(device.formatPairCode(0)).toBe('000000');
+    const ackData = helloAck({ proto: 2, features: ['device.auth'], device: { id: fp, name: 'Телефон · PWA', rights: ['read', 'write', 'perm'] } });
+    expect(ackData).toEqual({ level: 2, features: ['device.auth'], device: { id: fp, name: 'Телефон · PWA', rights: ['read', 'write', 'perm'] } });
+    expect(helloAck({ proto: 2, features: ['ping'] })).toEqual({ level: 2, features: ['ping'] }); // локальному полей устройства нет
+    expect(helloAck({ proto: 2, device: { id: fp, name: 'x', rights: [] } })).toEqual({ level: 1, features: [] }); // битое устройство — весь ack битый, безопасный путь
+    expect(v2.helloAckDataSchema.safeParse({ device: { id: fp, name: 'x', rights: ['root'] } }).success).toBe(false);
+  });
+});
+
+describe('v2: права устройств на команды (§3.4)', () => {
+  it('каждая известная команда классифицирована; незнакомая — admin; рукопожатие, пульс и join — без права', () => {
+    const known = new Set<string>([...KNOWN_CMD_TYPES, ...V2_CMD_TYPES]);
+    expect(known.size).toBe(KNOWN_CMD_TYPES.length + V2_CMD_TYPES.length); // пересечений нет: hello в списках «только v2» не стоит
+    expect(known.size).toBeGreaterThan(90);
+    const classified = new Set(Object.keys(v2.COMMAND_RIGHTS));
+    for (const t of known) {
+      const right = rightFor(t);
+      expect(right === null || v2.COMMAND_RIGHTS[t] === right, t).toBe(true);
+      expect(['read', 'write', 'perm', 'admin', null]).toContain(right);
+    }
+    // классифицировано всё, кроме трёх свободных; свободные — только они
+    expect([...known].filter((t) => !(t in v2.COMMAND_RIGHTS)).sort()).toEqual(['cmd:device.pair.join', 'cmd:hello', 'cmd:ping']);
+    // в таблице нет лишнего: каждая строка — известная команда
+    for (const t of classified) expect(known.has(t), t).toBe(true);
+    expect(rightFor('cmd:из-будущего')).toBe('admin'); // новая команда не станет дырой
+  });
+
+  it('что читает, что пишет, что требует разрешения и что — только администратору', () => {
+    expect(rightFor('cmd:message.send')).toBe('write');
+    expect(rightFor('cmd:permission.respond')).toBe('perm');
+    expect(rightFor('cmd:session.subscribe')).toBe('read');
+    expect(rightFor('cmd:fs.read')).toBe('read');
+    expect(rightFor('cmd:device.list')).toBe('read');
+    for (const t of ['cmd:keys.list', 'cmd:mcp.list', 'cmd:profile.add', 'cmd:migrate.export', 'cmd:term.open', 'cmd:rb.open', 'cmd:storage.set', 'cmd:session.export',
+      'cmd:device.pair.start', 'cmd:device.pair.confirm', 'cmd:device.pair.cancel', 'cmd:device.revoke']) expect(rightFor(t), t).toBe('admin');
+    expect(DEVICE_DEFAULT_RIGHTS).toEqual(['read', 'write', 'perm']);
+    expect(DEVICE_DEFAULT_RIGHTS).not.toContain('admin');
+    expect(DEVICE_RIGHTS).toEqual(['read', 'write', 'perm', 'admin']);
+    expect(ERROR_CODES_V2).toContain('PAIR_NOT_FOUND');
+    expect(v2.CLOSE_CODES.DEVICE_REVOKED).toBe(4402);
+    expect(SERVER_FEATURES).toContain('device.auth');
   });
 });

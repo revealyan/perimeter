@@ -2,15 +2,30 @@
 // без сокетов (транспорт — wss.ts). Сюда хост движков кладёт кадры потока, сюда клиенты шлют команды.
 // Спецификация — docs/design/v2/protocol-v2.md §3–§4, §7, §9, §12.
 import {
-  ENVELOPE_VERSION, FEED_QUEUE_TEXT_MAX, HELLO_FEATURES, PROTOCOL_LEVEL, SERVER_FEATURES, SUBSCRIPTION_MAX,
-  negotiateLevel, parseFrame, parseFrameV2,
-  type CmdHello, type SessionSummaryV2, type SessionSummaryWithQueueV2, type SubscribeMode,
+  CLOSE_CODES, DEVICE_RIGHTS, ENVELOPE_VERSION, FEED_QUEUE_TEXT_MAX, HELLO_FEATURES, PROTOCOL_LEVEL, SERVER_FEATURES, SUBSCRIPTION_MAX,
+  negotiateLevel, parseFrame, parseFrameV2, rightFor, verifyDeviceNonce,
+  type CmdHello, type DeviceRight, type SessionSummaryV2, type SessionSummaryWithQueueV2, type SubscribeMode,
 } from '@perimeter/protocol';
 import { SessionStream, type Draft, type EmitResult, type HubClient } from './stream.js';
 import type { Effect } from './projector.js';
+import type { DeviceRecord, DeviceRegistry, Pairing } from './devices.js';
+import type { OriginKind } from './wss.js';
+
+/** Вызов рукопожатия внешнего соединения (§3.2): выдаёт транспорт при открытии сокета, один раз и AUTH_NONCE_TTL_MS. */
+export interface Challenge { value: string; expiresAt: number; used: boolean; done?: boolean }
 
 /** Соединение клиента: уровень ставит рукопожатие. */
-export interface HubConn extends HubClient { level: 1 | 2 }
+export interface HubConn extends HubClient {
+  level: 1 | 2;
+  /** откуда соединение: external — вход только по ключу устройства; нет поля — локальное (доверие от транспорта) */
+  readonly kind?: OriginKind;
+  /** вызов внешнего соединения — выдаёт транспорт, проверяет хаб */
+  challenge?: Challenge | null;
+  /** отпечаток устройства внешнего соединения — после успешного рукопожатия */
+  device?: string;
+  /** закрыть соединение кодом: отказ в рукопожатии (4401), отзыв устройства (4402) */
+  cut?(code: number, reason: string): void;
+}
 
 export type ReplyData = { ok: true; data?: unknown } | { ok: false; code: string; message: string; data?: unknown };
 
@@ -39,11 +54,17 @@ export interface HubOptions {
   features?: readonly string[];
   /** seq сессии ушёл вперёд — реестр запоминает (с коалесценцией) */
   onSeq?: (sessionId: string, seq: number) => void;
+  /** реестр устройств (срез 2 «Доступ»): с ним внешние соединения входят по ключу и хаб объявляет device.auth */
+  devices?: DeviceRegistry;
+  /** спаривание: без него реестр только читается (list, revoke), спарить нельзя */
+  pairing?: Pairing;
+  /** отказы входа и отзывы — в журнал: внешние соединения видно по логу */
+  log?: (line: string) => void;
   now?: () => number;
 }
 
-/** Что держит сам хаб: device.auth — срез 2; panels и rb объявляет хост, который их исполняет. */
-const OWN_FEATURES: readonly string[] = SERVER_FEATURES.filter((f) => f !== 'device.auth' && f !== 'panels' && f !== 'rb');
+/** Права локального соединения — все: доверие от транспорта (ssh-туннель, окно приложения). */
+const ALL_RIGHTS: ReadonlySet<DeviceRight> = new Set(DEVICE_RIGHTS);
 
 /** Кадры с картинками: тяжелее кадра ленты, их потолок — maxPayload транспорта (как в v1). */
 const BULKY_COMMANDS: readonly string[] = ['cmd:message.send'];
@@ -80,15 +101,25 @@ export class Hub {
   private readonly ready = new Set<string>();
   /** подписки соединения: id сессий в режимах live/watch */
   private readonly subs = new Map<string, Set<string>>();
+  /** права соединения: локальному — все, внешнему — права его устройства */
+  private readonly rights = new Map<string, ReadonlySet<DeviceRight>>();
+  /** что держит сам хаб: device.auth — только с реестром устройств; panels и rb объявляет хост, который их исполняет */
+  private readonly own: readonly string[];
   private readonly startedAt: number;
   private readonly now: () => number;
+  private readonly log: (line: string) => void;
 
   constructor(private readonly o: HubOptions) {
     this.now = o.now ?? Date.now;
+    this.log = o.log ?? (() => {});
     this.startedAt = this.now();
+    this.own = SERVER_FEATURES.filter((f) => f !== 'panels' && f !== 'rb' && (f !== 'device.auth' || o.devices !== undefined));
+    // реестр изменился — соединения отозванных режутся сразу (инвариант 19); спаривание — событием пульту
+    o.devices?.onChange(() => this.cutRevoked());
+    o.pairing?.listen((e) => this.broadcastAdmin(e));
   }
 
-  features(): string[] { return [...new Set([...OWN_FEATURES, ...(this.o.features ?? [])])]; }
+  features(): string[] { return [...new Set([...this.own, ...(this.o.features ?? [])])]; }
   /** Потоки, у которых были события (создаётся лениво — первым событием или подпиской). */
   sessions(): SessionStream[] { return [...this.streams.values()]; }
   connected(): number { return this.ready.size; }
@@ -101,6 +132,7 @@ export class Hub {
     this.conns.delete(c.id);
     this.ready.delete(c.id);
     this.subs.delete(c.id);
+    this.rights.delete(c.id);
     for (const s of this.streams.values()) s.detach(c);
   }
 
@@ -168,6 +200,28 @@ export class Hub {
   /** Общий кадр всем прошедшим рукопожатие (profiles, projects, usage). */
   broadcast(frame: Record<string, unknown>): void { for (const c of this.conns.values()) if (this.ready.has(c.id)) c.send(frame); }
 
+  /** Права соединения: локальному — все; внешнему — его устройства; не прошедшему рукопожатие — ничего. */
+  rightsOf(c: HubConn): ReadonlySet<DeviceRight> {
+    if (c.kind === 'external') return this.rights.get(c.id) ?? new Set();
+    return this.ready.has(c.id) ? ALL_RIGHTS : new Set();
+  }
+
+  /** Кадр тем, кому положено администрировать (события спаривания). */
+  private broadcastAdmin(frame: Record<string, unknown>): void {
+    for (const c of this.conns.values()) if (this.ready.has(c.id) && this.rightsOf(c).has('admin')) c.send(frame);
+  }
+
+  /** Реестр изменился: соединения отозванных устройств закрываются сразу (4402, инвариант 19). */
+  private cutRevoked(): void {
+    const reg = this.o.devices;
+    if (!reg) return;
+    for (const c of this.conns.values()) {
+      if (c.device === undefined || reg.has(c.device)) continue;
+      this.log(`[hub] соединение отозванного устройства закрыто (${CLOSE_CODES.DEVICE_REVOKED}): ${c.device.slice(0, 12)}…`);
+      c.cut?.(CLOSE_CODES.DEVICE_REVOKED, 'device revoked');
+    }
+  }
+
   /* ───── от клиента ───── */
 
   /**
@@ -185,10 +239,24 @@ export class Hub {
     if ('unknownType' in parsed) return;
     const f = parsed.frame as unknown as Record<string, unknown>;
     const type = f['type'];
-    if (type === 'cmd:hello') { this.hello(client, parsed.frame as unknown as CmdHello); return; }
+    if (type === 'cmd:hello') {
+      if (client.kind === 'external') return this.helloExternal(client, parsed.frame as unknown as CmdHello);
+      else this.handshake(client, parsed.frame as unknown as CmdHello, null);
+      return;
+    }
     if (typeof type !== 'string' || !type.startsWith('cmd:') || typeof f['id'] !== 'string') return;
-    if (!this.ready.has(client.id)) return;
     const id = f['id'];
+    // единственная команда до рукопожатия: устройство присоединяется к спариванию по секрету ссылки (§3.2)
+    if (!this.ready.has(client.id)) {
+      if (type === 'cmd:device.pair.join') return this.pairJoin(client, id, f);
+      return;
+    }
+    // реестр отзыва сверяется на каждом кадре, без таймера (§3.2): устройства нет — соединение режется
+    if (client.device !== undefined) {
+      const reg = this.o.devices;
+      if (!reg || !reg.has(client.device)) return this.revoke(client);
+      reg.touch(client.device);
+    }
     try {
       await this.route(client, id, type, f);
     } catch (e) {
@@ -198,9 +266,44 @@ export class Hub {
 
   private async route(client: HubConn, id: string, type: string, f: Record<string, unknown>): Promise<void> {
     const ts = this.now();
+    // праву устройства на уровне протокола соответствует одно: отказ на команду, которой право не положено (§3.4)
+    const need = rightFor(type);
+    if (need !== null && !this.rightsOf(client).has(need)) {
+      const device = client.device !== undefined ? this.o.devices?.get(client.device) : undefined;
+      return this.fail(client, id, 'UNAUTHORIZED', `устройству «${device?.name ?? 'внешнее'}» не положено право «${need}» для ${type}`, { right: need, command: type });
+    }
     switch (type) {
       case 'cmd:ping':
         return this.ok(client, id);
+      case 'cmd:device.list':
+        return client.level === 1 ? this.no(client, id, type) : this.ok(client, id, { devices: this.o.devices?.views(client.device) ?? [] });
+      case 'cmd:device.pair.join':
+        // до рукопожатия join разобран в command(); прошедшему рукопожатие соединению он не нужен
+        return this.fail(client, id, 'UNAUTHORIZED', 'к спариванию присоединяются до рукопожатия, по ссылке пульта');
+      case 'cmd:device.revoke': {
+        if (client.level === 1 || !this.o.devices) return this.no(client, id, type);
+        const deviceId = String(f['deviceId'] ?? '');
+        const rec = this.o.devices.get(deviceId);
+        if (!rec || !this.o.devices.revoke(deviceId)) return this.fail(client, id, 'NOT_FOUND', 'устройства нет в реестре — возможно, отозвано раньше');
+        this.log(`[hub] устройство отозвано: «${rec.name}» ${rec.id.slice(0, 12)}…`);
+        return this.ok(client, id);
+      }
+      case 'cmd:device.pair.start': {
+        if (client.level === 1 || !this.o.pairing || !this.o.devices) return this.no(client, id, type);
+        const r = this.o.pairing.start(typeof f['name'] === 'string' ? f['name'] : undefined);
+        return 'error' in r ? this.fail(client, id, r.error, r.message) : this.ok(client, id, r);
+      }
+      case 'cmd:device.pair.confirm': {
+        if (client.level === 1 || !this.o.pairing || !this.o.devices) return this.no(client, id, type);
+        const rights = Array.isArray(f['rights']) ? (f['rights'] as DeviceRight[]) : undefined;
+        const r = this.o.pairing.confirm(String(f['pairId'] ?? ''), rights, this.o.devices);
+        return r.ok ? this.ok(client, id, { device: r.device }) : this.fail(client, id, r.code, r.message);
+      }
+      case 'cmd:device.pair.cancel': {
+        if (client.level === 1 || !this.o.pairing) return this.no(client, id, type);
+        const r = this.o.pairing.cancel(String(f['pairId'] ?? ''));
+        return this.ok(client, id, { cancelled: r });
+      }
       case 'cmd:session.list':
         return this.ok(client, id, { sessions: this.summaries(client.level) });
       case 'cmd:profile.list':
@@ -242,13 +345,68 @@ export class Hub {
   }
 
   /**
-   * Рукопожатие (§3.1): уровень — минимум из proto клиента и сервера; event:hello (уровню 1 — со списками);
-   * догон и перевыпуск карточек — уровню 1; ack последним. Синхронно: живой поток не вклинится.
+   * Внешнее соединение (§3.2, §3.3): вход только по ключу устройства и только на уровень 2. Вызов — выдан этому
+   * сокету, годен один раз и AUTH_NONCE_TTL_MS; подпись — публичным ключом устройства из реестра. Любой отказ —
+   * err UNAUTHORIZED на hello и закрытие 4401, одной дорогой.
    */
-  private hello(client: HubConn, cmd: CmdHello): void {
+  private async helloExternal(client: HubConn, cmd: CmdHello): Promise<void> {
+    const ts = this.now();
+    const deny = (why: string): void => {
+      this.log(`[hub] внешнее соединение не прошло рукопожатие (${CLOSE_CODES.UNAUTHORIZED}): ${why}`);
+      client.send(fail(ts, cmd.id, 'UNAUTHORIZED', why));
+      client.cut?.(CLOSE_CODES.UNAUTHORIZED, 'unauthorized');
+    };
+    const ch = client.challenge;
+    if (!ch) return deny('сервер не выдавал вызов этому соединению');
+    if (ch.used) return deny('вызов уже использован — подключитесь снова');
+    ch.used = true; // с этой секунды второй hello на сокете не пройдёт, что бы ни ответил await
+    if (ts > ch.expiresAt) return deny('вызов истёк — подключитесь снова');
+    const auth = cmd.auth;
+    if (!auth) return deny('внешнее соединение — только с ключом устройства');
+    if (auth.nonce !== ch.value) return deny('вызов не подходит к этому соединению');
+    if (negotiateLevel(cmd.proto, PROTOCOL_LEVEL) !== 2) return deny('внешнее соединение — только протокол уровня 2');
+    const reg = this.o.devices;
+    const rec = reg?.get(auth.device);
+    if (!reg || !rec) return deny(`устройство не спарено или отозвано (${auth.device.slice(0, 12)}…)`);
+    let ok = false;
+    try { ok = await verifyDeviceNonce(rec.pubkey, auth.nonce, auth.sig); } catch { ok = false; }
+    if (!this.conns.has(client.id)) return; // сокет ушёл, пока проверяли подпись
+    if (!reg.has(rec.id)) return deny('устройство отозвано');
+    if (!ok) return deny('подпись не сошлась');
+    ch.done = true;
+    client.device = rec.id;
+    this.rights.set(client.id, new Set(rec.rights));
+    reg.touch(rec.id);
+    this.handshake(client, cmd, rec);
+  }
+
+  /** Устройство присоединяется к спариванию — до hello и без ключа: тайлится секретом ссылки (§3.2). */
+  private async pairJoin(client: HubConn, id: string, f: Record<string, unknown>): Promise<void> {
+    if (client.kind !== 'external' || !this.o.pairing || !this.o.devices) return this.fail(client, id, 'UNAUTHORIZED', 'к спариванию присоединяются снаружи, по ссылке пульта');
+    const r = await this.o.pairing.join(String(f['pairId'] ?? ''), String(f['secret'] ?? ''), {
+      pubkey: String(f['pubkey'] ?? ''),
+      ...(typeof f['name'] === 'string' ? { name: f['name'] } : {}),
+      ...(typeof f['platform'] === 'string' ? { platform: f['platform'] } : {}),
+    });
+    client.send(r.ok ? ack(this.now(), id, { code: r.code, expiresAt: r.expiresAt }) : fail(this.now(), id, r.code, r.message));
+  }
+
+  /** Устройства нет в реестре — соединение режется сразу (4402), ответа на команду не будет. */
+  private revoke(client: HubConn): void {
+    this.log(`[hub] кадр от отозванного устройства — соединение закрыто (${CLOSE_CODES.DEVICE_REVOKED})`);
+    client.cut?.(CLOSE_CODES.DEVICE_REVOKED, 'device revoked');
+  }
+
+  /**
+   * Рукопожатие (§3.1): уровень — минимум из proto клиента и сервера; event:hello (уровню 1 — со списками);
+   * догон и перевыпуск карточек — уровню 1; ack последним. Синхронно: живой поток не вклинится. Внешнему
+   * соединению ack называет устройство и его права; локальному — прав не занимать.
+   */
+  private handshake(client: HubConn, cmd: CmdHello, device: DeviceRecord | null): void {
     const level = negotiateLevel(cmd.proto, PROTOCOL_LEVEL) as 1 | 2;
     const ts = this.now();
     client.level = level;
+    if (client.kind !== 'external') this.rights.set(client.id, ALL_RIGHTS);
     // повторный hello на том же сокете — новое рукопожатие: прежние подписки не действуют
     for (const s of this.streams.values()) s.detach(client);
     this.subs.delete(client.id);
@@ -264,7 +422,8 @@ export class Hub {
       this.catchUp(client, cmd.lastSeq ?? {});
       for (const s of this.streams.values()) s.reissueCards();
     }
-    client.send(level === 2 ? ack(ts, cmd.id, { proto: level, features: this.features() }) : ack(ts, cmd.id, { features: [...HELLO_FEATURES] }));
+    const me = device ? { device: { id: device.id, name: device.name, rights: device.rights } } : {};
+    client.send(level === 2 ? ack(ts, cmd.id, { proto: level, features: this.features(), ...me }) : ack(ts, cmd.id, { features: [...HELLO_FEATURES] }));
   }
 
   /** Список сессий в форме уровня: уровню 1 — с очередью, как в v1 (окно 0.3.x читает очередь из списка). */

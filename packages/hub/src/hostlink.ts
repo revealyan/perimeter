@@ -8,6 +8,7 @@ import {
   type HostLinkFrame, type HostRecord, type SessionSummaryWithQueueV2,
 } from '@perimeter/protocol';
 import { Hub, type Dispatch, type ReplyData, type SessionRegistry } from './hub.js';
+import { Pairing, type DeviceRegistry } from './devices.js';
 import { startHubServer, type HubServer, type HubServerOptions } from './wss.js';
 import type { Draft } from './stream.js';
 
@@ -208,17 +209,24 @@ export interface HubWithHostOptions extends Omit<HubServerOptions, 'registry' | 
   /** где хост движков */
   engine: { url: string; token: string };
   link?: Partial<Omit<HostLinkOptions, 'url' | 'token' | 'version' | 'registry'>>;
+  /** реестр устройств: с ним и с publicOrigin хаб пускает снаружи по ключу и спаривает по QR (срез 2 «Доступ») */
+  devices?: DeviceRegistry;
 }
 
-export interface HubWithHost { server: HubServer; link: HostLink; registry: HostRegistry }
+export interface HubWithHost { server: HubServer; link: HostLink; registry: HostRegistry; pairing: Pairing }
 
-/** Хаб целиком: сокеты для клиентов, канал к хосту движков, реестр-зеркало. Остановка глушит и канал. */
+/**
+ * Хаб целиком: сокеты для клиентов, канал к хосту движков, реестр-зеркало. Остановка глушит и канал.
+ * Спаривание есть всегда (объект лёгкий), но ссылку для QR оно собирает только при publicOrigin.
+ */
 export async function startHub(o: HubWithHostOptions): Promise<HubWithHost> {
   const { engine, link: linkOpts, ...rest } = o;
   const registry = new HostRegistry();
+  const pairing = new Pairing({ publicOrigin: o.publicOrigin, ...(o.now ? { now: o.now } : {}) });
   let link: HostLink;
   const hub: Hub = new Hub({
-    feedsDir: o.feedsDir, version: o.version, registry, features: o.features, now: o.now,
+    feedsDir: o.feedsDir, version: o.version, registry, features: o.features, now: o.now, log: o.log,
+    devices: o.devices, pairing,
     onSeq: (sessionId, seq) => { registry.seqs.set(sessionId, seq); },
     dispatch: (frame, client): Promise<ReplyData> | ReplyData => link.dispatch(frame, client),
   });
@@ -226,5 +234,5 @@ export async function startHub(o: HubWithHostOptions): Promise<HubWithHost> {
   const server = await startHubServer({ ...rest, hub, registry });
   link.start();
   const close = server.close.bind(server);
-  return { server: { ...server, close: async () => { await link.stop(); await close(); } }, link, registry };
+  return { server: { ...server, close: async () => { await link.stop(); await close(); } }, link, registry, pairing };
 }

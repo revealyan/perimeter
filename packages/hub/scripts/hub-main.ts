@@ -1,13 +1,18 @@
 // Хаб как отдельный процесс (срез 1, шаг 6): порт для клиентов, канал к хосту движков, папка данных.
 // Запуск: npx tsx packages/hub/scripts/hub-main.ts
 //   PERIMETER_DATA       папка данных (по умолчанию ~/.perimeter-v2 — рядом с бетой, не мешая ей)
-//   PERIMETER_HUB_PORT   порт для клиентов (по умолчанию 8792; слушает только 127.0.0.1 — снаружи обратный прокси, срез 2)
+//   PERIMETER_HUB_PORT   порт для клиентов (по умолчанию 8792; слушает только 127.0.0.1 — снаружи обратный прокси)
 //   PERIMETER_HOST_URL   куда подключаться за хостом движков (по умолчанию ws://127.0.0.1:8791)
 //   PERIMETER_HOST_TOKEN_FILE  файл пароля канала (по умолчанию <данные>/host-token; создаёт хост)
+//   PERIMETER_PUBLIC_ORIGIN    публичный адрес пульта (например https://perimeter.example): страницы с него за
+//                         обратным прокси (метка X-Perimeter-Via) входят по ключу устройства, он же — база ссылки
+//                         для QR. Не задан — вход снаружи закрыт (так у стенда и туннеля)
+//   PERIMETER_DEVICES_FILE     реестр устройств (по умолчанию <данные>/devices.json, 0600)
 // Хаб не держит движков: его рестарт (и обновление) не обрывает сессий — хост буферует поток и догоняет сам.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readHostToken } from '@perimeter/engine'; // протокол общий с браузером: серверные помощники в ядре
+import { DeviceRegistry, FileDeviceStore } from '../src/index.js';
 import { startHub } from '../src/index.js';
 
 const env = process.env;
@@ -17,9 +22,15 @@ const hostUrl = env['PERIMETER_HOST_URL'] ?? 'ws://127.0.0.1:8791';
 const token = readHostToken(env['PERIMETER_HOST_TOKEN_FILE'] ?? join(dataDir, 'host-token'));
 const version = env['PERIMETER_VERSION'] ?? 'v2-dev';
 
-// слушает только 127.0.0.1: снаружи — обратный прокси (срез 2)
-const hub = await startHub({ port, feedsDir: join(dataDir, 'feeds'), version, engine: { url: hostUrl, token } });
-console.log(`[hub] порт ${port} · данные ${dataDir} · хост движков ${hostUrl}`);
+const log = (line: string): void => console.log(line);
+const devices = new DeviceRegistry(new FileDeviceStore(env['PERIMETER_DEVICES_FILE'] ?? join(dataDir, 'devices.json'), 200, log), Date.now, log);
+const known = await devices.load();
+const publicOrigin = env['PERIMETER_PUBLIC_ORIGIN'] || undefined;
+
+// слушает только 127.0.0.1: снаружи — обратный прокси
+const hub = await startHub({ port, feedsDir: join(dataDir, 'feeds'), version, engine: { url: hostUrl, token }, devices, publicOrigin, log });
+console.log(`[hub] порт ${port} · данные ${dataDir} · хост движков ${hostUrl} · устройств ${known}`);
+console.log(publicOrigin ? `[hub] вход снаружи: ${publicOrigin} — по ключу устройства, спаривание по QR открыто` : '[hub] вход снаружи закрыт: не задан PERIMETER_PUBLIC_ORIGIN');
 
 let stopping = false;
 const stop = async (signal: string) => {

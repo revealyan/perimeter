@@ -97,6 +97,11 @@ export const PONG_TIMEOUT_MS = 25_000;
 /** Вызов рукопожатия (event:auth.challenge): живёт столько и годится один раз. */
 export const AUTH_NONCE_TTL_MS = 60_000;
 
+/** Спаривание: столько живёт талон — секрет в ссылке для QR и код сверки. */
+export const PAIR_TTL_MS = 5 * 60_000;
+/** Секрет ссылки спаривания: случайных байтов (base64url, 43 символа). */
+export const PAIR_SECRET_BYTES = 32;
+
 /** Подписок в режиме live/watch на одно соединение — не больше. */
 export const SUBSCRIPTION_MAX = 32;
 
@@ -166,6 +171,128 @@ const feedItems = () => z.array(feedItemSchema).max(FEED_PAGE_MAX).refine(
   `элемент тяжелее ${FEED_ITEM_MAX_BYTES} байт`,
 );
 
+// ─── Устройства: права, реестр, спаривание (срез 2 «Доступ», §3.2–3.4) ──────
+
+export const DEVICE_RIGHTS = ['read', 'write', 'perm', 'admin'] as const;
+export const deviceRightSchema = z.enum(DEVICE_RIGHTS);
+export type DeviceRight = z.infer<typeof deviceRightSchema>;
+const fingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/, 'отпечаток ключа — 64 hex-символа');
+/**
+ * Права устройства после спаривания: веб и PWA — чтение, запись, разрешение; admin — только после
+ * шага-подтверждения (passkey или биометрия), которого пока нет, — поэтому не выдаётся (channels-transport.md §5).
+ */
+export const DEVICE_DEFAULT_RIGHTS: readonly DeviceRight[] = ['read', 'write', 'perm'];
+
+/** Команды, которым право не нужно: рукопожатие, пульс и присоединение к спариванию (до hello, тайлит секретом ссылки). */
+const FREE_COMMANDS = ['cmd:hello', 'cmd:ping', 'cmd:device.pair.join'] as const;
+/** Чтение: список, лента, транскрипт, файлы на чтение, сведения об окружении. */
+const READ_COMMANDS = [
+  'cmd:session.list', 'cmd:session.subscribe', 'cmd:session.unsubscribe', 'cmd:snapshot.get', 'cmd:feed.page', 'cmd:feed.item',
+  'cmd:transcript.get', 'cmd:transcript.image', 'cmd:sessions.search', 'cmd:session.context', 'cmd:session.runtime',
+  'cmd:profile.list', 'cmd:profile.models', 'cmd:profile.usage',
+  'cmd:project.list', 'cmd:project.inspect',
+  'cmd:fs.list', 'cmd:fs.read', 'cmd:git.status', 'cmd:net.ports', 'cmd:sys.stats', 'cmd:env.probe', 'cmd:harness.probe',
+  'cmd:device.list',
+] as const;
+/** Запись: реплика, очередь, ход и жизнь сессии, проекты. */
+const WRITE_COMMANDS = [
+  'cmd:session.new', 'cmd:session.open', 'cmd:message.send', 'cmd:interrupt', 'cmd:session.unqueue', 'cmd:session.stop', 'cmd:session.wake',
+  'cmd:session.rename', 'cmd:session.settings', 'cmd:session.archive', 'cmd:session.delete', 'cmd:session.fork', 'cmd:sessions.adopt',
+  'cmd:project.new', 'cmd:project.create', 'cmd:project.rename', 'cmd:project.delete', 'cmd:project.mkdir', 'cmd:project.scan',
+] as const;
+/** Разрешение: ответ на карточку. */
+const PERM_COMMANDS = ['cmd:permission.respond'] as const;
+/** Администрирование названо прямо — чтобы таблица была полной; чего в ней нет, тоже admin (fail-closed). */
+const ADMIN_COMMANDS = [
+  'cmd:keys.list', 'cmd:keys.create', 'cmd:keys.check',
+  'cmd:mcp.list', 'cmd:mcp.add', 'cmd:mcp.remove', 'cmd:mcp.login.start', 'cmd:mcp.catalog.search', 'cmd:mcp.shared', 'cmd:mcp.toggle',
+  'cmd:mcp.shared.add', 'cmd:mcp.shared.remove', 'cmd:mcp.preset',
+  'cmd:profile.add', 'cmd:profile.remove', 'cmd:profile.update', 'cmd:profile.check',
+  'cmd:profile.login.start', 'cmd:profile.login.code', 'cmd:profile.login.cancel', 'cmd:profile.token.start', 'cmd:profile.token.take',
+  'cmd:migrate.inventory', 'cmd:migrate.export', 'cmd:migrate.read', 'cmd:migrate.upload', 'cmd:migrate.preview', 'cmd:migrate.import', 'cmd:migrate.drop',
+  'cmd:session.export', 'cmd:session.import', 'cmd:storage.set',
+  'cmd:term.open', 'cmd:term.attach', 'cmd:term.list', 'cmd:term.input', 'cmd:term.resize', 'cmd:term.close',
+  'cmd:rb.open', 'cmd:rb.list', 'cmd:rb.attach', 'cmd:rb.ack', 'cmd:rb.navigate', 'cmd:rb.input', 'cmd:rb.resize', 'cmd:rb.close',
+  'cmd:delegate.settings', 'cmd:delegate.settings.set',
+  'cmd:device.pair.start', 'cmd:device.pair.confirm', 'cmd:device.pair.cancel', 'cmd:device.revoke',
+] as const;
+
+/** Право на команду по её типу. На уровне протокола право означает одно: отказ `err UNAUTHORIZED`, если его нет. */
+const of = (types: readonly string[], right: DeviceRight): Record<string, DeviceRight> => Object.fromEntries(types.map((t) => [t, right]));
+export const COMMAND_RIGHTS: Readonly<Record<string, DeviceRight>> = Object.freeze({
+  ...of(READ_COMMANDS, 'read'),
+  ...of(WRITE_COMMANDS, 'write'),
+  ...of(PERM_COMMANDS, 'perm'),
+  ...of(ADMIN_COMMANDS, 'admin'),
+});
+
+/** Какого права требует команда: null — никакого; незнакомая — admin (внешний канал всегда «вниз по доверию»). */
+export function rightFor(type: string): DeviceRight | null {
+  if ((FREE_COMMANDS as readonly string[]).includes(type)) return null;
+  return COMMAND_RIGHTS[type] ?? 'admin';
+}
+
+export const deviceInfoSchema = z.object({
+  id: fingerprintSchema,
+  name: z.string().min(1).max(60),
+  platform: z.string().max(40).optional(),
+  rights: z.array(deviceRightSchema).min(1),
+  pairedAt: z.number().int(),
+  lastSeenAt: z.number().int().optional(),
+  /** это соединение — с этого устройства */
+  current: z.boolean().optional(),
+});
+export type DeviceInfo = z.infer<typeof deviceInfoSchema>;
+/** Устройств в реестре не больше: спаривание — с пульта, список должен влезать в кадр. */
+export const DEVICE_LIST_MAX = 100;
+export const deviceListDataSchema = z.object({ devices: z.array(deviceInfoSchema).max(DEVICE_LIST_MAX) });
+export type DeviceListData = z.infer<typeof deviceListDataSchema>;
+
+export const cmdDeviceList = cmdBase.extend({ type: z.literal('cmd:device.list') });
+export const cmdDeviceRevoke = cmdBase.extend({ type: z.literal('cmd:device.revoke'), deviceId: fingerprintSchema });
+/** Начать спаривание (пульт): ack { pairId, url, code, expiresAt } — ссылка для QR и код сверки. */
+export const cmdDevicePairStart = cmdBase.extend({ type: z.literal('cmd:device.pair.start'), name: z.string().min(1).max(60).optional() });
+/**
+ * Устройство присоединяется к спариванию — единственная команда до hello и без ключа: тайлит секретом ссылки и
+ * передаёт публичный ключ. Один раз на талон. ack { code, expiresAt }.
+ */
+export const cmdDevicePairJoin = cmdBase.extend({
+  type: z.literal('cmd:device.pair.join'),
+  pairId: idSchema,
+  secret: z.string().min(16).max(128),
+  name: z.string().min(1).max(60).optional(),
+  platform: z.string().max(40).optional(),
+  /** публичный ключ устройства — SPKI, base64 (device.ts · exportDeviceKey); что это P-256, проверяет сервер импортом */
+  pubkey: z.string().min(64).max(160).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+});
+/** Подтвердить (пульт): ack { device }; права — по умолчанию DEVICE_DEFAULT_RIGHTS, admin не выдаётся (err UNSUPPORTED). */
+export const cmdDevicePairConfirm = cmdBase.extend({
+  type: z.literal('cmd:device.pair.confirm'), pairId: idSchema,
+  rights: z.array(deviceRightSchema).min(1).max(DEVICE_RIGHTS.length).optional(),
+});
+export const cmdDevicePairCancel = cmdBase.extend({ type: z.literal('cmd:device.pair.cancel'), pairId: idSchema });
+export const devicePairDataSchema = z.object({
+  pairId: idSchema,
+  url: z.string().url().max(500),
+  /** короткий код сверки: телефон показывает, владелец сверяет в пульте */
+  code: z.string().regex(/^\d{6}$/),
+  expiresAt: z.number().int(),
+});
+export type DevicePairData = z.infer<typeof devicePairDataSchema>;
+export const deviceJoinAckDataSchema = z.object({ code: z.string().regex(/^\d{6}$/), expiresAt: z.number().int() });
+/** Спаривание — событие пульту (соединениям с правом admin): талон заведён, устройство прислало ключ, подтверждено, отменено. */
+export const devicePairEventSchema = z.object({
+  pairId: idSchema,
+  phase: z.enum(['started', 'joined', 'confirmed', 'cancelled']),
+  /** код сверки и срок — пока талон ждёт */
+  code: z.string().regex(/^\d{6}$/).optional(),
+  expiresAt: int.optional(),
+  /** кто присоединился — пульт покажет имя и платформу до подтверждения */
+  device: z.object({ name: z.string().min(1).max(60), platform: z.string().max(40).optional() }).optional(),
+});
+export const eventDevicePair = eventBase.extend({ type: z.literal('event:device.pair'), pair: devicePairEventSchema });
+export type EventDevicePair = z.infer<typeof eventDevicePair>;
+
 // ─── Рукопожатие ───────────────────────────────────────────────────────────
 
 /** Кто подключился: имя и версия сборки; features — что умеет клиент (сервер не шлёт лишнего неумеющему). */
@@ -179,8 +306,8 @@ export type ClientInfo = z.infer<typeof clientInfoSchema>;
 
 /**
  * Ключ устройства в рукопожатии: устройство = пара ключей (WebCrypto, неотъемлемая), в реестре — отпечаток
- * публичного ключа. Подпись — ECDSA P-256 (ES256, DER, base64) над UTF-8 `perimeter-hello-v2:<nonce>`; nonce
- * выдаёт сервер кадром event:auth.challenge на этом соединении — один раз и на AUTH_NONCE_TTL_MS.
+ * публичного ключа. Подпись — ECDSA P-256 / SHA-256 (ES256) над UTF-8 `perimeter-hello-v2:<nonce>`; nonce выдаёт
+ * сервер кадром event:auth.challenge на этом соединении — один раз и на AUTH_NONCE_TTL_MS. Операции — device.ts.
  */
 export const DEVICE_AUTH_MESSAGE = 'perimeter-hello-v2';
 export const deviceAuthSchema = z.object({
@@ -188,7 +315,10 @@ export const deviceAuthSchema = z.object({
   device: z.string().regex(/^[a-f0-9]{64}$/, 'отпечаток ключа — 64 hex-символа'),
   nonce: z.string().min(16).max(128),
   alg: z.enum(['ES256']).optional(),
-  /** подпись base64 (DER) */
+  /**
+   * подпись, base64: r‖s (64 байта — как отдаёт WebCrypto, как в JOSE ES256; 88 символов) или DER (до 72 байтов,
+   * 96 символов — клиент на node:crypto). Сервер принимает обе (device.ts · verifyDeviceNonce).
+   */
   sig: z.string().min(32).max(512),
 });
 export type DeviceAuth = z.infer<typeof deviceAuthSchema>;
@@ -244,18 +374,28 @@ export const eventHelloV2 = eventHello.extend({
 });
 export type EventHelloV2 = z.infer<typeof eventHelloV2>;
 
+/** Кем вошло устройство: так клиент узнаёт свои права и скрывает то, чего ему не положено. */
+export const helloDeviceSchema = z.object({
+  id: fingerprintSchema,
+  name: z.string().min(1).max(60),
+  rights: z.array(deviceRightSchema).min(1),
+});
+export type HelloDevice = z.infer<typeof helloDeviceSchema>;
+
 export const helloAckDataSchema = z.object({
   features: z.array(z.string().min(1).max(40)).max(100).optional(),
   /** уровень, который выбрал сервер; нет поля — сервер уровня 1 */
   proto: z.number().int().positive().optional(),
+  /** соединение вошло по ключу устройства — его отпечаток, имя и права; локальному и уровню 1 поля нет */
+  device: helloDeviceSchema.optional(),
 });
 export type HelloAckData = z.infer<typeof helloAckDataSchema>;
 
 /** Данные ack на hello: пустой или битый ack — старый сервер (возможностей нет, уровень 1). */
-export function helloAck(data: unknown): { level: number; features: string[] } {
+export function helloAck(data: unknown): { level: number; features: string[]; device?: HelloDevice } {
   const parsed = helloAckDataSchema.safeParse(data);
   if (!parsed.success) return { level: MIN_PROTOCOL_LEVEL, features: [] };
-  return { level: negotiateLevel(parsed.data.proto), features: parsed.data.features ?? [] };
+  return { level: negotiateLevel(parsed.data.proto), features: parsed.data.features ?? [], ...(parsed.data.device ? { device: parsed.data.device } : {}) };
 }
 
 /**
@@ -610,15 +750,20 @@ export type FeedPartial = z.infer<typeof partialSchema>;
 export const pendingCardSchema = z.object({ requestId: z.string().min(1), seq: int });
 export type PendingCard = z.infer<typeof pendingCardSchema>;
 
+/** последний seq сессии: −1 — событий ещё не было (перенесённая или новорождённая сессия) */
+const lastSeqSchema = z.number().int().min(-1);
+
 /**
  * Снапшот сессии — способ открыть сессию и вернуться после долгого перерыва. lastSeq — граница: всё с seq ≤
- * lastSeq уже учтено здесь, живые кадры после снапшота идут с seq > lastSeq. Элементы в items — с их версиями:
+ * lastSeq уже учтено здесь, живые кадры после снапшота идут с seq > lastSeq (−1 — событий ещё не было, как в ack
+ * подписки: новорождённую сессию открывают сразу после session.new). Элементы в items — с их версиями:
  * опоздавшие upsertы применяются по правилу applyUpsert (v больше — применить, иначе отбросить).
  * Хвост режется с бюджетом SNAPSHOT_PAGE_BUDGET_BYTES; лимит кадра держит схема.
  */
 export const snapshotSchema = z.object({
   sessionId: sessionIdSchema,
-  lastSeq: int,
+  /** −1 — событий ещё не было: новорождённая или перенесённая сессия (как в ack подписки) */
+  lastSeq: lastSeqSchema,
   /** без очереди: очередь и сами карточки приходят текущими фактами после ack подписки (спецификация §4.1) */
   session: sessionSummarySchemaV2,
   /** какие карточки висят (клиент гасит те, кого здесь нет); ввод — в кадрах permission.request */
@@ -630,6 +775,7 @@ export const snapshotSchema = z.object({
   partial: partialSchema.nullable(),
 }).refine(fitsFrame, `снапшот больше ${MAX_FRAME_BYTES} байт: хвост резать с бюджетом ${SNAPSHOT_PAGE_BUDGET_BYTES}`);
 export type Snapshot = z.infer<typeof snapshotSchema>;
+
 // ─── Подписки ─────────────────────────────────────────────────────────────
 
 /**
@@ -638,9 +784,6 @@ export type Snapshot = z.infer<typeof snapshotSchema>;
  */
 export const subscribeModeSchema = z.enum(['live', 'watch']);
 export type SubscribeMode = z.infer<typeof subscribeModeSchema>;
-
-/** последний seq сессии: −1 — событий ещё не было (перенесённая или новорождённая сессия) */
-const lastSeqSchema = z.number().int().min(-1);
 
 export const cmdSessionSubscribe = sessionCmd.extend({
   type: z.literal('cmd:session.subscribe'),
@@ -856,34 +999,6 @@ export type FeedChunkData = z.infer<typeof feedChunkDataSchema>;
 /** Профили аккаунтов — отдельным запросом: hello их больше не возит (тяжесть), изменения — event:profiles. */
 export const cmdProfileList = cmdBase.extend({ type: z.literal('cmd:profile.list') });
 
-// Устройства: реестр и отзыв — черновик среза 2 (спаривание по QR там же отрабатывается на стенде).
-export const deviceRightSchema = z.enum(['read', 'write', 'perm', 'admin']);
-export type DeviceRight = z.infer<typeof deviceRightSchema>;
-const fingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/, 'отпечаток ключа — 64 hex-символа');
-export const deviceInfoSchema = z.object({
-  id: fingerprintSchema,
-  name: z.string().min(1).max(60),
-  platform: z.string().max(40).optional(),
-  rights: z.array(deviceRightSchema).min(1),
-  pairedAt: z.number().int(),
-  lastSeenAt: z.number().int().optional(),
-  /** это соединение — с этого устройства */
-  current: z.boolean().optional(),
-});
-export const cmdDeviceList = cmdBase.extend({ type: z.literal('cmd:device.list') });
-export const cmdDeviceRevoke = cmdBase.extend({ type: z.literal('cmd:device.revoke'), deviceId: fingerprintSchema });
-/** Начать спаривание: ack { pairId, url, code, expiresAt } — ссылка для QR и код сверки; подтвердить — cmd:device.pair.confirm. */
-export const cmdDevicePairStart = cmdBase.extend({ type: z.literal('cmd:device.pair.start'), name: z.string().min(1).max(60).optional() });
-export const cmdDevicePairConfirm = cmdBase.extend({ type: z.literal('cmd:device.pair.confirm'), pairId: idSchema });
-export const devicePairDataSchema = z.object({
-  pairId: idSchema,
-  url: z.string().url().max(500),
-  /** короткий код сверки: телефон показывает, владелец сверяет в пульте */
-  code: z.string().regex(/^\d{6}$/),
-  expiresAt: z.number().int(),
-});
-export type DevicePairData = z.infer<typeof devicePairDataSchema>;
-
 // ─── Батч дельт: правило накопления, исполняется этим классом ─────────────
 
 export type DeltaReason = 'window' | 'size' | 'block-end' | 'turn-end' | 'before-event' | 'shutdown';
@@ -950,9 +1065,12 @@ export class DeltaBatcher {
 
 /** Коды ошибок v2 (строка: новые значения — без смены схемы; перечень — для окна и тестов). */
 export const ERROR_CODES_V2 = [
-  'UNAUTHORIZED',     // внешний клиент без ключа устройства или с плохой подписью → закрытие 4401
+  'UNAUTHORIZED',     // внешний клиент без ключа устройства или с плохой подписью → закрытие 4401; команда без нужного права
   'DEVICE_REVOKED',   // устройство отозвано → 4402
   'ORIGIN',           // чужой Origin → 1008 до первой команды
+  'PAIR_NOT_FOUND',   // талона спаривания нет: истёк, отменён или уже подтверждён
+  'PAIR_TAKEN',       // ссылкой спаривания уже воспользовалось другое устройство
+  'PAIR_PENDING',     // подтверждение до того, как устройство прислало ключ
   'FRAME_TOO_LARGE',  // входящий кадр больше MAX_FRAME_BYTES
   'SLOW_CONSUMER',    // клиент не вычитывает → 4403
   'NOT_SUBSCRIBED',   // команда или страница к сессии без подписки, где она нужна
@@ -983,13 +1101,13 @@ export type ReplyV2 = z.infer<typeof ReplyV2Schema>;
 export const CmdV2Schema = z.discriminatedUnion('type', [
   cmdHelloSchema,
   cmdSessionSubscribe, cmdSessionUnsubscribe, cmdSnapshotGet, cmdFeedPage, cmdFeedItem, cmdProfileList,
-  cmdDeviceList, cmdDeviceRevoke, cmdDevicePairStart, cmdDevicePairConfirm,
+  cmdDeviceList, cmdDeviceRevoke, cmdDevicePairStart, cmdDevicePairJoin, cmdDevicePairConfirm, cmdDevicePairCancel,
 ]);
 export type CmdV2 = z.infer<typeof CmdV2Schema>;
 
 export const EventV2Schema = z.discriminatedUnion('type', [
   eventAuthChallenge, eventSessionUpdated, eventSessionDeleted, eventProjects,
-  eventFeedItem, eventFeedDelta, eventFeedSync,
+  eventFeedItem, eventFeedDelta, eventFeedSync, eventDevicePair,
   // общий с уровнем 1, но разбирается здесь: с добавками харнесов
   eventPermissionRequestV2,
 ]);
@@ -1012,11 +1130,12 @@ const SHARED_V2_TYPES: readonly string[] = Object.keys(SHARED_V2_SCHEMAS);
 /** Кадры, которые знает только уровень 2 (уровень 1 их игнорирует как незнакомые). */
 export const V2_CMD_TYPES: readonly string[] = [
   'cmd:session.subscribe', 'cmd:session.unsubscribe', 'cmd:snapshot.get', 'cmd:feed.page', 'cmd:feed.item',
-  'cmd:profile.list', 'cmd:device.list', 'cmd:device.revoke', 'cmd:device.pair.start', 'cmd:device.pair.confirm',
+  'cmd:profile.list',
+  'cmd:device.list', 'cmd:device.revoke', 'cmd:device.pair.start', 'cmd:device.pair.join', 'cmd:device.pair.confirm', 'cmd:device.pair.cancel',
 ] as const;
 export const V2_EVENT_TYPES: readonly string[] = [
   'event:auth.challenge', 'event:session.updated', 'event:session.deleted', 'event:projects',
-  'event:feed.item', 'event:feed.delta', 'event:feed.sync',
+  'event:feed.item', 'event:feed.delta', 'event:feed.sync', 'event:device.pair',
 ] as const;
 
 export type ParseResultV2<F = FrameV2> =

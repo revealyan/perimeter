@@ -1,11 +1,12 @@
-// Транспорт хаба (срез 1, шаг 2): WebSocket-сервер на 127.0.0.1 — Origin, лимит кадра, backpressure и пульс.
-// Логика протокола — в hub.ts; здесь только сокеты. Спецификация — §3.3, §10.
+// Транспорт хаба (срез 1, шаг 2): WebSocket-сервер на 127.0.0.1 — Origin, вызов ключа устройства, лимит кадра,
+// backpressure и пульс. Логика протокола — в hub.ts; здесь только сокеты. Спецификация — §3.2, §3.3, §10.
 import type { AddressInfo } from 'node:net';
+import { randomBytes } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
-  CLIENT_BUFFER_HARD_BYTES, CLIENT_HARD_GRACE_MS, CLOSE_CODES, MAX_FRAME_BYTES, PING_SERVER_MS, PONG_TIMEOUT_MS,
+  AUTH_NONCE_TTL_MS, CLIENT_BUFFER_HARD_BYTES, CLIENT_HARD_GRACE_MS, CLOSE_CODES, MAX_FRAME_BYTES, PING_SERVER_MS, PONG_TIMEOUT_MS,
 } from '@perimeter/protocol';
-import { Hub, isBulky, type HubConn, type HubOptions } from './hub.js';
+import { Hub, isBulky, type Challenge, type HubConn, type HubOptions } from './hub.js';
 
 export interface HubServerOptions extends HubOptions {
   port: number;
@@ -13,6 +14,8 @@ export interface HubServerOptions extends HubOptions {
   host?: string;
   /** стенд/разработка: пускать страницы с vite-сервера этой машины */
   devOrigins?: boolean;
+  /** публичный адрес пульта (https://домен): страницы с него за обратным прокси входят по ключу устройства */
+  publicOrigin?: string;
   /** потолок кадра с картинками (cmd:message.send); тяжелее сокет закрывается транспортом */
   maxPayloadBytes?: number;
   pingMs?: number;
@@ -24,15 +27,16 @@ export interface HubServerOptions extends HubOptions {
   log?: (line: string) => void;
 }
 
-export type OriginKind = 'local' | 'dev' | 'refused';
+export type OriginKind = 'local' | 'dev' | 'external' | 'refused';
 
 /**
  * Откуда соединение (§3.3). Без метки обратного прокси — локальный (ssh-туннель, ретранслятор «без портов»,
  * тесты): доверие от транспорта, Origin нет/null/file://app://. Страница с localhost — только в режиме стенда.
- * Внешнее (метка X-Perimeter-Via) без реестра устройств не принимается — ключ устройства и свои origin в срезе 2.
+ * С меткой обратного прокси — внешнее: входит только страница со своего публичного адреса (publicOrigin) и
+ * только по ключу устройства (проверяет хаб); чужой или без адреса — 1008 до первой команды.
  */
-export function originKind(origin: string | undefined, via: string | undefined, devOrigins: boolean): OriginKind {
-  if (via !== undefined) return 'refused';
+export function originKind(origin: string | undefined, via: string | undefined, devOrigins: boolean, publicOrigin?: string): OriginKind {
+  if (via !== undefined) return publicOrigin !== undefined && publicOrigin !== '' && origin === publicOrigin ? 'external' : 'refused';
   if (origin === undefined || origin === '' || origin === 'null' || origin === 'file://') return 'local';
   if (/^app:\/\/[a-z0-9.-]+$/i.test(origin)) return 'local';
   if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(origin)) return devOrigins ? 'dev' : 'refused';
@@ -58,11 +62,20 @@ export class Conn implements HubConn {
   slowSince: number | null = null;
   /** подряд битых кадров */
   bad = 0;
+  /** вызов ключа устройства внешнему соединению (§3.2); локальному не нужен */
+  challenge: Challenge | null = null;
+  /** внешнее соединение обязано пройти рукопожатие до этого момента, иначе закрывается (4401) */
+  authDeadline: number | null = null;
 
   constructor(readonly ws: WebSocket, readonly kind: OriginKind, seq: number, now: number) {
     this.id = `c${seq}`;
     this.seenAt = now;
     this.pingAt = now;
+  }
+
+  /** Закрыть соединение кодом: отказ в рукопожатии, отзыв устройства. */
+  cut(code: number, reason: string): void {
+    try { this.ws.close(code, reason); } catch { /* уже уходит */ }
   }
 
   send(frame: Record<string, unknown>): void {
@@ -92,6 +105,8 @@ export const BAD_FRAMES_MAX = 20;
  */
 export function tickConn(wire: Wire, c: Conn, t: number, pingMs: number, pongTimeoutMs: number, graceMs: number, hardBytes: number): void {
   if (t - c.seenAt >= pongTimeoutMs) { wire.terminate(); return; }
+  // внешнее соединение не прошло рукопожатие за срок вызова — висеть ему незачем
+  if (c.authDeadline !== null && c.challenge?.done !== true && t >= c.authDeadline) { wire.close(CLOSE_CODES.UNAUTHORIZED, 'no handshake'); return; }
   if (t - c.pingAt >= pingMs) { c.pingAt = t; wire.ping(); }
   if (wire.bufferedAmount <= hardBytes) { c.slowSince = null; return; }
   if (c.slowSince === null) c.slowSince = t;
@@ -107,6 +122,7 @@ export async function startHubServer(o: HubServerOptions): Promise<HubServer> {
   const pongTimeoutMs = o.pongTimeoutMs ?? PONG_TIMEOUT_MS;
   const graceMs = o.hardGraceMs ?? CLIENT_HARD_GRACE_MS;
   const wss = new WebSocketServer({ host: o.host ?? '127.0.0.1', port: o.port, maxPayload: o.maxPayloadBytes ?? 16 * 1024 * 1024 });
+  const publicOrigin = o.publicOrigin;
   let seq = 0;
 
   await new Promise<void>((resolve, reject) => {
@@ -116,15 +132,22 @@ export async function startHubServer(o: HubServerOptions): Promise<HubServer> {
 
   wss.on('connection', (ws, req) => {
     const via = req.headers['x-perimeter-via'];
-    const kind = originKind(req.headers.origin, Array.isArray(via) ? via.join(',') : via, o.devOrigins === true);
+    const kind = originKind(req.headers.origin, Array.isArray(via) ? via.join(',') : via, o.devOrigins === true, publicOrigin);
     if (kind === 'refused') {
-      log(`[hub] соединение с чужим Origin закрыто (1008): ${JSON.stringify(req.headers.origin ?? null)}${via !== undefined ? ' (за прокси: нужен ключ устройства)' : ''}`);
+      log(`[hub] соединение с чужим Origin закрыто (1008): ${JSON.stringify(req.headers.origin ?? null)}${via !== undefined ? ` (за прокси; входит только ${publicOrigin ?? '—'}: домен не задан — вход снаружи закрыт)` : ''}`);
       ws.close(1008, 'origin not allowed');
       return;
     }
     const conn = new Conn(ws, kind, ++seq, now());
     conns.set(ws, conn);
     hub.add(conn);
+    if (kind === 'external') {
+      // вызов ключа устройства — первый кадр сокета (§3.2): nonce на соединение, один раз и на срок
+      const nonce = randomBytes(32).toString('base64url');
+      conn.challenge = { value: nonce, expiresAt: now() + AUTH_NONCE_TTL_MS, used: false };
+      conn.authDeadline = now() + AUTH_NONCE_TTL_MS + 5000;
+      conn.send({ v: 1, ts: now(), seq: 0, type: 'event:auth.challenge', nonce, ttlMs: AUTH_NONCE_TTL_MS });
+    }
     ws.on('pong', () => { conn.seenAt = now(); });
     ws.on('message', (data, isBinary) => {
       conn.seenAt = now();

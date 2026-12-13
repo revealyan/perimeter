@@ -137,6 +137,13 @@ describe('поток сессии хаба', () => {
     s.close();
   });
 
+  it('снапшот сессии без событий — lastSeq −1, пустой хвост: новорождённую открывают сразу после session.new', () => {
+    const { s } = open(feedDir());
+    const snap = s.snapshot({ id: s.sessionId, name: 'новая', state: 'creating' });
+    expect(snap).toMatchObject({ sessionId: s.sessionId, lastSeq: -1, items: [], next: null, partial: null, permissions: [], session: { name: 'новая', state: 'creating' } });
+    expect(snapshotSchema.safeParse(snap).success).toBe(true);
+  });
+
   it('подписка: на уровне — live; после перерыва — догон элементами без дельт, строго по seq (инварианты 10, 13)', () => {
     const { s } = open(feedDir());
     const a = new Collector('a', 2);
