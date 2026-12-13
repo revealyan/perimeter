@@ -1,4 +1,5 @@
-# Релиз: тег v* → тесты → сборки (Windows: установщик + portable; macOS: dmg + zip под arm64 и x64) → GitHub Release.
+# Релиз БЕТЫ: тег v* → тесты → сборки (Windows: установщик + portable; macOS: dmg + zip под arm64 и x64) → GitHub Release.
+# Теги v2.* — канал v2 (release-v2.yml): здесь джобы пропускаются, чтобы не собирать установщик беты на тег v2.
 # Паблик-репо: GITHUB_TOKEN с permissions contents:write хватает для публикации.
 # Сборки параллельно, публикация — отдельным шагом из их файлов. Мак упал — Windows-релиз всё равно выходит
 # (автообновление установленных версий не должно зависеть от мак-сборки).
@@ -13,6 +14,7 @@ permissions:
 
 jobs:
   windows:
+    if: "!startsWith(github.ref, 'refs/tags/v2.')"
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +40,7 @@ jobs:
             apps/dist-desktop/perimeter-portable-*.exe
 
   mac:
+    if: "!startsWith(github.ref, 'refs/tags/v2.')"
     # macos-latest — Apple Silicon; x64 собирается там же (electron-builder умеет обе архитектуры на маке)
     runs-on: macos-latest
     steps:

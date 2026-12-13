@@ -7,7 +7,9 @@
 //   node pair.mjs devices                                               список устройств
 //   node pair.mjs revoke <отпечаток|начало отпечатка|имя>               отозвать
 //   PERIMETER_HUB_URL — где хаб (по умолчанию ws://127.0.0.1:8792); --json — машина читает строки «ключ=значение»
+import { realpathSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
 import { DEVICE_DEFAULT_RIGHTS, deviceRightSchema, qrGrid, type DeviceInfo, type DevicePairData, type DeviceRight } from '@perimeter/protocol';
 
@@ -193,9 +195,16 @@ async function main(): Promise<number> {
   }
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+// запущен сам (а не импортирован тестом): сравниваем настоящие пути — в установке скрипт лежит за symlink current
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().then(
     (code) => process.exit(code),
-    (e: unknown) => { const msg = e instanceof Error ? e.message : String(e); if (json) kv('error', msg); else out(`ОШИБКА: ${msg}`); process.exit(1); },
+    (e: unknown) => {
+    const msg = e instanceof Error ? e.message : String(e);
+    // без домена ссылку не собрать: сказать, что делать, а не только код
+    const hint = msg.startsWith('UNSUPPORTED') ? ' Поставьте ещё раз с доменом (данные останутся): sh install.sh --domain <имя>' : msg.startsWith('NO_DEVICE_AUTH') ? ' Это хаб без реестра устройств — устаревшая сборка.' : '';
+    if (json) kv('error', msg + hint); else out(`ОШИБКА: ${msg}${hint}`);
+    process.exit(1);
+  },
   );
 }

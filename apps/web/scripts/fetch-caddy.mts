@@ -18,6 +18,8 @@ const CADDY_SHA256 = pins.sha256;
 const CADDY_SHA512 = pins.sha512;
 export const CADDY_DIR = join(process.env['PERIMETER_STAND_CACHE'] ?? join(homedir(), '.cache/tmp/perimeter-stand'), 'caddy');
 export const CADDY_BIN = join(CADDY_DIR, 'caddy');
+/** Архив релиза — лежит рядом с бинарем: установщик v2 (e2e-install) подсовывает его через PERIMETER_CADDY_TGZ, не качая заново. */
+export const CADDY_TGZ = join(CADDY_DIR, `caddy_${pins.version}_linux_amd64.tar.gz`);
 
 /** Бинарь на месте. */
 export function caddyReady(): boolean {
@@ -42,6 +44,7 @@ export async function fetchCaddy(log: (line: string) => void = console.log): Pro
   if (sha256 !== CADDY_SHA256) throw new Error(`sha-256 не сошлась с описанием актива: скачано ${sha256}, закреплено ${CADDY_SHA256}`);
   if (sha512 !== CADDY_SHA512 || listed !== sha512) throw new Error(`sha-512 не сошлась с файлом контрольных сумм: скачано ${sha512}, в релизе ${listed}, закреплено ${CADDY_SHA512}`);
   mkdirSync(CADDY_DIR, { recursive: true });
+  writeFileSync(CADDY_TGZ, archive, { mode: 0o600 });
   const tmp = join(CADDY_DIR, 'download');
   rmSync(tmp, { recursive: true, force: true });
   mkdirSync(tmp, { recursive: true });

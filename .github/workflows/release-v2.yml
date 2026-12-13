@@ -1,0 +1,74 @@
+# Релиз v2 — отдельный канал (решение 09.12: билды беты и v2 не смешиваются): тег v2.* → тесты → сборка релиза для
+# linux-x64 (бандлы хаба, хоста, pair и update; пульт; установщик и шаблон прокси) → архив + SHA256SUMS →
+# GitHub pre-release. Установщик на сервере берёт архив и суммы отсюда: `perimeter-v2 update` сверяет sha-256.
+# Ручной запуск (workflow_dispatch) — собрать архив без публикации, для проверки установщика.
+name: release-v2
+
+on:
+  push:
+    tags: ['v2.*']
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Сборка релиза
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then v="${GITHUB_REF_NAME#v}"; else v="2.0.0-dev.$(git rev-parse --short=8 HEAD)"; fi
+          read -r ver dir < <(PERIMETER_VERSION="$v" node deploy/v2/build.mjs dist/v2)
+          asset="perimeter-v2-$ver-linux-x64.tar.gz"
+          tar -czf "dist/$asset" -C "$dir" .
+          ( cd dist && sha256sum "$asset" > SHA256SUMS )
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+          ls -la dist
+      - name: Живой прогон установщика на собранном релизе
+        run: npx tsx packages/hub/scripts/e2e-install.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v2
+          if-no-files-found: error
+          path: |
+            dist/perimeter-v2-*-linux-x64.tar.gz
+            dist/SHA256SUMS
+
+  # Публикация — пре-релиз канала: `gh release create` с файлами; повторный прогон того же тега дозаливает (--clobber).
+  # Запуск вручную (workflow_dispatch) ничего не публикует — только артефакт.
+  release:
+    needs: linux
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: v2
+          path: dist
+      - name: Релиз
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          files=(dist/perimeter-v2-*.tar.gz dist/SHA256SUMS)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+          else
+            gh release create "$tag" "${files[@]}" --title "$tag" --generate-notes --prerelease --verify-tag
+          fi

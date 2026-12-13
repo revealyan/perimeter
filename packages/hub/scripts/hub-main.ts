@@ -21,7 +21,17 @@ const env = process.env;
 const dataDir = env['PERIMETER_DATA'] ?? join(homedir(), '.perimeter-v2');
 const port = Number(env['PERIMETER_HUB_PORT'] ?? 8792);
 const hostUrl = env['PERIMETER_HOST_URL'] ?? 'ws://127.0.0.1:8791';
-const token = readHostToken(env['PERIMETER_HOST_TOKEN_FILE'] ?? join(dataDir, 'host-token'));
+// пароль канала создаёт хост, а юниты стартуют вместе: ждём файл до 30 с, а не падаем (установщик перезапустил бы
+// хаб через RestartSec — но зачем окно без хаба, когда можно просто подождать)
+const tokenFile = env['PERIMETER_HOST_TOKEN_FILE'] ?? join(dataDir, 'host-token');
+const token = await waitForToken(tokenFile);
+
+async function waitForToken(file: string): Promise<string> {
+  for (let i = 0; ; i++) {
+    try { return readHostToken(file); } catch (e) { if (i >= 30) throw e; }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
 const version = env['PERIMETER_VERSION'] ?? 'v2-dev';
 
 const log = (line: string): void => console.log(line);

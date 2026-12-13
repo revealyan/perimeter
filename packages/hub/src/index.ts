@@ -1,6 +1,10 @@
 // Хаб — транспорт (WSS), реестр, журнал ленты и проектор (срез 1). Ядро потока — stream.ts, протокол — hub.ts,
 // канал к хосту движков — hostlink.ts.
 export { SessionStream, type HubClient, type StreamOptions, type Draft, type EmitResult } from './stream.js';
+export {
+  RELEASE_API, RELEASE_REPO, assetName, checksumMatches, compareVersions, parseChecksums, pickRelease, sha256Hex, versionOfTag, versionParts,
+  type ReleaseRef,
+} from './release-update.js';
 export { Projector, toolKind, isSignal, type Effect, type ItemRef } from './projector.js';
 export { fileEdit, editOf, linesOf, type Hunk, type DiffLine, type EditInfo } from './hunks.js';
 export { journalPath, readJournal, appendJournal, deleteJournal, healJournal, toLine, parseLine, type Loaded } from './journal.js';

@@ -84,7 +84,17 @@ server.hub.user(sessionId, 'реплика человека', { clientTag });
 ```
 npm test packages/hub        # 15 тестов ядра + 16 на настоящих сокетах + 18 доступа (ключ, права, отзыв, спаривание)
 npx tsx apps/web/scripts/pair-shot.mts   # со стороны пульта: церемония спаривания через настоящий прокси с TLS — 37 проверок
+npx tsx packages/hub/scripts/e2e-pair.ts  # серверный CLI pair: ссылка и код из терминала, подтверждение, отзыв — 17 проверок
+npx tsx packages/hub/scripts/e2e-install.ts  # установщик целиком (релиз, Node, npm ci, Caddy; без systemd) — 30 проверок, ~7 минут
 ```
+
+## Сервер: установщик и команды (`deploy/v2/`)
+
+Хаб и хост едут на сервер бандлами (`node deploy/v2/build.mjs`), ставит `perimeter-v2-server.sh` (одна команда с
+сервера — `install.sh`; тег `v2.*` — релиз канала). У пользователя службы — `perimeter-v2`: `status`, `pair`
+(первое устройство: `pair.ts` — QR и код сверки в терминале по ssh; ssh и есть доверенное соединение, как туннель),
+`devices`, `revoke`, `update` (`update-main.ts` + `release-update.ts`: новейший пре-релиз, sha-256 по SHA256SUMS,
+ждёт конца ходов), `rollback`, `autoupdate`. Подробности — `deploy/v2/README.md`.
 
 ## Решения
 

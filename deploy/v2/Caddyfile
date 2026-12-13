@@ -15,6 +15,9 @@
 # Проверка Origin — не аутентификация: Origin должен совпасть с PERIMETER_PUBLIC_ORIGIN хаба, иначе 1008.
 {
 	admin {$CADDY_ADMIN:off}
+	# свой центр сертификации (localhost, стенд) в системное хранилище доверия не ставим — с доменом certbot-путь
+	# Let's Encrypt, тут это ни на что не влияет; без этой строки стенд на localhost лез бы в sudo
+	skip_install_trust
 	{$PERIMETER_CADDY_GLOBAL:}
 }
 

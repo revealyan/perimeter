@@ -199,9 +199,9 @@ try {
       ...process.env,
       HOME: caddyHome, XDG_DATA_HOME: join(caddyHome, 'data'), XDG_CONFIG_HOME: join(caddyHome, 'config'), XDG_CACHE_HOME: join(caddyHome, 'cache'),
       PERIMETER_DOMAIN: `localhost:${HTTPS_PORT}`, PERIMETER_WEB_ROOT: join(repo, 'apps/web/dist'), PERIMETER_HUB_ADDR: `127.0.0.1:${hubPort}`,
-      // стенд без root: 80-й порт для редиректа не открыть; и не трогать системное хранилище доверия — сертификат стенда
-      // локальный, браузеру стенда проверку отключаем флагом
-      PERIMETER_CADDY_GLOBAL: 'auto_https disable_redirects\n\tskip_install_trust',
+      // стенд без root: 80-й порт для редиректа не открыть (skip_install_trust — в самом шаблоне: локальный центр
+      // сертификации в системное хранилище доверия не ставится; браузеру стенда проверку отключаем флагом)
+      PERIMETER_CADDY_GLOBAL: 'auto_https disable_redirects',
     },
   });
   caddy.stderr?.setEncoding('utf8');
