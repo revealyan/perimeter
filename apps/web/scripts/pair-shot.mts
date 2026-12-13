@@ -365,6 +365,11 @@ try {
   await phone.wait(() => document.querySelector('.gate')?.getAttribute('data-access') === 'revoked', 'экран «Устройство отозвано»', 15000);
   check('отзыв с пульта отрезал телефон сразу: экран «Устройство отозвано»', (await phone.text('.gate h2')).includes('Устройство отозвано'));
   await phone.shot('10-телефон-отозвано');
+  // «Забыть ключ на этом устройстве»: ключ удаляется из браузера, экран — «не спарен» (входить нечем, ждёт нового QR)
+  await phone.click('.gate .btn', 'Забыть ключ');
+  await phone.wait(() => document.querySelector('.gate')?.getAttribute('data-access') === 'no-key', 'экран «не спарен» после «Забыть ключ»', 15000);
+  check('«Забыть ключ на этом устройстве»: ключ удалён из браузера, экран — «не спарен»', (await phone.text('.gate h2')).includes('не спарен'));
+  await phone.shot('10b-телефон-ключ-забыт');
   check('в журнале хаба — отзыв и закрытие соединения 4402', hubLog.some((l) => l.includes('устройство отозвано: «Телефон · PWA»')) && hubLog.some((l) => l.includes('4402')), hubLog.filter((l) => l.includes('отозван')).join(' | ').slice(0, 160));
   check('в списке «Доступа» устройств не осталось', (await console_.text('.access .dimcell')).includes('Устройств ещё нет'));
   await console_.shot('11-пульт-после-отзыва');
