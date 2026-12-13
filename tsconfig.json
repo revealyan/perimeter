@@ -16,6 +16,8 @@
     "apps/*/renderer/src/**/*.tsx",
     "apps/*/vite.config.ts",
     "apps/*/scripts/**/*.mts",
+    "packages/hub/scripts/**/*.ts",
+    "packages/engine-host/scripts/**/*.ts",
     "vitest.config.ts"
   ]
 }

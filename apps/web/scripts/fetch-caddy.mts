@@ -1,20 +1,21 @@
-// Бинарь Caddy для стенда (срез 2 «Доступ»: прокси, TLS, спаривание по QR) — официальный релиз, версия и контрольная
-// сумма закреплены здесь. Кладётся в кэш стенда (~/.cache/tmp/perimeter-stand/caddy), в систему не ставится: продукт
-// на серверы ставит установщик, а это — инструмент проверки. Архив сверяется дважды: sha-256 — с описанием актива
-// релиза (GitHub), sha-512 — с подписанным файлом контрольных сумм релиза; оба значения закреплены здесь.
+// Бинарь Caddy для стенда (срез 2 «Доступ»: прокси, TLS, спаривание по QR) — официальный релиз; версия и контрольные
+// суммы закреплены в deploy/v2/caddy.json (их же читает установщик v2). Кладётся в кэш стенда
+// (~/.cache/tmp/perimeter-stand/caddy), в систему не ставится. Архив сверяется дважды: sha-256 — с описанием актива
+// релиза (GitHub), sha-512 — с подписанным файлом контрольных сумм релиза.
 //   npx tsx apps/web/scripts/fetch-caddy.mts [--force]
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const CADDY_VERSION = '2.11.9';
-/** sha-256 архива caddy_<версия>_linux_amd64.tar.gz — digest актива в релизе GitHub (v2.11.9, 05.11.2026). */
-const CADDY_SHA256 = '5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb';
-/** sha-512 того же архива — строка в подписанном caddy_<версия>_checksums.txt (файл отдаёт sha-512). */
-const CADDY_SHA512 = '0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75';
+/** Закрепление Caddy — общее для стенда и установщика v2 (deploy/v2/caddy.json). */
+const pins = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'deploy', 'v2', 'caddy.json'), 'utf8')) as { version: string; sha256: string; sha512: string };
+export const CADDY_VERSION: string = pins.version;
+const CADDY_SHA256 = pins.sha256;
+const CADDY_SHA512 = pins.sha512;
 export const CADDY_DIR = join(process.env['PERIMETER_STAND_CACHE'] ?? join(homedir(), '.cache/tmp/perimeter-stand'), 'caddy');
 export const CADDY_BIN = join(CADDY_DIR, 'caddy');
 

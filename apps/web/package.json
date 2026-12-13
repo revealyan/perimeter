@@ -6,7 +6,6 @@
   "description": "Perimeter v2 — веб-пульт (срез 2). Визуальный язык — «Стекло» (design/v2/ds); работает рядом с бетой.",
   "dependencies": {
     "@perimeter/protocol": "*",
-    "qrcode-generator": "^2.0.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
