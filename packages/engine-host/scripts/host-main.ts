@@ -10,7 +10,7 @@
 // Аккаунт — окружение самого процесса (как у службы беты); выбор аккаунта на сессию — с профилями в хосте.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { ensureHostToken } from '@perimeter/protocol';
+import { ensureHostToken } from '@perimeter/engine';
 import { scanTakenMessages, sdkFactory, transcriptPath, type SdkSessionOptions, type TakenMessage } from '@perimeter/engine';
 import { FileSeedStore, freeBytes, sessionWeight, startEngineHost, type SessionDriver, type SessionSeed } from '../src/index.js';
 

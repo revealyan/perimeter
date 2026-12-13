@@ -1,5 +1,7 @@
 // Пульт: сайдбар и текущая страница (сессия, новая сессия, задачи, поиск, база знаний, настройки).
 import { Component, useEffect, useState, type ReactNode } from 'react';
+import { HubClient, type ClientFrame } from './lib/client';
+import { LiveSource } from './data/live';
 import { ConsoleProvider, useConsole } from './app/Console';
 import { Sidebar } from './components/Sidebar';
 import { NewSession } from './views/NewSession';
@@ -104,6 +106,26 @@ class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
   }
 }
 
+/**
+ * Стенд: `?live=<адрес хаба>` (ws:// или ws://…/путь) — живые данные вместо подставных. Один источник на вкладку:
+ * транспорт переподключается сам, источник догоняет по курсору. Без параметра — подставные данные, как раньше.
+ */
+let liveSingleton: { url: string; source: LiveSource } | null = null;
+function liveSource(): LiveSource | null {
+  const url = new URLSearchParams(location.search).get('live');
+  if (!url) return null;
+  if (liveSingleton?.url === url) return liveSingleton.source;
+  let ingest: (f: ClientFrame) => void = () => undefined;
+  const client = new HubClient({ url, onEvent: (f) => ingest(f) });
+  const source = new LiveSource(client);
+  ingest = (f) => source.ingest(f);
+  client.open();
+  void source.start().catch(() => undefined); // хаб не готов — команда дождётся рукопожатия сама
+  liveSingleton = { url, source };
+  return source;
+}
+
 export default function App() {
-  return <Guard><ConsoleProvider><Shell /></ConsoleProvider></Guard>;
+  const [live] = useState(liveSource);
+  return <Guard><ConsoleProvider live={live ?? undefined}><Shell /></ConsoleProvider></Guard>;
 }

@@ -6,12 +6,24 @@ export interface SidebarGroup {
   sessions: SessionRow[];
 }
 
-/** Группы «проект → сессии» после фильтра; пустые проекты не показываются; ждущие — отдельно, первой строкой. */
-export function sidebarGroups(sessions: SessionRow[], projects: Project[], filter: EnvFilter): SidebarGroup[] {
+/** Группа сессий вне проекта (живые данные: у сессии хаба есть только id проекта, имени список не знает). */
+export const NO_PROJECT: Project = { id: '', name: 'Без проекта', remote: false };
+
+/**
+ * Группы «проект → сессии» после фильтра; пустые проекты не показываются; ждущие — отдельно, первой строкой.
+ * projectless — последней группой сессии без проекта (живые данные); в подставных данных таких в списке нет.
+ */
+export function sidebarGroups(sessions: SessionRow[], projects: Project[], filter: EnvFilter, o: { projectless?: boolean } = {}): SidebarGroup[] {
   const keep = (s: SessionRow): boolean => (filter === 'all' || s.env === filter) && !s.urgent;
-  return projects
+  const groups = projects
     .map((project) => ({ project, sessions: sessions.filter((s) => s.project === project.id && keep(s)) }))
     .filter((g) => g.sessions.length > 0);
+  // живые сессии вне проекта (project: null) — своей группой в конце списка, иначе их не видно вовсе
+  if (o.projectless) {
+    const loose = sessions.filter((s) => s.project === null && keep(s));
+    if (loose.length) groups.push({ project: NO_PROJECT, sessions: loose });
+  }
+  return groups;
 }
 
 /** Ждущие человека сессии — первой строкой, если проходят фильтр. */

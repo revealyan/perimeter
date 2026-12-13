@@ -176,7 +176,8 @@ describe('SessionDriver: команды клиентов и поток сесс�
     expect(c.items('user').find((i) => (i['data'] as { text: string }).text === 'вторая')?.['data']).toMatchObject({ status: 'queued' });
     await until('второй ход кончился', () => c.of('event:turn.result').length === 2, 8000);
     await until('очередь пуста', () => hub.registry.queue(sid) === undefined);
-    expect(c.items('user').find((i) => (i['data'] as { text: string }).text === 'вторая')?.['data']).toMatchObject({ status: 'sent' });
+    // реестр хаба — в процессе, а кадр «взята» идёт клиенту по сокету: ждём кадр, а не проверяем сразу
+    await until('реплика «вторая» отмечена взятой', () => (c.items('user').find((i) => (i['data'] as { text: string }).text === 'вторая')?.['data'] as { status?: string } | undefined)?.status === 'sent');
     expect(c.items('text').map((i) => (i['data'] as { text: string }).text).filter((t) => t.endsWith('на «вторая»'))).toHaveLength(30);
     c.close();
   });
@@ -341,7 +342,8 @@ describe('SessionDriver: команды клиентов и поток сесс�
     expect(r.made[1]!.io.received.map(userText)).toEqual(['ждущая']);
     await until('реплика из очереди отвечена', () => c.items('turn').length === 1, 8000);
     await until('очередь пуста', () => hub.registry.queue(sid) === undefined);
-    expect(c.items('user').find((i) => (i['data'] as { text: string }).text === 'ждущая')?.['data']).toMatchObject({ status: 'sent' });
+    // реестр хаба — в процессе, а кадр «взята» идёт клиенту по сокету: ждём кадр, а не проверяем сразу
+    await until('реплика «ждущая» отмечена взятой', () => (c.items('user').find((i) => (i['data'] as { text: string }).text === 'ждущая')?.['data'] as { status?: string } | undefined)?.status === 'sent');
     c.close();
   });
 

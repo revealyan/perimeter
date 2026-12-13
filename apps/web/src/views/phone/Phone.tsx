@@ -56,7 +56,7 @@ function PRow({ s, on, onClick }: { s: { id: string; name: string; env: string; 
 function PSessions({ onOpen, onCreate }: { onOpen: (id: string) => void; onCreate: () => void }) {
   const c = useConsole();
   const n = envCounts(c.sessions);
-  const groups = sidebarGroups(c.sessions, PROJECTS, c.filter);
+  const groups = sidebarGroups(c.sessions, PROJECTS, c.filter, { projectless: c.live });
   const chip = (k: 'all' | 'here' | 'vps', label: string, dot?: boolean) => (
     <button type="button" className={cx('pchip', c.filter === k && 'on')} key={k} onClick={() => c.setFilter(k)}>{dot && <i className="dot"></i>}{label}</button>
   );

@@ -29,7 +29,7 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
   const section = c.view.kind === 'settings' ? c.view.section : null;
   const settings = section !== null;
   const nav = navOf(c.view);
-  const groups = sidebarGroups(c.sessions, PROJECTS, c.filter);
+  const groups = sidebarGroups(c.sessions, PROJECTS, c.filter, { projectless: c.live });
   const urgent = urgentSessions(c.sessions, c.filter);
   const n = envCounts(c.sessions);
 

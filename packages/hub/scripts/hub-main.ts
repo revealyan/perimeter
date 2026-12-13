@@ -7,7 +7,7 @@
 // Хаб не держит движков: его рестарт (и обновление) не обрывает сессий — хост буферует поток и догоняет сам.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { readHostToken } from '@perimeter/protocol';
+import { readHostToken } from '@perimeter/engine'; // протокол общий с браузером: серверные помощники в ядре
 import { startHub } from '../src/index.js';
 
 const env = process.env;

@@ -11,3 +11,4 @@ export * from './session/sdk.js';
 export * from './harness/bus.js';
 export * from './harness/types.js';
 export { projectSlug, transcriptPath, recentUserMessages, scanTakenMessages, takenHas, type TakenMessage } from './transcript.js';
+export { ensureHostToken, readHostToken, hostTokenModeOk } from './host-token.js';

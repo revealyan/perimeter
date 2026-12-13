@@ -8,6 +8,7 @@ import { loadSettings, saveSettings } from '../lib/settings';
 import { parseView, viewParams, type View } from '../lib/url';
 import { usePrefs, type Prefs } from '../lib/theme';
 import { permissionTurn, turn, youItem, type Beat } from '../lib/scripted';
+import type { LiveSource, PendingPermission } from '../data/live';
 
 export interface SessionData {
   feed: FeedItem[];
@@ -72,6 +73,8 @@ export interface Console extends State, Picks {
   /** задача ушла агенту: завелась сессия с вводной, агент в ней начинает ход */
   assignTask: (taskId: string, agent: string, color: 'a' | 'b' | 'c', intro: string) => void;
   resolveKbDraft: (r: 'accepted' | 'declined') => void;
+  /** живые данные (стенд: `?live=<адрес хаба>`): сессии и лента — из хаба, остальные экраны на подставных */
+  live: boolean;
 }
 
 const SETTINGS_KEY = 'perimeter:settings';
@@ -175,7 +178,12 @@ function useRunTurn(patchFeed: (id: string, fn: (feed: FeedItem[]) => FeedItem[]
   return runTurn;
 }
 
-export function ConsoleProvider({ children }: { children: ReactNode }) {
+/**
+ * live — источник живых данных (стенд: `?live=<адрес хаба>`): список сессий и лента открытой сессии приходят из
+ * хаба, реплики и ответы на карточки уходят туда же; подставной агент не играет. Остальные экраны (задачи, база
+ * знаний, поиск, настройки) в этом режиме пока на подставных данных.
+ */
+export function ConsoleProvider({ children, live }: { children: ReactNode; live?: LiveSource }) {
   const [state, setState] = useState<State>(initialState);
   const [prefs, setPrefsRaw] = usePrefs();
   const [settings, setSettings] = useState<Settings>(() => loadSettings(localStorage.getItem(SETTINGS_KEY), document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'));
@@ -192,7 +200,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
 
   /** Адрес — без перезагрузки: по нему открывается то же состояние (стенд, закладки). */
   const syncUrl = useCallback((v: View) => {
-    const params = new URLSearchParams(viewParams(v)).toString();
+    const params = new URLSearchParams(viewParams(v));
+    // адрес живого хаба — через адрес страницы: смена экрана его не стирает (закладка, обновление)
+    const liveUrl = new URLSearchParams(location.search).get('live');
+    if (liveUrl) params.set('live', liveUrl);
     history.replaceState(null, '', `${location.pathname}${params ? `?${params}` : ''}`);
   }, []);
   const go = useCallback((v: View) => { patch((s) => ({ view: v, popover: null, lastSessionId: s.view.kind === 'session' ? s.view.id : s.lastSessionId })); syncUrl(v); }, [patch, syncUrl]);
@@ -206,27 +217,67 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     syncUrl({ kind: 'session', id: fresh.row.id });
     runTurn(fresh.row.id, turn(text));
   }, [state.draft, settings.newSessionAccount, patch, runTurn, syncUrl]);
+  // ─── живые данные ───
+  // список сессий и ленты открытых сессий — из источника по каждому его изменению; экран, на который смотрели,
+  // пропал из списка — первый из живых (или «новая сессия», пока их нет)
+  useEffect(() => {
+    if (!live) return;
+    const sync = () => patch((s) => {
+      const sessions = live.sessions;
+      const data = { ...s.data };
+      for (const x of sessions) data[x.id] = data[x.id] ?? { feed: [], cards: [] };
+      for (const id of Object.keys(data)) if (live.isOpen(id)) data[id] = { ...data[id]!, feed: live.feed(id) };
+      const cur = s.view.kind === 'session' ? s.view.id : null;
+      const lost = cur !== null && !sessions.some((x) => x.id === cur);
+      const view = lost ? (sessions[0] ? { kind: 'session' as const, id: sessions[0].id } : { kind: 'new' as const }) : s.view;
+      return { sessions, data, ...(view !== s.view ? { view, lastSessionId: view.kind === 'session' ? view.id : s.lastSessionId } : {}) };
+    });
+    const off = live.subscribe(sync);
+    sync();
+    return off;
+  }, [live, patch]);
+  const lookingAt = state.view.kind === 'session' ? state.view.id : null;
+  const liveKnows = live?.sessions.some((x) => x.id === lookingAt) === true;
+  useEffect(() => {
+    if (live && lookingAt && liveKnows && !live.isOpen(lookingAt)) void live.open(lookingAt).catch(() => undefined);
+  }, [live, lookingAt, liveKnows]);
+
   const send = useCallback((raw: string) => {
     const text = raw.trim();
     if (!text) return;
+    if (live) {
+      // живой режим: реплика уходит хабу и вернётся в ленту записью самого сервера
+      const fail = (e: unknown) => patch(() => ({ toast: { id: Date.now(), text: `Не отправилось: ${String((e as Error)?.message ?? e).slice(0, 160)}` } }));
+      // название — из первых слов реплики, как у подставной (иначе у сессии хаба останется «сессия-<id>»)
+      if (state.view.kind === 'new') { void live.create(text, { name: titleFrom(text) }).then((r) => go({ kind: 'session', id: r.sessionId }), fail); return; }
+      if (state.view.kind === 'session') void live.send(state.view.id, text).catch(fail);
+      return;
+    }
     // экран «новая сессия» заводит сессию; открытая сессия — получает реплику в ленту
     if (state.view.kind === 'new') { startSession(text); return; }
     if (state.view.kind === 'session') {
       patchFeed(state.view.id, (feed) => [...feed, youItem(text)]);
       runTurn(state.view.id, turn(text));
     }
-  }, [state.view, patchFeed, runTurn, startSession]);
+  }, [state.view, patchFeed, runTurn, startSession, live, patch, go]);
 
   const resolvePermission = useCallback((item: FeedPermission, answer: 'allow' | 'deny' | 'always') => {
     if (state.view.kind !== 'session') return;
+    // живой режим: ответ уходит хабу по id запроса, карточку снимет сам сервер (permission.result)
+    if (live) {
+      void live.respond(state.view.id, (item as Partial<PendingPermission>).requestId ?? '', answer === 'deny' ? 'deny' : 'allow')
+        .catch((e: unknown) => patch(() => ({ toast: { id: Date.now(), text: `Ответ не ушёл: ${String((e as Error)?.message ?? e).slice(0, 160)}` } })));
+      return;
+    }
     patchFeed(state.view.id, (feed) => feed.filter((x) => x !== item));
     runTurn(state.view.id, permissionTurn(item, answer === 'deny' ? 'deny' : 'allow'));
-  }, [state.view, patchFeed, runTurn]);
+  }, [state.view, patchFeed, runTurn, live, patch]);
 
   const showToast = useCallback((text: string, undoLabel?: string) => patch(() => ({ toast: { id: Date.now(), text, undoLabel } })), [patch]);
 
   const value: Console = {
     ...state, ...state.picks, prefs, settings, active: null, current: null,
+    live: live != null,
     setPrefs: (p) => { setPrefsRaw(p); if (p.theme && settingsRef.current.themeMode !== 'system') setSettings((s) => ({ ...s, themeMode: p.theme! })); },
     setSetting: (id, v) => setSettings((s) => ({ ...s, [id]: v })),
     go,
