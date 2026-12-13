@@ -8,6 +8,8 @@
 //                         обратным прокси (метка X-Perimeter-Via) входят по ключу устройства, он же — база ссылки
 //                         для QR. Не задан — вход снаружи закрыт (так у стенда и туннеля)
 //   PERIMETER_DEVICES_FILE     реестр устройств (по умолчанию <данные>/devices.json, 0600)
+//   PERIMETER_DEV_ORIGINS=1    пустить страницу dev-сервера пульта (http://127.0.0.1:5174, http://localhost:5174):
+//                         пульт из исходников через ssh-туннель до своих бандлов и тонкого десктопа; в продукте выключено
 // Хаб не держит движков: его рестарт (и обновление) не обрывает сессий — хост буферует поток и догоняет сам.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -26,11 +28,13 @@ const log = (line: string): void => console.log(line);
 const devices = new DeviceRegistry(new FileDeviceStore(env['PERIMETER_DEVICES_FILE'] ?? join(dataDir, 'devices.json'), 200, log), Date.now, log);
 const known = await devices.load();
 const publicOrigin = env['PERIMETER_PUBLIC_ORIGIN'] || undefined;
+const devOrigins = /^(1|on|true|yes)$/i.test(env['PERIMETER_DEV_ORIGINS'] ?? '');
 
 // слушает только 127.0.0.1: снаружи — обратный прокси
-const hub = await startHub({ port, feedsDir: join(dataDir, 'feeds'), version, engine: { url: hostUrl, token }, devices, publicOrigin, log });
+const hub = await startHub({ port, feedsDir: join(dataDir, 'feeds'), version, engine: { url: hostUrl, token }, devices, publicOrigin, devOrigins, log });
 console.log(`[hub] порт ${port} · данные ${dataDir} · хост движков ${hostUrl} · устройств ${known}`);
 console.log(publicOrigin ? `[hub] вход снаружи: ${publicOrigin} — по ключу устройства, спаривание по QR открыто` : '[hub] вход снаружи закрыт: не задан PERIMETER_PUBLIC_ORIGIN');
+if (devOrigins) console.log('[hub] страница dev-сервера пульта (127.0.0.1:5174) пущена как локальная — PERIMETER_DEV_ORIGINS');
 
 let stopping = false;
 const stop = async (signal: string) => {

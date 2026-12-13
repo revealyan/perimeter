@@ -46,7 +46,7 @@ export function PairPage({ ua = navigator.userAgent, hash = location.hash, host 
       // ждали подтверждения, а его не было (срок талона вышел) — клиент блокируется сам, без onPairFailed
       c.onState(() => { if (c.blocked !== null && !settled) { settled = true; setPhase({ kind: 'failed', ...pairFailureText(c.blocked ?? ''), retry: true }); } });
       c.open();
-    })().catch((e: unknown) => { const f = pairFailureText(String((e as Error)?.message ?? e)); setPhase({ kind: 'failed', title: f.title, text: f.text, retry: true }); });
+    })().catch((e: unknown) => { const f = pairFailureText('ERROR', String((e as Error)?.message ?? e)); setPhase({ kind: 'failed', ...f, retry: true }); });
   };
 
   return (

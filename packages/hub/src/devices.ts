@@ -4,7 +4,7 @@
 // памяти: секрет в ссылке для QR и код сверки живут PAIR_TTL_MS; подтверждает владелец в пульте.
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
   DEVICE_DEFAULT_RIGHTS, DEVICE_LIST_MAX, PAIR_TTL_MS,
@@ -253,7 +253,9 @@ export class Pairing {
   async join(pairId: string, secret: string, info: { pubkey: string; name?: string; platform?: string }): Promise<PairJoinResult> {
     const t = this.get(pairId);
     if (!t) return { ok: false, code: 'PAIR_NOT_FOUND', message: 'спаривание не найдено: ссылка устарела или отменена' };
-    if (!isValidPairSecret(secret) || secret !== t.secret) return { ok: false, code: 'UNAUTHORIZED', message: 'секрет ссылки не подходит' };
+    // сверка без утечки по времени: сравниваются не строки, а их sha-256 равной длины
+    const same = (a: string, b: string): boolean => { const h = (x: string): Buffer => createHash('sha256').update(x).digest(); return h(a).equals(h(b)); };
+    if (!isValidPairSecret(secret) || !same(secret, t.secret)) return { ok: false, code: 'UNAUTHORIZED', message: 'секрет ссылки не подходит' };
     if (t.joined) return { ok: false, code: 'PAIR_TAKEN', message: 'ссылкой спаривания уже воспользовалось устройство' };
     let fingerprint: string;
     try {
