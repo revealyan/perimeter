@@ -1,7 +1,14 @@
 // Пульт: сайдбар и текущая страница (сессия, новая сессия, задачи, поиск, база знаний, настройки).
-import { Component, useEffect, useState, type ReactNode } from 'react';
+// Соединение — два пути: `?live=<адрес хаба>` (туннель, стенд — доверие от транспорта) и публичный адрес (страницу
+// отдаёт обратный прокси — вход только по ключу устройства, без ключа экран входа; /pair — спаривание по QR).
+import { Component, useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { HubClient, type ClientFrame } from './lib/client';
 import { LiveSource } from './data/live';
+import { AccessGate } from './views/AccessGate';
+import { PairPage } from './views/PairPage';
+import { CLIENT_INFO } from './app/clientInfo';
+import { publicHubUrl } from './lib/access';
+import { hubKeyOf, indexedDbKeyStore, loadDeviceKey, platformLabel, signerOf } from './lib/device';
 import { ConsoleProvider, useConsole } from './app/Console';
 import { Sidebar } from './components/Sidebar';
 import { NewSession } from './views/NewSession';
@@ -106,26 +113,72 @@ class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
   }
 }
 
+/** Живой источник и что с ним можно сделать с экрана входа: повторить (ключ могли спарить в другой вкладке) и забыть ключ. */
+export interface LiveEntry { url: string; source: LiveSource; retry: () => void; forget: () => Promise<void> }
+
+let liveSingleton: LiveEntry | null = null;
+
 /**
- * Стенд: `?live=<адрес хаба>` (ws:// или ws://…/путь) — живые данные вместо подставных. Один источник на вкладку:
- * транспорт переподключается сам, источник догоняет по курсору. Без параметра — подставные данные, как раньше.
+ * Стенд и туннель: `?live=<адрес хаба>` (ws:// или ws://…/путь) — живые данные вместо подставных, доверие от
+ * транспорта. Один источник на вкладку: транспорт переподключается сам, источник догоняет по курсору.
  */
-let liveSingleton: { url: string; source: LiveSource } | null = null;
-function liveSource(): LiveSource | null {
+function standSource(): LiveEntry | null {
   const url = new URLSearchParams(location.search).get('live');
   if (!url) return null;
-  if (liveSingleton?.url === url) return liveSingleton.source;
+  if (liveSingleton?.url === url) return liveSingleton;
   let ingest: (f: ClientFrame) => void = () => undefined;
-  const client = new HubClient({ url, onEvent: (f) => ingest(f) });
+  const client = new HubClient({ url, client: { ...CLIENT_INFO, platform: platformLabel(navigator.userAgent) }, onEvent: (f) => ingest(f) });
   const source = new LiveSource(client);
   ingest = (f) => source.ingest(f);
   client.open();
+  const entry: LiveEntry = { url, source, retry: () => { client.open(); void source.start().catch(() => undefined); }, forget: async () => undefined };
   void source.start().catch(() => undefined); // хаб не готов — команда дождётся рукопожатия сама
-  liveSingleton = { url, source };
-  return source;
+  liveSingleton = entry;
+  return entry;
+}
+
+/**
+ * Публичный адрес (страницу отдаёт обратный прокси): живой режим по умолчанию, сокет того же хоста (/ws), вход —
+ * только по ключу устройства из IndexedDB. Ключа нет — клиент блокируется, и пульт показывает экран входа.
+ */
+function keyedSource(): LiveEntry | null {
+  if (location.protocol !== 'https:') return null;
+  const url = publicHubUrl();
+  if (liveSingleton?.url === url) return liveSingleton;
+  const hub = hubKeyOf(url);
+  const store = indexedDbKeyStore();
+  let ingest: (f: ClientFrame) => void = () => undefined;
+  const client = new HubClient({
+    url, client: { ...CLIENT_INFO, platform: platformLabel(navigator.userAgent) },
+    auth: async () => { const key = await loadDeviceKey(store, hub); return key ? signerOf(key) : null; },
+    onEvent: (f) => ingest(f),
+  });
+  const source = new LiveSource(client, { keyed: true });
+  ingest = (f) => source.ingest(f);
+  const entry: LiveEntry = {
+    url, source,
+    retry: () => { client.open(); void source.start().catch(() => undefined); },
+    forget: async () => { client.close(); await store.delete(hub).catch(() => undefined); },
+  };
+  entry.retry();
+  liveSingleton = entry;
+  return entry;
+}
+
+/** Пульт, соединённый по ключу: пока входа нет — экран входа; появился — окно пульта. */
+function KeyedRoot({ entry }: { entry: LiveEntry }) {
+  const sub = useCallback((fn: () => void) => entry.source.subscribe(fn), [entry]);
+  const access = useSyncExternalStore(sub, () => entry.source.access);
+  if (access === 'no-key' || access === 'unauthorized' || access === 'revoked') {
+    return <AccessGate access={access} onRetry={entry.retry} onForget={() => void entry.forget().then(entry.retry)} />;
+  }
+  return <Guard><ConsoleProvider live={entry.source}><Shell /></ConsoleProvider></Guard>;
 }
 
 export default function App() {
-  const [live] = useState(liveSource);
+  if (location.pathname.replace(/\/+$/, '') === '/pair') return <PairPage />;
+  const [entry] = useState<LiveEntry | null>(() => keyedSource() ?? standSource());
+  if (entry?.source.keyed) return <KeyedRoot entry={entry} />;
+  const live = entry?.source;
   return <Guard><ConsoleProvider live={live ?? undefined}><Shell /></ConsoleProvider></Guard>;
 }

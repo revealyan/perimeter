@@ -73,8 +73,10 @@ export interface Console extends State, Picks {
   /** задача ушла агенту: завелась сессия с вводной, агент в ней начинает ход */
   assignTask: (taskId: string, agent: string, color: 'a' | 'b' | 'c', intro: string) => void;
   resolveKbDraft: (r: 'accepted' | 'declined') => void;
-  /** живые данные (стенд: `?live=<адрес хаба>`): сессии и лента — из хаба, остальные экраны на подставных */
+  /** живые данные (стенд: `?live=<адрес хаба>`; с публичного адреса — вход по ключу устройства): сессии и лента — из хаба */
   live: boolean;
+  /** сам источник живых данных: устройства и спаривание (настройки → «Доступ»), состояние входа; подставный режим — null */
+  source: LiveSource | null;
 }
 
 const SETTINGS_KEY = 'perimeter:settings';
@@ -278,6 +280,7 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
   const value: Console = {
     ...state, ...state.picks, prefs, settings, active: null, current: null,
     live: live != null,
+    source: live ?? null,
     setPrefs: (p) => { setPrefsRaw(p); if (p.theme && settingsRef.current.themeMode !== 'system') setSettings((s) => ({ ...s, themeMode: p.theme! })); },
     setSetting: (id, v) => setSettings((s) => ({ ...s, [id]: v })),
     go,

@@ -1,7 +1,7 @@
 // Источник живых данных: элементы ленты хаба → записи пульта, сводки → строки списка, кадры → состояние, команды.
 import { describe, expect, it } from 'vitest';
-import type { FeedItem as HubItem, SessionSummaryV2 } from '@perimeter/protocol';
-import type { ClientFrame } from '../lib/client';
+import type { DeviceRight, FeedItem as HubItem, SessionSummaryV2 } from '@perimeter/protocol';
+import type { Blocked, ClientFrame, HelloDevice } from '../lib/client';
 import { LiveSource, toConsoleItems } from './live';
 
 const item = (kind: string, id: string, seq: number, data: Record<string, unknown>, v = 1): HubItem => ({ id, v, seq, ts: seq * 1000, kind, data } as unknown as HubItem);
@@ -120,5 +120,87 @@ describe('LiveSource', () => {
     expect(f.sent[4]).toMatchObject({ cwd: '/proj', model: 'glm-5.4' });
     expect(f.sent[7]).toMatchObject({ sessionId: 'new-1', text: 'сделай' });
     expect(f.source.isOpen('new-1')).toBe(true);
+  });
+});
+
+describe('LiveSource: вход, устройства, спаривание', () => {
+  const fp = 'ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12';
+  function keyed(state: { ready: boolean; generation: number; blocked: Blocked }, o: { keyed?: boolean; rights?: DeviceRight[]; device?: HelloDevice; replies?: Record<string, unknown> } = {}) {
+    const sent: ClientFrame[] = [];
+    const listeners = new Set<() => void>();
+    const client = {
+      cmd: async (f: ClientFrame) => { sent.push(f); const r = o.replies?.[String(f['type'])]; if (r instanceof Error) throw r; return { ok: true, data: r ?? {} }; },
+      subscribe: async () => ({ ok: true }), unsubscribe: async () => ({ ok: true }), lastSeq: () => -1,
+      state: { ready: state.ready, generation: state.generation, blocked: state.blocked, rights: new Set(o.rights ?? []) },
+      onState: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
+      rights: new Set(o.rights ?? []), device: o.device,
+    };
+    const source = new LiveSource(client, { keyed: o.keyed });
+    return { source, sent, client, fire: () => { for (const fn of listeners) fn(); } };
+  }
+
+  it('состояние входа: локальному — local и все права; по ключу — из состояния соединения', () => {
+    const local = keyed({ ready: false, generation: 0, blocked: null });
+    expect(local.source.access).toBe('local');
+    expect(local.source.can('admin')).toBe(true);
+    expect(local.source.device).toBeUndefined();
+    expect(keyed({ ready: false, generation: 0, blocked: null }, { keyed: true }).source.access).toBe('connecting');
+    expect(keyed({ ready: false, generation: 2, blocked: null }, { keyed: true }).source.access).toBe('offline');
+    expect(keyed({ ready: true, generation: 2, blocked: null }, { keyed: true }).source.access).toBe('ready');
+    for (const [blocked, access] of [['no-key', 'no-key'], ['revoked', 'revoked'], ['unauthorized', 'unauthorized'], ['pair-failed', 'unauthorized']] as const) {
+      expect(keyed({ ready: false, generation: 1, blocked }, { keyed: true }).source.access, blocked).toBe(access);
+    }
+    const phone = keyed({ ready: true, generation: 1, blocked: null }, { keyed: true, rights: ['read', 'write', 'perm'], device: { id: fp, name: 'Телефон · PWA', rights: ['read', 'write', 'perm'] } });
+    expect(phone.source.can('write')).toBe(true);
+    expect(phone.source.can('perm')).toBe(true);
+    expect(phone.source.can('admin')).toBe(false);
+    expect(phone.source.device).toMatchObject({ id: fp, name: 'Телефон · PWA' });
+    // вне соединения (ещё не вошёл) у устройства прав нет
+    expect(keyed({ ready: false, generation: 0, blocked: null }, { keyed: true, rights: [] }).source.can('read')).toBe(false);
+  });
+
+  it('устройства: список из реестра, отзыв, талон, подтверждение, отмена — команды хабу; событие талона — по pairId и подписчикам', async () => {
+    const device = { id: fp, name: 'Телефон · PWA', platform: 'iOS · Safari', rights: ['read', 'write', 'perm'], pairedAt: 1, lastSeenAt: 2, current: true };
+    const ticket = { pairId: 'p1', url: 'https://perimeter.example/pair#p=p1&s=x', code: '042917', expiresAt: 5 };
+    const f = keyed({ ready: true, generation: 1, blocked: null }, {
+      replies: {
+        'cmd:device.list': { devices: [device] }, 'cmd:device.pair.start': ticket, 'cmd:device.pair.confirm': { device: { ...device, current: false } },
+        'cmd:device.list:bad': new Error('x'),
+      },
+    });
+    expect(await f.source.devices()).toEqual([device]);
+    await f.source.revokeDevice(fp);
+    expect(await f.source.startPairing('Телефон')).toMatchObject({ pairId: 'p1', code: '042917' });
+    expect(await f.source.confirmPairing('p1', ['read'])).toMatchObject({ id: fp, current: false });
+    await f.source.cancelPairing('p1');
+    expect(f.sent.map((x) => [x['type'], x['deviceId'] ?? x['pairId'] ?? x['name'] ?? x['rights']])).toEqual([
+      ['cmd:device.list', undefined], ['cmd:device.revoke', fp], ['cmd:device.pair.start', 'Телефон'], ['cmd:device.pair.confirm', 'p1'], ['cmd:device.pair.cancel', 'p1'],
+    ]);
+    expect(f.sent[3]).toEqual({ type: 'cmd:device.pair.confirm', pairId: 'p1', rights: ['read'] });
+    expect(f.sent[2]).toEqual({ type: 'cmd:device.pair.start', name: 'Телефон' });
+    expect(f.source.pairing('p1')).toBeUndefined();
+    let notes = 0;
+    const off = f.source.subscribe(() => { notes++; });
+    f.source.ingest({ type: 'event:device.pair', pair: { pairId: 'p1', phase: 'started', code: '042917', expiresAt: 5 } });
+    expect(f.source.pairing('p1')).toMatchObject({ phase: 'started' });
+    f.source.ingest({ type: 'event:device.pair', pair: { pairId: 'p1', phase: 'joined', device: { name: 'Телефон · PWA' } } });
+    expect(f.source.pairing('p1')).toMatchObject({ phase: 'joined', device: { name: 'Телефон · PWA' } });
+    await new Promise((r) => setTimeout(r, 0)); // уведомление подписчиков — микрозадачей, одним на пачку кадров
+    expect(notes).toBe(1);
+    f.source.ingest({ type: 'event:device.pair', pair: undefined });
+    f.source.ingest({ type: 'event:совсем-новое' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(notes).toBe(1);
+    f.fire();
+    f.source.ingest({ type: 'event:device.pair', pair: { pairId: 'p1', phase: 'cancelled' } });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(notes).toBe(2); // состояние соединения и событие талона в одном тике — одно уведомление: подписчики читают состояние, а не считают кадры
+    expect(f.source.pairing('p1')).toMatchObject({ phase: 'cancelled' });
+    f.fire();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(notes).toBe(3); // одно только состояние соединения — тоже уведомление
+    off();
+    // отказ хаба — команда бросает: список устройств не подменяется пустым
+    await expect(keyed({ ready: true, generation: 1, blocked: null }, { keyed: true, replies: { 'cmd:device.list': { devices: 'не то' } } }).source.devices()).rejects.toThrow();
   });
 });

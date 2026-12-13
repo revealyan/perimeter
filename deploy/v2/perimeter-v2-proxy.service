@@ -1,0 +1,31 @@
+# Обратный прокси v2 — вход снаружи: HTTPS перед хабом (сокет /ws) и статика пульта. Шаблон (срез 2 «Доступ»):
+# установщик v2 ставит Caddy и подставляет значения (proxy.env: PERIMETER_DOMAIN, PERIMETER_WEB_ROOT,
+# PERIMETER_HUB_ADDR); сам Caddyfile — рядом, deploy/v2/Caddyfile. Ставить руками на прод нельзя — через продукт.
+# Сертификаты — автоматические (Let's Encrypt / ZeroSSL): Caddy ведёт их сам, нужны открытые 80 и 443.
+[Unit]
+Description=Perimeter v2 proxy (HTTPS: пульт и сокет хаба)
+After=network.target perimeter-v2-hub.service
+Wants=perimeter-v2-hub.service
+
+[Service]
+Type=simple
+User=perimeter
+EnvironmentFile=%h/.perimeter-v2/proxy.env
+Environment=XDG_DATA_HOME=%h/.perimeter-v2/caddy/data
+Environment=XDG_CONFIG_HOME=%h/.perimeter-v2/caddy/config
+Environment=XDG_CACHE_HOME=%h/.perimeter-v2/caddy/cache
+ExecStart=/usr/bin/caddy run --config %h/.perimeter-v2/Caddyfile --adapter caddyfile
+ExecReload=/usr/bin/caddy reload --config %h/.perimeter-v2/Caddyfile --adapter caddyfile
+Restart=always
+RestartSec=1
+# порты 80/443 без root; своя папка данных для сертификатов, остальное — только чтение
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=%h/.perimeter-v2
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,50 @@
+# Perimeter v2 — вход снаружи (срез 2 «Доступ»): обратный прокси перед хабом. Шаблон: значения — переменными
+# окружения, их подставляет установщик (юнит perimeter-v2-proxy — рядом). Стенд поднимает этот же файл с своими
+# значениями (apps/web/scripts/pair-shot.mts).
+#
+#   PERIMETER_DOMAIN    адрес пульта: perimeter.example (порт 443) или localhost:8443 (стенд)
+#   PERIMETER_WEB_ROOT  папка сборки пульта (apps/web/dist) — статика
+#   PERIMETER_HUB_ADDR  где хаб слушает клиентов: 127.0.0.1:8792 (наружу хаб не смотрит — инвариант 6)
+#   CADDY_ADMIN             адрес API администрирования Caddy (по умолчанию выключен — off)
+#   PERIMETER_CADDY_GLOBAL  добавка в глобальный блок — только стенду (без прав на 80-й порт и без системного
+#                          хранилища доверия: «auto_https disable_redirects» и «skip_install_trust»); в продукте не задаётся
+#
+# Как это работает (docs/design/v2/protocol-v2.md §3.3): петлочный клиент (ssh-туннель, окно приложения) соединяется
+# с хабом напрямую и метки не несёт — ему доверие от транспорта. Всё, что прошло через этот прокси, несёт метку
+# X-Perimeter-Via (ставим здесь и затираем присланную клиентом) — такое соединение обязано войти по ключу устройства.
+# Проверка Origin — не аутентификация: Origin должен совпасть с PERIMETER_PUBLIC_ORIGIN хаба, иначе 1008.
+{
+	admin {$CADDY_ADMIN:off}
+	{$PERIMETER_CADDY_GLOBAL:}
+}
+
+{$PERIMETER_DOMAIN} {
+	encode zstd gzip
+
+	# сокет хаба. Без таймаутов простоя: пульс ведёт сам хаб (каждые 20 с), мобильная сеть рвёт тишину за минуты
+	handle /ws* {
+		reverse_proxy {$PERIMETER_HUB_ADDR} {
+			header_up X-Perimeter-Via caddy
+		}
+	}
+
+	# пульт — одностраничное приложение: неизвестный путь (/pair) отдаёт index.html
+	handle {
+		root * {$PERIMETER_WEB_ROOT}
+		try_files {path} /index.html
+		file_server
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# секрет спаривания едет во фрагменте адреса (#p=…&s=…) — фрагмент не покидает браузер, в журнал доступа не попадает
+	log {
+		output stdout
+		format console
+	}
+}

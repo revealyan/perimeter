@@ -134,7 +134,7 @@ export async function startHubServer(o: HubServerOptions): Promise<HubServer> {
     const via = req.headers['x-perimeter-via'];
     const kind = originKind(req.headers.origin, Array.isArray(via) ? via.join(',') : via, o.devOrigins === true, publicOrigin);
     if (kind === 'refused') {
-      log(`[hub] соединение с чужим Origin закрыто (1008): ${JSON.stringify(req.headers.origin ?? null)}${via !== undefined ? ` (за прокси; входит только ${publicOrigin ?? '—'}: домен не задан — вход снаружи закрыт)` : ''}`);
+      log(`[hub] соединение с чужим Origin закрыто (1008): ${JSON.stringify(req.headers.origin ?? null)}${via !== undefined ? ` (за прокси; ${publicOrigin ? `входит только ${publicOrigin} — по ключу устройства` : 'домен не задан — вход снаружи закрыт'})` : ''}`);
       ws.close(1008, 'origin not allowed');
       return;
     }

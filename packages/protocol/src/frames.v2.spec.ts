@@ -813,6 +813,9 @@ describe('v2: ссылка спаривания и код сверки', () => {
     expect(device.isValidPairSecret('')).toBe(false);
     const url = device.pairLinkUrl('https://perimeter.example/', '6f1c2d3e-aaaa-4bbb-8ccc-1234567890ab', secret);
     expect(url).toBe(`https://perimeter.example/pair#p=6f1c2d3e-aaaa-4bbb-8ccc-1234567890ab&s=${secret}`);
+    // адрес с путём и кириллический домен — каноническая форма (punycode, как в адресной строке), путь долой
+    expect(device.pairLinkUrl('https://периметр.рф/пульт/', 'p', 's')).toMatch(/^https:\/\/xn--[a-z0-9.-]+\/pair#p=p&s=s$/);
+    expect(device.pairLinkUrl('https://Perimeter.Example:443/', 'p', 's')).toBe('https://perimeter.example/pair#p=p&s=s');
     expect(url.split('?')[0]).toBe(url); // в адресе до фрагмента ничего секретного — в журналах прокси только /pair
     expect(device.parsePairLink(url)).toEqual({ pairId: '6f1c2d3e-aaaa-4bbb-8ccc-1234567890ab', secret });
     expect(device.parsePairLink(`#p=6f1c2d3e-aaaa-4bbb-8ccc-1234567890ab&s=${secret}`)).toEqual({ pairId: '6f1c2d3e-aaaa-4bbb-8ccc-1234567890ab', secret });

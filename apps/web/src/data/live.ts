@@ -2,12 +2,15 @@
 // записи пульта, команды пульта → команды хаба. Поверх транспорта (lib/client.ts) — сам сокет не держит; состояние
 // пульта (открытая сессия, карточки) — не его дело, он только хранит то, что пришло, и уведомляет подписчиков.
 // Формы кадров — docs/design/v2/protocol-v2.md §5–§7; типы элементов — @perimeter/protocol.
-import type { FeedItem as HubItem, SessionSummaryV2 } from '@perimeter/protocol';
-import type { ClientFrame, HubClient } from '../lib/client';
+import { deviceListDataSchema, devicePairDataSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type SessionSummaryV2 } from '@perimeter/protocol';
+import type { ClientFrame, ClientState, HelloDevice, HubClient } from '../lib/client';
 import type { DiffLine, Env, FeedItem as ConsoleItem, FeedPermission, FeedStep, SessionRow, SessionState as RowState } from './types';
 import { rich } from '../lib/rich';
 
-type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'>;
+type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'> & Partial<Pick<HubClient, 'state' | 'onState' | 'rights' | 'device' | 'features'>>;
+
+/** Как пульт вошёл: локальное соединение (туннель, стенд) — все права; снаружи — по ключу устройства или никак. */
+export type AccessState = 'local' | 'connecting' | 'ready' | 'offline' | 'no-key' | 'unauthorized' | 'revoked';
 
 /** Состояние сессии хаба → значок строки списка. */
 const ROW_STATE: Record<string, RowState> = {
@@ -115,6 +118,9 @@ function rowOf(s: SessionSummaryV2, env: Env): SessionRow {
 /** Живой источник: кадры хаба приходят в ingest(), пульт читает sessions и feed() и слушает изменения. */
 export class LiveSource {
   readonly env: Env;
+  /** вход по ключу устройства (пульт открыт с публичного адреса), не доверие транспорта */
+  readonly keyed: boolean;
+  private readonly pairs = new Map<string, EventDevicePair['pair']>();
   private readonly rows = new Map<string, SessionRow>();
   private readonly items = new Map<string, Map<string, HubItem>>();
   private readonly cards = new Map<string, Map<string, PendingPermission>>();
@@ -122,10 +128,41 @@ export class LiveSource {
   private readonly opened = new Set<string>();
   private notifyQueued = false;
 
-  constructor(private readonly client: Transport, o: { env?: Env } = {}) { this.env = o.env ?? 'vps'; }
+  constructor(private readonly client: Transport, o: { env?: Env; keyed?: boolean } = {}) {
+    this.env = o.env ?? 'vps';
+    this.keyed = o.keyed === true;
+    // состояние соединения — тоже изменение: экран входа перерисовывается без своего таймера
+    this.client.onState?.(() => this.notify());
+  }
 
   get sessions(): SessionRow[] { return [...this.rows.values()]; }
   isOpen(sessionId: string): boolean { return this.opened.has(sessionId); }
+
+  /* ─── вход: как соединились и что можно ─── */
+
+  /** Состояние входа — строка: для подписки снаружу (useSyncExternalStore) значение стабильно, пока не сменится. */
+  get access(): AccessState {
+    if (!this.keyed) return 'local';
+    const s: ClientState | undefined = this.client.state;
+    if (!s) return 'connecting';
+    if (s.blocked === 'no-key') return 'no-key';
+    if (s.blocked === 'revoked') return 'revoked';
+    if (s.blocked === 'unauthorized' || s.blocked === 'pair-failed') return 'unauthorized';
+    if (s.ready) return 'ready';
+    return s.generation === 0 ? 'connecting' : 'offline';
+  }
+
+  /** Своё устройство — из ack на hello: имя и права (для строки «как вошёл» и списка устройств). */
+  get device(): HelloDevice | undefined { return this.client.device; }
+  /** Возможности сервера из ack на hello: `device.auth` — вход по ключу включён. */
+  get features(): readonly string[] { return this.client.features ?? []; }
+
+  /** Есть ли право у этого соединения: локальному — все, устройству — его. */
+  can = (right: DeviceRight): boolean => {
+    if (!this.keyed) return true;
+    const rights = this.client.rights;
+    return rights !== undefined && rights.has(right);
+  };
 
   /** Лента открытой сессии в записях пульта; чужую сессию не открывали — пусто. */
   feed(sessionId: string): ConsoleItem[] {
@@ -158,6 +195,29 @@ export class LiveSource {
     if (!this.opened.delete(sessionId)) return;
     await this.client.unsubscribe(sessionId);
   }
+
+  /* ─── устройства и спаривание (настройки → «Доступ») ─── */
+
+  /** Список устройств из реестра хаба: у этого соединения стоит current. */
+  async devices(): Promise<DeviceInfo[]> {
+    const r = await this.client.cmd({ type: 'cmd:device.list' });
+    return deviceListDataSchema.parse(r['data']).devices;
+  }
+  async revokeDevice(deviceId: string): Promise<void> { await this.client.cmd({ type: 'cmd:device.revoke', deviceId }); }
+  /** Завести талон: ссылка для QR и код сверки. */
+  async startPairing(name?: string): Promise<DevicePairData> {
+    const r = await this.client.cmd({ type: 'cmd:device.pair.start', ...(name ? { name } : {}) });
+    return devicePairDataSchema.parse(r['data']);
+  }
+  async confirmPairing(pairId: string, rights?: DeviceRight[]): Promise<DeviceInfo> {
+    const r = await this.client.cmd({ type: 'cmd:device.pair.confirm', pairId, ...(rights ? { rights } : {}) });
+    const device = (r['data'] as { device?: DeviceInfo } | undefined)?.device;
+    if (!device) throw new Error('хаб не вернул устройство');
+    return device;
+  }
+  async cancelPairing(pairId: string): Promise<void> { await this.client.cmd({ type: 'cmd:device.pair.cancel', pairId }); }
+  /** Последнее событие талона: заведён, устройство присоединилось, подтверждено, отменено. */
+  pairing(pairId: string): EventDevicePair['pair'] | undefined { return this.pairs.get(pairId); }
 
   /** Каждый кадр сервера (не ответ) из транспорта — сюда. */
   ingest(f: ClientFrame): void {
@@ -227,6 +287,12 @@ export class LiveSource {
       case 'event:permission.result':
         this.cards.get(sessionId)?.delete(String(f['requestId'] ?? ''));
         break;
+      case 'event:device.pair': {
+        const pair = f['pair'] as EventDevicePair['pair'] | undefined;
+        if (!pair) return;
+        this.pairs.set(pair.pairId, pair);
+        break;
+      }
       default:
         return;
     }

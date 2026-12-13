@@ -126,7 +126,10 @@ export function isValidPairSecret(s: unknown): s is string {
  * не уходит в HTTP-запросах, значит его нет в журналах обратного прокси; страница читает его из location.hash.
  */
 export function pairLinkUrl(publicOrigin: string, pairId: string, secret: string): string {
-  return `${publicOrigin.replace(/\/+$/, '')}/pair#${new URLSearchParams({ p: pairId, s: secret }).toString()}`;
+  // адрес — в канонической форме: путь и слэш долой, кириллический домен — punycode, как его видит браузер
+  let origin = publicOrigin.replace(/\/+$/, '');
+  try { origin = new URL(publicOrigin).origin; } catch { /* не адрес — как записали */ }
+  return `${origin}/pair#${new URLSearchParams({ p: pairId, s: secret }).toString()}`;
 }
 
 /** Фрагмент (или вся ссылка) спаривания → pairId и секрет; не ссылка спаривания — null. */
