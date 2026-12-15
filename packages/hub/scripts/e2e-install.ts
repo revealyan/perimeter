@@ -345,7 +345,7 @@ pairChild = pair;
   down();
   await sleep(500);
   r = run(SHIM, ['uninstall', '0', '0']);
-  check('uninstall: юниты, службы и каталог убраны', r.code === 0 && !existsSync(join(BASE, 'app')) && !existsSync(join(T, 'config/systemd/user/perimeter-v2-hub.service')) && /Perimeter v2 убран с сервера/.test(r.text), r.text.trim().split('\n').slice(-1).join(''));
+  check('uninstall: юниты, службы и каталог убраны целиком (вместе с Caddyfile, proxy.env и ссылками)', r.code === 0 && !existsSync(BASE) && !existsSync(join(T, 'config/systemd/user/perimeter-v2-hub.service')) && /Perimeter v2 убран с сервера/.test(r.text), `${existsSync(BASE) ? `осталось: ${readdirSync(BASE).join(',')} · ` : ''}${r.text.trim().split('\n').slice(-1).join('')}`);
 } catch (e) {
   check('прогон', false, String((e as Error).message));
 } finally {

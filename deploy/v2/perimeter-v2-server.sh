@@ -694,7 +694,7 @@ cmd_uninstall() {
   sysd daemon-reload
   if [ "$MODE" = user ] && [ -z "$NO_SYSTEMD" ]; then sysd reset-failed >/dev/null 2>&1 || true; fi
   rm -rf "$BASE/app" "$BASE/runtime" "$BASE/caddy" "$BASE/bin" "$BASE/.update" "$BASE/.stage"
-  rm -f "$BASE/Caddyfile" "$BASE/proxy.env"
+  rm -f "$BASE/Caddyfile" "$BASE/proxy.env" "$BASE/current" "$BASE/previous"
   if [ "$keep_data" = 1 ]; then log "данные оставлены: $BASE/data"; else rm -rf "$BASE/data" "$BASE/proxy.extra.env"; fi
   rmdir "$BASE" 2>/dev/null || true
   log "Perimeter v2 убран с сервера."
