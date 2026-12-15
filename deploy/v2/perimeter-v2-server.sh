@@ -355,6 +355,8 @@ enable_units() {
 
 start_units() {
   if [ -n "$NO_SYSTEMD" ]; then log "юниты записаны, но не запущены (PERIMETER_V2_NO_SYSTEMD)"; return 0; fi
+  # юниты только что переписаны (откат, возврат при неудачном обновлении): без reload systemd перезапустит по старым
+  sysd daemon-reload
   sysd restart "$U_HOST"
   # пароль канала создаёт хост первым запуском: даём ему до 15 с, чтобы хаб не перезапускался лишний раз
   i=0
@@ -682,8 +684,8 @@ cmd_uninstall() {
   busy=$(hello "$(any_node || true)" "$HUB_PORT" | sed -n 2p || true)
   if [ "${busy:-0}" != 0 ]; then fail "в сессиях идут ходы ($busy) — дождитесь конца или остановите их"; fi
   if [ "$dry" = 1 ]; then
-    log "сухой прогон: остановлю и уберу службы perimeter-v2-host, perimeter-v2-hub, perimeter-v2-proxy, юниты $UNIT_DIR/perimeter-v2-*.service и каталоги $BASE/app, $BASE/runtime, $BASE/caddy, $BASE/bin"
-    [ "$keep_data" = 1 ] && log "данные останутся: $BASE/data" || log "данные удалятся: $BASE/data (реестр сессий, журналы лент, реестр устройств, пароль канала)"
+    log "сухой прогон: остановлю и уберу службы perimeter-v2-host, perimeter-v2-hub, perimeter-v2-proxy, юниты $UNIT_DIR/perimeter-v2-*.service и каталоги $BASE/app, $BASE/runtime, $BASE/caddy, $BASE/bin, файлы Caddyfile и proxy.env"
+    [ "$keep_data" = 1 ] && log "данные останутся: $BASE/data и proxy.extra.env" || log "данные удалятся: $BASE/data (реестр сессий, журналы лент, реестр устройств, пароль канала) и proxy.extra.env"
     return 0
   fi
   for u in $U_PROXY $U_HUB $U_HOST; do sysd disable "$u" >/dev/null 2>&1 || true; sysd stop "$u" >/dev/null 2>&1 || true; done
@@ -692,7 +694,8 @@ cmd_uninstall() {
   sysd daemon-reload
   if [ "$MODE" = user ] && [ -z "$NO_SYSTEMD" ]; then sysd reset-failed >/dev/null 2>&1 || true; fi
   rm -rf "$BASE/app" "$BASE/runtime" "$BASE/caddy" "$BASE/bin" "$BASE/.update" "$BASE/.stage"
-  if [ "$keep_data" = 1 ]; then log "данные оставлены: $BASE/data"; else rm -rf "$BASE/data"; fi
+  rm -f "$BASE/Caddyfile" "$BASE/proxy.env"
+  if [ "$keep_data" = 1 ]; then log "данные оставлены: $BASE/data"; else rm -rf "$BASE/data" "$BASE/proxy.extra.env"; fi
   rmdir "$BASE" 2>/dev/null || true
   log "Perimeter v2 убран с сервера."
   if [ "$MODE" = system ] && getent passwd "$SVC" >/dev/null 2>&1; then log "пользователь службы $SVC оставлен ($SVC_HOME) — если больше не нужен: userdel -r $SVC"; fi

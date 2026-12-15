@@ -5,7 +5,7 @@
 // и вход снаружи → uninstall. Юниты не запускаются systemd (PERIMETER_V2_NO_SYSTEMD=1): их читает этот сценарий.
 // Запуск: npx tsx packages/hub/scripts/e2e-install.ts      (порты 8891/8892/8443, папка в ~/.cache/tmp)
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -160,8 +160,8 @@ try {
   }
   // первая сборка — заодно прод-сборка пульта; дальше пересобираем релиз на ней (код тот же, версия другая)
   const first = await publish('2.0.0-pre.1');
-  mkdirSync(join(T, 'out', 'web-dist'), { recursive: true });
-  spawnSync("cp", ["-R", join(first, "web", "."), join(T, "out", "web-dist")]);
+  // готовый пульт — копией самой папки (не «в папку»): дальше пересборки берут её содержимое
+  cpSync(join(first, 'web'), join(T, 'out', 'web-dist'), { recursive: true });
   check('релиз собран: бандлы, lock, установщик, шаблон прокси, пульт', ['hub.mjs', 'host.mjs', 'pair.mjs', 'update.mjs', 'package-lock.json', 'perimeter-v2-server.sh', 'Caddyfile', 'web/index.html'].every((f) => existsSync(join(first, f))), first);
 
   // шлюз: ходы быстрые, пока сценарий не попросит долгий (проверка «обновление отложено»); счёт ответов — по запросам
@@ -257,7 +257,7 @@ pairChild = pair;
   const pairKv = new Map<string, string>();
   let pairText = '';
   pair.stdout.on('data', (d: Buffer) => { pairText += d.toString(); for (const l of d.toString().split('\n')) { const i = l.indexOf('='); if (i > 0) pairKv.set(l.slice(0, i), l.slice(i + 1)); } });
-  const pairDone = new Promise<number | null>((res) => pair.once('exit', res));
+  const pairDone = new Promise<number | null>((res) => pair.once('close', (code) => res(code))); // close: последние строки вывода приходят после exit
   await until('pair дал ссылку', () => pairKv.has('pair.url') || /error=/.test(pairText), 20_000).catch((e: unknown) => { throw new Error(`${(e as Error).message}; вывод pair: ${pairText.slice(0, 200)}`); });
   const link = parsePairLink(pairKv.get('pair.url') ?? '')!;
   check('perimeter-v2 pair: ссылка с публичным адресом, код сверки', (pairKv.get('pair.url') ?? '').startsWith(`https://${DOMAIN}/pair#p=`) && /^\d{6}$/.test(pairKv.get('pair.code') ?? ''), (pairKv.get('pair.url') ?? pairText).slice(0, 64));
@@ -291,7 +291,9 @@ pairChild = pair;
   check('новее нет, пока на сервере один релиз', /новее нет/.test((await runAsync(SHIM, ['update'], { env: { PERIMETER_RELEASE_API: `${api}/releases` } })).text));
   await publish('2.0.0-pre.2');
   r = await runAsync(SHIM, ['update', '--yes'], { env: { PERIMETER_RELEASE_API: `${api}/releases` } });
-  check('update: скачан новейший релиз, сверен, разложен; current → pre.2, previous → pre.1; юниты переписаны', r.code === 0 && readlink(join(BASE, 'current')) === 'app/2.0.0-pre.2' && readlink(join(BASE, 'previous')) === 'app/2.0.0-pre.1' && unit('perimeter-v2-hub')?.env['PERIMETER_VERSION'] === '2.0.0-pre.2' && existsSync(join(BASE, 'app/2.0.0-pre.2/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude')) && existsSync(join(BASE, 'app/2.0.0-pre.2/web/index.html')) && !existsSync(join(BASE, '.update')), r.text.trim().split('\n').slice(-2).join(' | ').slice(0, 200));
+  const webDir = join(BASE, 'app/2.0.0-pre.2/web');
+  const upd = { code: r.code, current: readlink(join(BASE, 'current')), previous: readlink(join(BASE, 'previous')), ver: unit('perimeter-v2-hub')?.env['PERIMETER_VERSION'], claude: existsSync(join(BASE, 'app/2.0.0-pre.2/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude')), web: existsSync(join(webDir, 'index.html')), webFiles: existsSync(webDir) ? readdirSync(webDir).slice(0, 4).join(',') : '-', stage: existsSync(join(BASE, '.update')) };
+  check('update: скачан новейший релиз, сверен, разложен; current → pre.2, previous → pre.1; юниты переписаны', upd.code === 0 && upd.current === 'app/2.0.0-pre.2' && upd.previous === 'app/2.0.0-pre.1' && upd.ver === '2.0.0-pre.2' && upd.claude && upd.web && !upd.stage, `${JSON.stringify(upd)} ${r.text.trim().split('\n').slice(-1).join('')}`.slice(0, 300));
   up('perimeter-v2-host');
   up('perimeter-v2-hub');
   await until('хаб pre.2', async () => (await hello())?.version === '2.0.0-pre.2', 40_000);

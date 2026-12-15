@@ -122,7 +122,7 @@ try {
   check('юниты системные: User=служебный пользователь, свои Node и бандлы, старт с multi-user.target, аккаунт — drop-in', !!host && !!hub && /^User=pv2e2e$/m.test(host) && /^ExecStart=.*\/current\/node\/bin\/node .*\/current\/host\.mjs$/m.test(host) && /^User=pv2e2e$/m.test(hub) && /^After=perimeter-v2-host\.service /m.test(hub) && /^WantedBy=multi-user\.target$/m.test(host) && unitEnv(hub, 'PERIMETER_VERSION') === '2.0.0-pre.1' && readFileSync(join(SYS, `${U.host}.service.d`, '90-account.conf'), 'utf8').includes('EnvironmentFile=/home/pv2e2e/.perimeter-v2/data/account.env'), [host, hub].map((t) => (t ?? '').split('\n').filter((l) => /^(User|ExecStart|After|WantedBy)=/.test(l)).join('; ')).join(' || ').slice(0, 260));
   check('прокси без домена не пишется, публичного адреса у хаба нет', unit(U.proxy) === null && unitEnv(hub, 'PERIMETER_PUBLIC_ORIGIN') === undefined);
   check('службы включены и работают от имени пользователя службы', [U.host, U.hub].every((u) => enabled(u) === 'enabled' && active(u) === 'active') && [U.host, U.hub].every((u) => spawnSync('ps', ['-o', 'user=', '-p', sudo(['systemctl', 'show', '-p', 'MainPID', '--value', u]).text.trim()]).stdout.toString().trim() === SVC), [U.host, U.hub].map((u) => `${u}: ${enabled(u)}/${active(u)}`).join(' '));
-  check('хаб на 127.0.0.1 отвечает версией релиза, порты только локальные', hello()?.version === '2.0.0-pre.1' && !spawnSync('ss', ['-ltn', 'sport = :8792']).stdout.toString().includes('0.0.0.0') && !spawnSync('ss', ['-ltn', 'sport = :8792']).stdout.toString().includes('[::]:'), ss8792());
+  check('хаб на 127.0.0.1 отвечает версией релиза, порты хоста и хаба только локальные', hello()?.version === '2.0.0-pre.1' && [8791, HUB_PORT].every((port) => listening(port).length > 0 && listening(port).every((a) => /^(127\.0\.0\.1|\[::1\]):\d+$/.test(a))), `8791: ${listening(8791).join(',') || '-'} · 8792: ${listening(HUB_PORT).join(',') || '-'}`);
   r = shim('status');
   const st = kv(r.text);
   check('perimeter-v2 status от root: системный режим, пользователь службы, версия, службы активны', r.code === 0 && st.get('mode') === 'system' && st.get('ssh_user') === 'root' && st.get('svc_user') === SVC && st.get('running') === '2.0.0-pre.1' && st.get('active_hub') === 'active' && st.get('active_host') === 'active' && st.get('unit_perimeter-v2-proxy') === 'no' && st.get('autoupdate') === 'off', tail(r.text, 16).slice(0, 260));
@@ -162,7 +162,8 @@ try {
   let pairText = '';
   pair.stdout!.on('data', (d: Buffer) => { pairText += d.toString(); for (const l of d.toString().split('\n')) { const i = l.indexOf('='); if (i > 0) pairKv.set(l.slice(0, i), l.slice(i + 1)); } });
   pair.stderr!.on('data', (d: Buffer) => { pairText += d.toString(); });
-  const pairDone = new Promise<number | null>((res) => pair.once('exit', res));
+  // «close», а не «exit»: последние строки вывода приходят в поток после exit
+  const pairDone = new Promise<number | null>((res) => pair.once('close', (code) => res(code)));
   await until('pair дал ссылку', () => pairKv.has('pair.url') || /error=/.test(pairText), 30_000).catch((e: unknown) => { throw new Error(`${(e as Error).message}; вывод pair: ${pairText.slice(0, 240)}`); });
   const ticket = parsePairLink(pairKv.get('pair.url') ?? '')!;
   check('perimeter-v2 pair от root: ссылка и код', pairKv.get('pair.url')?.startsWith(`https://${DOMAIN}/pair#p=`) === true && /^\d{6}$/.test(pairKv.get('pair.code') ?? ''), (pairKv.get('pair.code') ?? pairText).slice(0, 80));
@@ -178,7 +179,9 @@ try {
   check('внешнее устройство присоединилось по ссылке из терминала (через прокси и TLS)', (await joined)['ok'] === true);
   const pairCode = await pairDone;
   r = shim('devices', '--json');
-  check('подтверждено из терминала: устройство в реестре (файл пользователя службы, 0600), в списке с платформой', pairCode === 0 && pairKv.get('pair.done') === 'ok' && kv(r.text).get('devices.count') === '1' && (kv(r.text).get('device') ?? '').includes('iOS · Safari') && owner(`${BASE}/data/devices.json`) === SVC && sudo(['stat', '-c', '%a', `${BASE}/data/devices.json`]).text.trim() === '600', tail(r.text, 2));
+  const regFile = `${BASE}/data/devices.json`;
+  const pc = { code: pairCode, done: pairKv.get('pair.done'), origin: pairKv.get('pair.origin'), count: kv(r.text).get('devices.count'), platform: (kv(r.text).get('device') ?? '').includes('iOS · Safari'), reg: `${owner(regFile)}:${sudo(['stat', '-c', '%a', regFile]).text.trim()}` };
+  check('подтверждено из терминала: устройство в реестре (файл пользователя службы, 0600), в списке с платформой', pc.code === 0 && pc.done === 'ok' && pc.origin === `https://${DOMAIN}` && pc.count === '1' && pc.platform && pc.reg === `${SVC}:600`, JSON.stringify(pc).slice(0, 260));
   external.close();
 
   // ─── новая версия и откат: обе установки с тем же доменом, данные и реестр на месте ───
@@ -222,4 +225,5 @@ for (const [name, ok, info] of results) if (!ok) console.log(`   ✗ ${name}${in
 console.log(`папка прогона удалена: ${T}`);
 process.exit(results.every((x) => x[1]) ? 0 : 1);
 
-function ss8792(): string { try { return spawnSync('ss', ['-ltn', 'sport = :8792']).stdout.toString().trim().split('\n').slice(1).map((l) => l.trim().split(/\s+/)[3]).join(','); } catch { return ''; } }
+/** Кто слушает порт: столбец «Local Address:Port» (заголовок прочь). */
+function listening(port: number): string[] { return spawnSync('ss', ['-ltn', `sport = :${port}`]).stdout.toString().trim().split('\n').slice(1).map((l) => l.trim().split(/\s+/)[3] ?? ''); }
