@@ -180,6 +180,8 @@ try {
   const pairCode = await pairDone;
   r = shim('devices', '--json');
   const regFile = `${BASE}/data/devices.json`;
+  // хаб сливает записи реестра на диск окном коалесценции (200 мс) — ждём файл, а не ловим момент
+  await until('реестр устройств записан на диск', () => there('-f', regFile), 10_000).catch(() => undefined);
   const pc = { code: pairCode, done: pairKv.get('pair.done'), origin: pairKv.get('pair.origin'), count: kv(r.text).get('devices.count'), platform: (kv(r.text).get('device') ?? '').includes('iOS · Safari'), reg: `${owner(regFile)}:${sudo(['stat', '-c', '%a', regFile]).text.trim()}` };
   check('подтверждено из терминала: устройство в реестре (файл пользователя службы, 0600), в списке с платформой', pc.code === 0 && pc.done === 'ok' && pc.origin === `https://${DOMAIN}` && pc.count === '1' && pc.platform && pc.reg === `${SVC}:600`, JSON.stringify(pc).slice(0, 260));
   external.close();
