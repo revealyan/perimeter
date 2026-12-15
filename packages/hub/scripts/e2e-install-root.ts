@@ -101,9 +101,9 @@ const installer = (stage: string, domain: string, envfile = '-'): { code: number
 const shim = (...args: string[]): { code: number | null; text: string } => sudo([SHIM, ...args]);
 
 try {
+  // предыдущий прогон (пользовательский — в том же задании release-v2) глушит свой прокси на 8443: даём порту освободиться
   for (const port of [8791, HUB_PORT, HTTPS_PORT]) {
-    const busyPort = spawnSync('ss', ['-ltn', `sport = :${port}`]).stdout.toString().trim().split('\n').length > 1;
-    if (busyPort) throw new Error(`порт ${port} занят — на машине уже что-то работает (остановить по PID: ss -ltnp | grep ":${port} ")`);
+    await until(`порт ${port} свободен`, () => listening(port).length === 0, 30_000).catch(() => { throw new Error(`порт ${port} занят — на машине уже что-то работает (остановить по PID: ss -ltnp | grep ":${port} ")`); });
   }
   // остатки прошлого неудачного прогона на этой же машине: убрать тем, что уже стоит
   if (there('-x', SHIM) || foreign) { sudo(['systemctl', 'disable', '--now', 'perimeter-v2-host.service', 'perimeter-v2-hub.service', 'perimeter-v2-proxy.service', 'perimeter-v2-update.timer']); if (there('-x', SHIM)) shim('uninstall', '0', '0'); }
