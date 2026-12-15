@@ -161,7 +161,7 @@ try {
   // первая сборка — заодно прод-сборка пульта; дальше пересобираем релиз на ней (код тот же, версия другая)
   const first = await publish('2.0.0-pre.1');
   mkdirSync(join(T, 'out', 'web-dist'), { recursive: true });
-  spawnSync('cp', ['-R', join(first, 'web'), join(T, 'out', 'web-dist')]);
+  spawnSync("cp", ["-R", join(first, "web", "."), join(T, "out", "web-dist")]);
   check('релиз собран: бандлы, lock, установщик, шаблон прокси, пульт', ['hub.mjs', 'host.mjs', 'pair.mjs', 'update.mjs', 'package-lock.json', 'perimeter-v2-server.sh', 'Caddyfile', 'web/index.html'].every((f) => existsSync(join(first, f))), first);
 
   // шлюз: ходы быстрые, пока сценарий не попросит долгий (проверка «обновление отложено»); счёт ответов — по запросам
@@ -291,7 +291,7 @@ pairChild = pair;
   check('новее нет, пока на сервере один релиз', /новее нет/.test((await runAsync(SHIM, ['update'], { env: { PERIMETER_RELEASE_API: `${api}/releases` } })).text));
   await publish('2.0.0-pre.2');
   r = await runAsync(SHIM, ['update', '--yes'], { env: { PERIMETER_RELEASE_API: `${api}/releases` } });
-  check('update: скачан новейший релиз, сверен, разложен; current → pre.2, previous → pre.1; юниты переписаны', r.code === 0 && readlink(join(BASE, 'current')) === 'app/2.0.0-pre.2' && readlink(join(BASE, 'previous')) === 'app/2.0.0-pre.1' && unit('perimeter-v2-hub')?.env['PERIMETER_VERSION'] === '2.0.0-pre.2' && existsSync(join(BASE, 'app/2.0.0-pre.2/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude')) && !existsSync(join(BASE, '.update')), r.text.trim().split('\n').slice(-2).join(' | ').slice(0, 200));
+  check('update: скачан новейший релиз, сверен, разложен; current → pre.2, previous → pre.1; юниты переписаны', r.code === 0 && readlink(join(BASE, 'current')) === 'app/2.0.0-pre.2' && readlink(join(BASE, 'previous')) === 'app/2.0.0-pre.1' && unit('perimeter-v2-hub')?.env['PERIMETER_VERSION'] === '2.0.0-pre.2' && existsSync(join(BASE, 'app/2.0.0-pre.2/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude')) && existsSync(join(BASE, 'app/2.0.0-pre.2/web/index.html')) && !existsSync(join(BASE, '.update')), r.text.trim().split('\n').slice(-2).join(' | ').slice(0, 200));
   up('perimeter-v2-host');
   up('perimeter-v2-hub');
   await until('хаб pre.2', async () => (await hello())?.version === '2.0.0-pre.2', 40_000);

@@ -58,6 +58,11 @@ setup() {
   else
     MODE=user
     SVC=$(id -un)
+    # на сервере стоит системная установка — командует ею root (sudo), а не пользователь службы или ssh-пользователь
+    if [ -f /etc/systemd/system/$U_HOST.service ]; then
+      hint_home=$(sed -n 's/^WorkingDirectory=//p' /etc/systemd/system/$U_HOST.service 2>/dev/null | head -n 1 || true)
+      fail "Perimeter v2 на этом сервере — системные службы (/etc/systemd/system/$U_HOST.service); команда — от root: sudo ${hint_home:-~}/$BASE_NAME/bin/perimeter-v2 ${cmd_name:-status}"
+    fi
     if [ -n "${1:-}" ] && [ "$1" != - ] && [ "$1" != "$SVC" ]; then
       fail "вход не под root: служба работает только под $SVC, а не под $1"
     fi
@@ -163,6 +168,8 @@ domain_current() {
 lock() {
   if [ "${LOCK_HELD:-}" = 1 ]; then return 0; fi
   mkdir -p "$BASE"
+  # каталог — пользователя службы: подготовку версии и данные пишет он, root раскладывает только ссылки и юниты
+  if [ "$MODE" = system ]; then chown "$SVC:" "$BASE"; fi
   if ! mkdir "$BASE/.lock" 2>/dev/null; then
     if [ -n "$(find "$BASE/.lock" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
       rmdir "$BASE/.lock"; mkdir "$BASE/.lock"
@@ -528,7 +535,14 @@ cmd_install() {
   else
     # установка и подготовка — от имени пользователя службы; переключение и юниты — от того, кто запустил
     if [ "$MODE" = system ]; then
-      PERIMETER_CADDY_TGZ=${PERIMETER_CADDY_TGZ:-} as_svc sh "$stage/perimeter-v2-server.sh" prepare "$stage"
+      # сцена релиза пользователю службы может быть нечитаема (загрузчик кладёт её в /tmp с правами root, или /root):
+      # работаем с копией в его каталоге; архив прокси (стенд) — туда же
+      rm -rf "$BASE/.stage"
+      cp -R "$stage" "$BASE/.stage"
+      if [ -n "${PERIMETER_CADDY_TGZ:-}" ] && [ -f "$PERIMETER_CADDY_TGZ" ]; then cp "$PERIMETER_CADDY_TGZ" "$BASE/.stage/caddy.tgz"; PERIMETER_CADDY_TGZ=$BASE/.stage/caddy.tgz; fi
+      chown -R "$SVC:" "$BASE/.stage"
+      PERIMETER_CADDY_TGZ=${PERIMETER_CADDY_TGZ:-} as_svc sh "$BASE/.stage/perimeter-v2-server.sh" prepare "$BASE/.stage"
+      rm -rf "$BASE/.stage"
     else
       cmd_prepare "$stage"
     fi
@@ -677,12 +691,14 @@ cmd_uninstall() {
   rm -rf "$UNIT_DIR/perimeter-v2-host.service.d"
   sysd daemon-reload
   if [ "$MODE" = user ] && [ -z "$NO_SYSTEMD" ]; then sysd reset-failed >/dev/null 2>&1 || true; fi
-  rm -rf "$BASE/app" "$BASE/runtime" "$BASE/caddy" "$BASE/bin" "$BASE/.update"
+  rm -rf "$BASE/app" "$BASE/runtime" "$BASE/caddy" "$BASE/bin" "$BASE/.update" "$BASE/.stage"
   if [ "$keep_data" = 1 ]; then log "данные оставлены: $BASE/data"; else rm -rf "$BASE/data"; fi
   rmdir "$BASE" 2>/dev/null || true
   log "Perimeter v2 убран с сервера."
+  if [ "$MODE" = system ] && getent passwd "$SVC" >/dev/null 2>&1; then log "пользователь службы $SVC оставлен ($SVC_HOME) — если больше не нужен: userdel -r $SVC"; fi
 }
 
+cmd_name=${1:-}
 case ${1:-} in
   status) shift; cmd_status "$@" ;;
   prepare) shift; cmd_prepare "$@" ;;

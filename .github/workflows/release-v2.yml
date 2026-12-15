@@ -39,6 +39,8 @@ jobs:
           ls -la dist
       - name: Живой прогон установщика на собранном релизе
         run: npx tsx packages/hub/scripts/e2e-install.ts
+      - name: Живой прогон установщика под root и systemd (служебный пользователь, системные юниты, прокси с песочницей)
+        run: REQUIRE_ROOT_E2E=1 npx tsx packages/hub/scripts/e2e-install-root.ts
       - uses: actions/upload-artifact@v4
         with:
           name: v2
