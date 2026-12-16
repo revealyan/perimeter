@@ -7,9 +7,9 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Cdp, chromiumArgs, explainLaunchError, findChromium } from '../../../packages/supervisor/src/panels/rbrowser.js';
 
-const ORIGIN = process.argv[2] ?? 'https://perimeter.185.119.17.62.sslip.io';
+const ORIGIN = process.argv[2] ?? 'https://3ae5d1.185.119.17.62.sslip.io';
 const SSH_TARGET = process.argv[3] ?? 'root@185.119.17.62';
-const SHIM = '/home/perimeter/.perimeter-v2/bin/perimeter-v2';
+const SHIM = '/home/perimeterv2/.perimeter-v2/bin/perimeter-v2';
 const OUT = join(homedir(), '.cache/tmp/perimeter-stand/phone');
 const PHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
 type InPage = (...args: never[]) => unknown;
