@@ -20,3 +20,8 @@ docs/design/redesign/src/mix.html
 .perimeter/
 .cache/
 __pycache__/
+
+# iOS-оболочка: сборка CI и xtool
+apps/ios/PerimeterShell/build/
+apps/ios/PerimeterShell/.build/
+apps/web/node_modules/.cache/
