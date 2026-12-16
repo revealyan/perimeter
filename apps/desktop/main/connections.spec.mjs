@@ -14,13 +14,26 @@ const dirs = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'cc-conn-')); dirs.push(d); return d; };
 
+describe('Perimeter v2 в подключении: что стоит на сервере и публичный адрес', () => {
+  it('product v2 → порт хаба 8792, бета → 8790; публичный адрес хранится, мусор в product отклоняется', () => {
+    expect(normalizeConnection({ id: 'b', host: 'h', user: 'u', localPort: 8801, product: 'v2', publicDomain: 'ab.cd.sslip.io' })).toMatchObject({ product: 'v2', remotePort: 8792, publicDomain: 'ab.cd.sslip.io' });
+    expect(normalizeConnection({ id: 'c', host: 'h', user: 'u', localPort: 8802 })).toMatchObject({ product: 'beta', remotePort: 8790 });
+    expect(normalizeConnection({ id: 'd', host: 'h', user: 'u', localPort: 8803, product: 'x' })).toMatchObject({ product: 'beta' });
+    expect(normalizeConnection({ id: 'e', host: 'h', user: 'u', localPort: 8804, publicDomain: '  ' })).not.toHaveProperty('publicDomain');
+    expect(() => validateInput({ name: 'n', host: 'h', user: 'u', product: 'v3' })).toThrow('v2 или supervisor');
+    expect(validateInput({ name: 'n', host: 'h', user: 'u', publicDomain: 'perimeter.example.com' }).publicDomain).toBe('perimeter.example.com');
+    expect(() => validateInput({ name: 'n', host: 'h', user: 'u', publicDomain: 'https://perimeter.example.com' })).toThrow('без схемы');
+    expect(() => validateInput({ name: 'n', host: 'h', user: 'u', publicDomain: 'a b' })).toThrow();
+  });
+});
+
 describe('миграция и чтение connections.json', () => {
   it('нет connections.json, есть tunnel.json — подключение «vps» на 8790, файл записан, tunnel.json цел', () => {
     const d = tmp();
     writeFileSync(join(d, 'tunnel.json'), JSON.stringify({ host: '198.51.100.32', port: 22, user: 'root', localPort: 8790, remoteHost: '127.0.0.1', remotePort: 8790 }));
     const r = loadConnections(d);
     expect(r.migrated).toBe(true);
-    expect(r.list).toEqual([{ id: 'vps', name: 'VPS', host: '198.51.100.32', port: 22, user: 'root', remotePort: 8790, localPort: 8790, enabled: true, transport: 'tcp' }]);
+    expect(r.list).toEqual([{ id: 'vps', name: 'VPS', host: '198.51.100.32', port: 22, product: 'beta', user: 'root', remotePort: 8790, localPort: 8790, enabled: true, transport: 'tcp' }]);
     expect(JSON.parse(readFileSync(join(d, 'connections.json'), 'utf8')).connections[0].id).toBe('vps');
     expect(existsSync(join(d, 'tunnel.json'))).toBe(true);
     // второй запуск — уже из connections.json
@@ -46,7 +59,7 @@ describe('миграция и чтение connections.json', () => {
       { id: 'b', host: '', user: 'u', localPort: 8802 },
       'мусор',
     ] }));
-    expect(loadConnections(d).list).toEqual([{ id: 'a', name: 'h1', host: 'h1', port: 22, user: 'u', remotePort: 8790, localPort: 8800, enabled: true, transport: 'tcp' }]);
+    expect(loadConnections(d).list).toEqual([{ id: 'a', name: 'h1', host: 'h1', port: 22, product: 'beta', user: 'u', remotePort: 8790, localPort: 8800, enabled: true, transport: 'tcp' }]);
   });
 });
 

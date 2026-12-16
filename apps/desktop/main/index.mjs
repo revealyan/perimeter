@@ -1,13 +1,15 @@
 // Electron-оболочка: окно + подключения VPS (у каждого свой встроенный SSH-туннель) + локальный supervisor.
 // Логика — в рендерере (React); supervisor-соединение рендерер тянет сам на 127.0.0.1:<localPort подключения>.
-import { app, BrowserWindow, Notification, clipboard, dialog, ipcMain, powerMonitor, powerSaveBlocker, shell } from 'electron';
+import { app, BrowserWindow, Notification, clipboard, dialog, ipcMain, powerMonitor, powerSaveBlocker, protocol, session, shell } from 'electron';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { Tunnel, testConnection } from './tunnel.mjs';
 import { ConnectionManager, migrateClientDir, validateInput } from './connections.mjs';
 import { ServerInstaller } from './server-install.mjs';
+import { V2ServerInstaller, cleanDomain, sslipDomain } from './server-install-v2.mjs';
 import { ensureLocalServer, localSupervisorEnv } from './local-server.mjs';
 import { installKeyWithPassword, keysDir } from './ssh-keys.mjs';
 import { LocalSupervisor } from './local-sup.mjs';
@@ -33,6 +35,13 @@ const resourcesDir = DIST === 'packaged' ? process.resourcesPath : join(import.m
 if (shipped) process.env.PERIMETER_SERVER_BUNDLE = join(resourcesDir, 'app-server');
 
 const devUrl = process.env.PERIMETER_DEV_URL ?? 'http://localhost:5173';
+
+// Пульт v2 (apps/web) в окне приложения: готовая сборка едет в resources/web, в разработке — apps/web/dist;
+// отдаётся схемой app://perimeter (статика с правильными типами, https-подобное доверенное окружение — WebCrypto и
+// IndexedDB ключа устройства работают), хаб — через ssh-туннель подключения (?live=ws://127.0.0.1:<порт>).
+const webDir = DIST === 'packaged' ? join(process.resourcesPath, 'web') : DIST === 'npm' ? join(resourcesDir, 'web') : join(import.meta.dirname, '..', '..', 'web', 'dist');
+protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.webmanifest': 'application/manifest+json', '.webp': 'image/webp', '.wasm': 'application/wasm' };
 
 // Профиль приложения назывался «@codecode» до переименования (Electron берёт имя пакета): первого запуска
 // под новым именем переносим старую папку целиком — настройки интерфейса, localStorage и кэш не теряются
@@ -139,7 +148,8 @@ const conns = new ConnectionManager({
   onFrameClose: (connId) => send('perimeter:transport-close', { connId }),
   onChange: (list) => {
     send('perimeter:connections', list);
-    serverAuto?.onConnections(list);
+    // автообновление supervisor'а беты — только для серверов беты (v2 обновляется сам, таймером на сервере)
+    serverAuto?.onConnections(list.filter((c) => c.product !== 'v2'));
     const f = conns.first();
     const raw = !f ? 'нет конфига' : !f.conn.enabled ? 'down' : f.raw || 'connecting';
     if (raw !== tunnelStatus) {
@@ -164,6 +174,8 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       preload: preloadPath(import.meta.url),
+      // пульт v2 в окне — <webview> со схемой app://perimeter (без nodeIntegration, свой раздел хранения)
+      webviewTag: true,
     },
   });
   // новые окна (ссылки с target=_blank, всплывающие окна превью) — во внешний браузер, не окном Electron без защиты
@@ -349,6 +361,70 @@ ipcMain.handle('perimeter:server-packages', async (_e, arg) => {
   if (pkgs.length === 0) return { ok: false, message: 'нечего ставить' };
   try { return await installer.packages(connOf(id), pkgs, logTo(id)); } catch (e) { return { ok: false, message: e.message }; }
 });
+// ─── Perimeter v2 на сервере: установка одной командой, публичный доступ, спаривание по QR, уход ──────────────
+const installer2 = new V2ServerInstaller();
+/** id подключения → идущее спаривание { handle, done } — подтверждение и отмена приходят из окна */
+const pairings = new Map();
+ipcMain.handle('perimeter:v2-status', async (_e, id) => {
+  try { return await installer2.status(connOf(id)); } catch (e) { return { ok: false, message: e.message }; }
+});
+ipcMain.handle('perimeter:v2-install', async (_e, arg) => {
+  const id = String(arg?.id ?? '');
+  try {
+    // пользователь службы (вход под root / sudo) и публичный адрес запоминаются в подключении — статус и спаривание их берут
+    if (arg?.serviceUser !== undefined) await conns.update(id, { serviceUser: String(arg.serviceUser) });
+    const cur = connOf(id);
+    const domain = arg?.sslip === true ? (cur.publicDomain || sslipDomain(cur.host)) : cleanDomain(arg?.domain);
+    const r = await installer2.install({ ...cur, serviceUser: arg?.serviceUser !== undefined ? String(arg.serviceUser) : cur.serviceUser }, { domain, envText: arg?.envText }, logTo(id));
+    if (r.ok && domain && domain !== cur.publicDomain) await conns.update(id, { publicDomain: domain });
+    return { ...r, domain };
+  } catch (e) { return { ok: false, message: e.message }; }
+});
+ipcMain.handle('perimeter:v2-sslip', async (_e, id) => {
+  const cur = connOf(String(id ?? ''));
+  return { domain: cur?.publicDomain || sslipDomain(cur?.host) };
+});
+ipcMain.handle('perimeter:v2-pair-start', async (_e, arg) => {
+  const id = String(arg?.id ?? '');
+  try {
+    pairings.get(id)?.handle.close();
+    pairings.delete(id);
+    const r = await installer2.pair(connOf(id), { name: arg?.name, onEvent: (ev) => send('perimeter:v2-pair', { connId: id, ...ev }) });
+    if (!r.ok) return r;
+    pairings.set(id, r);
+    r.done.finally(() => { if (pairings.get(id) === r) pairings.delete(id); });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: e.message }; }
+});
+ipcMain.handle('perimeter:v2-pair-confirm', async (_e, id) => {
+  const p = pairings.get(String(id ?? ''));
+  if (!p) return { ok: false, message: 'спаривание не идёт' };
+  p.handle.confirm();
+  return { ok: true };
+});
+ipcMain.handle('perimeter:v2-pair-cancel', async (_e, id) => {
+  const p = pairings.get(String(id ?? ''));
+  if (!p) return { ok: false, message: 'спаривание не идёт' };
+  p.handle.cancel();
+  return { ok: true };
+});
+ipcMain.handle('perimeter:v2-devices', async (_e, id) => {
+  try { return await installer2.devices(connOf(id)); } catch (e) { return { ok: false, message: e.message }; }
+});
+ipcMain.handle('perimeter:v2-revoke', async (_e, arg) => {
+  try { return await installer2.revoke(connOf(String(arg?.id ?? '')), arg?.deviceId); } catch (e) { return { ok: false, message: e.message }; }
+});
+ipcMain.handle('perimeter:v2-uninstall-plan', async (_e, id) => {
+  try { return await installer2.uninstallPlan(connOf(id)); } catch (e) { return { ok: false, message: e.message }; }
+});
+ipcMain.handle('perimeter:v2-uninstall', async (_e, arg) => {
+  const id = String(arg?.id ?? '');
+  try {
+    const r = await installer2.uninstall(connOf(id), { keepData: arg?.keepData === true }, logTo(id));
+    if (r.ok) await conns.update(id, { publicDomain: '' });
+    return r;
+  } catch (e) { return { ok: false, message: e.message }; }
+});
 // хост первого VPS для ссылок «Открыть в VS Code (Remote SSH)» — без ключей и прочих секретов
 ipcMain.handle('perimeter:tunnel-info', () => {
   const f = conns.first();
@@ -391,7 +467,27 @@ ipcMain.handle('perimeter:update-state', () => appUpdater.state);
 ipcMain.handle('perimeter:update-check', () => appUpdater.check());
 ipcMain.handle('perimeter:update-install', () => appUpdater.install());
 
+// app://perimeter/<путь> → файл из сборки пульта (спа: неизвестный путь — index.html); выхода за папку нет.
+// Обработчик — на каждую сессию: webview пульта живёт в своём разделе хранения (partition), это другая сессия.
+const serveWeb = async (req) => {
+  try {
+    const u = new URL(req.url);
+    if (u.host !== 'perimeter') return new Response('not found', { status: 404 });
+    let p = decodeURIComponent(u.pathname);
+    if (p === '/' || p === '') p = '/index.html';
+    let file = join(webDir, p);
+    if (!file.startsWith(join(webDir))) return new Response('forbidden', { status: 403 });
+    if (!existsSync(file) || file.endsWith('/')) file = join(webDir, 'index.html');
+    const ext = file.slice(file.lastIndexOf('.'));
+    return new Response(await readFile(file), { headers: { 'Content-Type': MIME[ext] ?? 'application/octet-stream', 'Cache-Control': 'no-cache' } });
+  } catch {
+    return new Response('bad request', { status: 400 });
+  }
+};
+const registerWeb = (ses) => { try { ses.protocol.handle('app', serveWeb); } catch { /* схема уже зарегистрирована в этой сессии */ } };
+app.on('session-created', registerWeb);
 app.whenReady().then(() => {
+  registerWeb(session.defaultSession);
   createWindow();
   appUpdater.start();
   // после сна ноутбука сеть другая, а ssh-сессии этого не знают (могут висеть зомби до таймаута keepalive):

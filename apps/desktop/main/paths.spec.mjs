@@ -44,7 +44,7 @@ describe('пути в main', () => {
   it('preload в окне — через preloadPath; `.pathname` у URL файла больше не используется', () => {
     const index = read('./index.mjs');
     expect(index).toContain('preload: preloadPath(import.meta.url)');
-    expect(index).not.toMatch(/\.pathname\b/);
+    expect(index).not.toMatch(/pathToFileURL\([^)]*\)\.pathname/) // .pathname у URL файла — нельзя; у app:// — можно (схема пульта v2);
     expect(existsSync(preloadPath(new URL('./index.mjs', import.meta.url).href))).toBe(true); // preload.mjs лежит рядом с index.mjs
   });
 });

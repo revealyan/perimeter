@@ -151,6 +151,44 @@ contextBridge.exposeInMainWorld('perimeterIPC', {
     ipcRenderer.on('perimeter:server-log', h);
     return () => ipcRenderer.removeListener('perimeter:server-log', h);
   },
+  // ─── Perimeter v2 на сервере: установка одной командой, публичный адрес, спаривание по QR, устройства, уход ───
+  v2Status(connId) {
+    return ipcRenderer.invoke('perimeter:v2-status', connId);
+  },
+  /** domain — свой домен; sslip: true — автоматический <имя>.<адрес>.sslip.io; envText — окружение аккаунта Claude */
+  v2Install(connId, opts) {
+    return ipcRenderer.invoke('perimeter:v2-install', { id: connId, ...(opts ?? {}) });
+  },
+  v2SslipDomain(connId) {
+    return ipcRenderer.invoke('perimeter:v2-sslip', connId);
+  },
+  v2PairStart(connId, name) {
+    return ipcRenderer.invoke('perimeter:v2-pair-start', { id: connId, name });
+  },
+  v2PairConfirm(connId) {
+    return ipcRenderer.invoke('perimeter:v2-pair-confirm', connId);
+  },
+  v2PairCancel(connId) {
+    return ipcRenderer.invoke('perimeter:v2-pair-cancel', connId);
+  },
+  /** ход спаривания: ticket (ссылка и код) → joined (устройство ждёт подтверждения) → done | failed */
+  onV2Pair(cb) {
+    const h = (_e, ev) => cb(ev);
+    ipcRenderer.on('perimeter:v2-pair', h);
+    return () => ipcRenderer.removeListener('perimeter:v2-pair', h);
+  },
+  v2Devices(connId) {
+    return ipcRenderer.invoke('perimeter:v2-devices', connId);
+  },
+  v2Revoke(connId, deviceId) {
+    return ipcRenderer.invoke('perimeter:v2-revoke', { id: connId, deviceId });
+  },
+  v2UninstallPlan(connId) {
+    return ipcRenderer.invoke('perimeter:v2-uninstall-plan', connId);
+  },
+  v2Uninstall(connId, opts) {
+    return ipcRenderer.invoke('perimeter:v2-uninstall', { id: connId, ...(opts ?? {}) });
+  },
   tunnelInfo() {
     return ipcRenderer.invoke('perimeter:tunnel-info');
   },

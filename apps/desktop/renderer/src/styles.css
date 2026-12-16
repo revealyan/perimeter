@@ -1772,3 +1772,31 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .sv-step.is-wait .sv-step-body b { color: var(--fg-2); }
 .sv-new-side { display: flex; flex-direction: column; gap: 10px; }
 .sv-new-actions { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); }
+
+/* ─── Perimeter v2: пульт в рабочей области, сервер v2 в настройках, спаривание по QR ─── */
+.v2-work { flex-direction: column; }
+.v2bar { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--panel); flex: none; }
+.v2bar-name { font-weight: 600; }
+.v2bar-env { background: var(--surface); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font: inherit; font-weight: 600; max-width: 220px; }
+.v2-webview { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; display: none; }
+.v2-webview.is-ready { display: flex; }
+.v2-hint { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.sv2-services { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.sv2-service { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: var(--fs-sm); }
+.sv2-card .ui-h { justify-content: flex-start; }
+.sv2-url { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--fg-2); text-decoration: none; width: fit-content; word-break: break-all; }
+.sv2-url:hover { text-decoration: underline; }
+.sv2-domain { flex: 1; min-width: 0; }
+.sv2-device { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.sv2-device-body { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.sv2-device-id { font-size: var(--fs-xs); }
+.sv2-uninstall { border-color: var(--line-strong); }
+.pairv2 { width: 560px; }
+.pairv2-body { display: grid; grid-template-columns: 212px 1fr; gap: 16px; align-items: start; }
+.pairv2-qr { background: #fff; border-radius: 12px; padding: 6px; width: fit-content; }
+.pairv2-qr .qr { display: block; }
+.pairv2-side { display: flex; flex-direction: column; gap: 8px; }
+.pairv2-side p { margin: 0; }
+.pairv2-code { font-size: 28px; letter-spacing: 0.12em; font-weight: 700; padding: 6px 10px; border: 1px dashed var(--line-strong); border-radius: 8px; text-align: center; }
+.pairv2-joined { display: flex; align-items: center; gap: 6px; }
+.pairv2 .modal-title { display: flex; align-items: center; gap: 8px; }

@@ -202,10 +202,13 @@ function EnvOffline({ env, client, localSup, named }: { env: EnvId; client: Supe
     ? `${who}supervisor: ${localSup}`
     : client.status === 'connecting'
       ? `${who}подключаемся…`
+      : connections.get(env)?.product === 'v2' ? `${who}Perimeter v2 — пульт открывается в рабочей области`
       : isRemote(env) ? `${who}нет связи — сессии на сервере продолжают работать` : `${who}нет связи с локальным supervisor`;
   // ставится/стартует — кнопки бесполезны (и мигали рядом с ходом установки): видна только строка хода
   const busy = env === 'local' && localSupBusy(localSup);
   const canStart = env === 'local' && ipc !== undefined && localSup !== 'запущен' && !busy;
+  // сервер Perimeter v2 не ходит по протоколу беты — его показывает пульт v2 в рабочей области, тут — только подсказка
+  if (connections.get(env)?.product === 'v2') return <div className="env-offline" role="status"><span className="dim env-off">Perimeter v2 — пульт в рабочей области</span></div>;
   return (
     <div className="env-offline" role="status">
       {/* текст переносится: ход установки длинный («… · 45 из 153 МБ») */}

@@ -34,6 +34,7 @@ import { notifications } from './notifications';
 import { useUpdate } from './lib/useUpdate';
 import { SessionSearch } from './components/SessionSearch';
 import { AddAccountDialog } from './components/AddAccountDialog';
+import { V2Console } from './components/V2Console';
 
 const PANEL_KEY = 'perimeter:panel';
 
@@ -252,7 +253,8 @@ export default function App() {
     for (const c of connections.list) {
       const cl = clients.get(c.id);
       cl.setUrl(c.wsUrl);
-      if (c.enabled) cl.ensureConnected(); else cl.close();
+      // сервер Perimeter v2 говорит по протоколу v2 — его показывает пульт v2 (V2Console), клиент беты не подключаем
+      if (c.enabled && c.product !== 'v2') cl.ensureConnected(); else cl.close();
     }
     for (const id of clients.ids()) if (!connections.get(id)) clients.drop(id);
   }, [clients, connections.list]);
@@ -275,6 +277,8 @@ export default function App() {
   }, []);
 
   const active = client.activeId ? client.sessions.get(client.activeId) : undefined;
+  // выбран сервер Perimeter v2: рабочая область — пульт v2 (тот же, что на телефоне) через туннель подключения
+  const v2Conn = showNotes === false && showSettings === false ? connections.list.find((c) => c.id === activeEnv && c.product === 'v2') : undefined;
   const modal = showSettings !== false || syncEnv !== null || newProject !== null;
   useEffect(() => { setSelectedFile(null); }, [active?.id]);
   // страницы поверх рабочей области (настройки, уведомления): Esc закрывает (окно слушает после document и React —
@@ -422,7 +426,8 @@ export default function App() {
 
   return (
     <div className={`app ${full ? 'is-full' : ''}`}>
-      {!full && (
+      {/* сервер Perimeter v2: пульт v2 со своим сайдбаром занимает рабочую область — сайдбар беты не дублируем */}
+      {!full && !v2Conn && (
         <Sidebar
           clients={clients}
           envs={enabled}
@@ -503,6 +508,8 @@ export default function App() {
           <SettingsPage clients={clients} {...(typeof showSettings === 'string' ? { initial: showSettings } : {})} composerStyle={composerStyle} onComposerStyle={setComposerStyle} onClose={() => setShowSettings(false)} />
           {statusBar}
         </div>
+      ) : v2Conn ? (
+        <V2Console key={v2Conn.id} conn={v2Conn} envs={enabled.map((id) => connections.get(id)).filter((c): c is NonNullable<typeof c> => Boolean(c))} onSelectEnv={setActiveEnv} onSettings={() => setShowSettings(v2Conn.id)} onGeneral={() => setShowSettings(true)} />
       ) : (
       <div className={`work ${panel.open && !full && panel.dock !== 'floating' ? `with-${panel.dock}` : ''}`} ref={workRef}>
         <main className="center" hidden={full}>

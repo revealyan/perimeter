@@ -8,6 +8,7 @@ import { connections, ipc, type Conn } from '../../connections';
 import { FEATURES, describeServer, featuresNeedConfirm, packagesLine, type FeatureId, type ServerStatus } from '../../lib/serverInstallModel';
 import { STEPS, initialSteps, markStep, stepNumber, stepOfLine, type StepId, type StepState } from '../../lib/serverSteps';
 import { ServerUninstall } from '../ServerUninstall';
+import { ServerDetailV2 } from './ServerDetailV2';
 import { ServerKeys } from '../ServerKeys';
 import { Button } from '../ds/kit';
 import { Icon, type IconName } from '../Icon';
@@ -34,10 +35,23 @@ function portOf(url: string): string {
   try { return `:${new URL(url).port}`; } catch { return ''; }
 }
 
+/** Perimeter v2 на новом сервере: что произойдёт — по шагам; установка — сама после входа ключом, остальное — кнопками. */
+const V2_STEPS: Array<{ id: 'key' | 'install' | 'public' | 'pair'; title: string; detail: string }> = [
+  { id: 'key', title: 'Ключ приложения', detail: 'пароль один раз → на сервере ключ этого приложения' },
+  { id: 'install', title: 'Установка Perimeter v2', detail: 'релиз с GitHub Releases, systemd-службы, свой Node, Claude Code, Caddy — само' },
+  { id: 'public', title: 'Публичный доступ и сертификат', detail: 'свой домен или автоматически <имя>.<адрес>.sslip.io — Let’s Encrypt' },
+  { id: 'pair', title: 'Телефон по QR', detail: 'в настройках сервера: QR и код сверки здесь, подтверждение кнопкой' },
+];
+
 export function NewServer({ onDone, onCancel, onAccounts }: { onDone: (id: EnvId) => void; onCancel: () => void; onAccounts: (id: EnvId) => void }) {
   const ipcM = window.perimeterIPC;
   const managed = connections.managed;
   const [f, setF] = useState({ host: '', port: '', user: 'root', name: '' });
+  // что ставить: Perimeter v2 (новое) или supervisor беты (как сейчас на проде)
+  const [product, setProduct] = useState<'v2' | 'beta'>('v2');
+  const [svc, setSvc] = useState('perimeter');
+  const [domain, setDomain] = useState('');
+  const [v2steps, setV2steps] = useState<Record<'key' | 'install' | 'public' | 'pair', StepState>>({ key: 'wait', install: 'wait', public: 'wait', pair: 'wait' });
   const [password, setPassword] = useState('');
   // новый сервер: по умолчанию — пароль один раз (приложение само положит свой ключ); «мой ключ уже на сервере» — как раньше
   const [auth, setAuth] = useState<'password' | 'key'>(() => (connections.canSetupKey ? 'password' : 'key'));
@@ -47,16 +61,31 @@ export function NewServer({ onDone, onCancel, onAccounts }: { onDone: (id: EnvId
   const [connId, setConnId] = useState<EnvId | null>(null);
   const [steps, setSteps] = useState<Record<StepId, StepState>>(initialSteps);
   const [st, setSt] = useState<ServerStatus | null>(null);
+  const [v2, setV2] = useState<PerimeterV2Status | null>(null);
   const [user, setUser] = useState('');
   const [log, setLog] = useState<string[]>([]);
   const logRef = useRef<HTMLPreElement>(null);
   useEffect(() => { logRef.current?.scrollTo(0, logRef.current.scrollHeight); }, [log]);
   const set = (patch: Partial<typeof f>) => { setF({ ...f, ...patch }); setMsg(null); };
-  const valid = managed ? f.host.trim() !== '' && f.user.trim() !== '' && (auth === 'key' || password !== '') : false;
+  const valid = managed ? f.host.trim() !== '' && f.user.trim() !== '' && (auth === 'key' || password !== '') && (product !== 'v2' || svc.trim() !== '') : false;
+
+  /** Perimeter v2: установка одной командой сразу после входа ключом («там всё само установится»). */
+  const installV2 = async (id: EnvId, withDomain?: string, sslip = false) => {
+    if (!ipcM?.v2Install) return;
+    setBusy('install'); setLog([]); setMsg(null); setV2steps((s) => ({ ...s, install: 'run' }));
+    try {
+      const r = await ipcM.v2Install(id, { ...(sslip ? { sslip: true } : withDomain ? { domain: withDomain } : {}), serviceUser: svc.trim() });
+      setMsg({ ok: r.ok, text: r.message });
+      if (r.ok) setV2steps((s) => ({ ...s, install: 'done', public: r.domain ? 'done' : 'wait' }));
+    } catch (e) { setMsg({ ok: false, text: errText(e) }); } finally { setBusy(''); void refresh(id); }
+  };
 
   const refresh = async (id: EnvId) => {
-    if (!ipcM?.serverStatus) return;
-    try { const s = await ipcM.serverStatus(id); setSt(s); if (s.serviceUser) setUser((u) => u || s.serviceUser || ''); } catch { /* статус — по кнопке */ }
+    try {
+      if (product === 'v2') { if (ipcM?.v2Status) setV2(await ipcM.v2Status(id)); return; }
+      if (!ipcM?.serverStatus) return;
+      const s = await ipcM.serverStatus(id); setSt(s); if (s.serviceUser) setUser((u) => u || s.serviceUser || '');
+    } catch { /* статус — по кнопке */ }
   };
   useEffect(() => ipcM?.onServerLog?.((m) => {
     if (m.connId !== connId) return;
@@ -81,8 +110,12 @@ export function NewServer({ onDone, onCancel, onAccounts }: { onDone: (id: EnvId
     setSteps((s) => ({ ...s, key: 'done', user: 'run' }));
     setBusy('add');
     try {
-      const c = await connections.add({ name: f.name.trim() || f.host.trim(), host: f.host.trim(), user: f.user.trim(), ...(f.port ? { port: Number(f.port) } : {}), ...(key ? { privateKey: key } : {}) });
+      const c = await connections.add({
+        name: f.name.trim() || f.host.trim(), host: f.host.trim(), user: f.user.trim(), ...(f.port ? { port: Number(f.port) } : {}), ...(key ? { privateKey: key } : {}),
+        product, ...(product === 'v2' ? { serviceUser: svc.trim() } : {}),
+      });
       setConnId(c.id);
+      if (product === 'v2') { setV2steps((s) => ({ ...s, key: 'done' })); await installV2(c.id, domain.trim() || undefined); return; }
       await refresh(c.id);
     } catch (e) { setMsg({ ok: false, text: ipcError(e) }); } finally { setBusy(''); }
   };
@@ -105,6 +138,54 @@ export function NewServer({ onDone, onCancel, onAccounts }: { onDone: (id: EnvId
     } catch (e) { setMsg({ ok: false, text: errText(e) }); } finally { setBusy(''); if (connId) void refresh(connId); }
   };
   const pickKey = async () => { const k = await ipc()?.pickKeyFile?.(); if (k) setPrivateKey(k); };
+
+  if (connId && product === 'v2') {
+    return (
+      <div className="sv-new">
+        <div className="spage-lead">
+          <h3>Новый сервер <span className="dim mono">{f.host}</span> <span className="ui-pill">v2</span></h3>
+          <p className="dim">Ключ приложен, подключение в списке слева. Perimeter v2 ставится сам — одной командой; ход установки справа.</p>
+        </div>
+        <div className="sv-new-grid">
+          <div className="ui-card sv-plan">
+            <div className="ui-h"><span>Что произойдёт</span><span className="n">план обновляется по ходу</span></div>
+            <ol className="sv-steps">
+              {V2_STEPS.map((s, i) => {
+                const state = v2steps[s.id];
+                return (
+                  <li key={s.id} className={`sv-step is-${state}`}>
+                    <span className="sv-step-n">{state === 'done' ? <Icon name="check" size={12} /> : i + 1}</span>
+                    <span className="sv-step-body"><b>{s.title}</b><span className="dim">{s.detail}</span></span>
+                    {state === 'run' && <span className="ui-pill run">идёт</span>}
+                    {state === 'done' && <span className="ui-pill ok">готово</span>}
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+          <div className="sv-new-side">
+            {v2steps.install === 'done' && !v2?.url && (
+              <div className="sv-new-actions">
+                <div className="dim sv-line">Без публичного адреса пульт открывается только через ssh (в этом приложении — уже работает). Для телефона — включите:</div>
+                <label className="field"><span>Свой домен (A-запись на {f.host})</span><input className="mono" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="perimeter.example.com" spellCheck={false} /></label>
+                <Button variant="primary" disabled={busy !== '' || domain.trim() === ''} onClick={() => void installV2(connId, domain.trim())}>{busy === 'install' ? 'Выпускаю сертификат…' : 'Свой домен'}</Button>
+                <Button disabled={busy !== ''} onClick={() => void installV2(connId, undefined, true)} data-tip="Бесплатный адрес <имя>.<адрес>.sslip.io; сертификат Let's Encrypt выпускается сам">{busy === 'install' ? 'Выпускаю сертификат…' : 'Автоматически (sslip.io)'}</Button>
+              </div>
+            )}
+            {v2?.url && <div className="ok-text acct-note">Пульт: <span className="mono">{v2.url}</span> — телефон спаривается по QR в настройках сервера.</div>}
+            {msg && <div className={`${msg.ok ? 'ok-text' : 'err-text'} acct-note`} role="status">{msg.text}</div>}
+            {log.length > 0 && <pre ref={logRef} className="srv-log mono">{log.join('\n')}</pre>}
+          </div>
+        </div>
+        <div className="spage-foot">
+          <span className={`ui-pill ${v2steps.install === 'done' ? 'ok' : 'run'}`}><span className={`dot ${v2steps.install === 'done' ? 'dot-green' : 'dot-amber'}`} />{v2steps.install === 'done' ? 'установлено' : busy === 'install' ? 'ставится…' : 'ожидание'}</span>
+          <span className="spacer" />
+          <Button onClick={onCancel}>К списку</Button>
+          <Button variant="primary" disabled={busy !== ''} onClick={() => onDone(connId)}>Готово — к серверу</Button>
+        </div>
+      </div>
+    );
+  }
 
   if (connId) {
     const installed = st ? describeServer(st) : null;
@@ -179,6 +260,10 @@ export function NewServer({ onDone, onCancel, onAccounts }: { onDone: (id: EnvId
       <div className="sv-new-grid">
         <div className="ui-card">
           <div className="ui-h"><span>Подключение</span></div>
+          <div className="seg env-seg conn-auth" role="radiogroup" aria-label="Что поставить на сервере">
+            <button type="button" role="radio" aria-checked={product === 'v2'} className={product === 'v2' ? 'on' : ''} onClick={() => { setProduct('v2'); setMsg(null); }}>Perimeter v2</button>
+            <button type="button" role="radio" aria-checked={product === 'beta'} className={product === 'beta' ? 'on' : ''} onClick={() => { setProduct('beta'); setMsg(null); }} data-tip="Supervisor беты — как на текущем проде">supervisor (бета)</button>
+          </div>
           {managed ? (
             <>
               <div className="field-row">
@@ -192,6 +277,12 @@ export function NewServer({ onDone, onCancel, onAccounts }: { onDone: (id: EnvId
                   : <label className="field"><span>Ключ ssh</span><span className="field-inline"><input className="mono" value={privateKey} onChange={(e) => setPrivateKey(e.target.value)} placeholder="пусто — ssh-agent и ~/.ssh/id_*" spellCheck={false} /><button type="button" className="btn sm" onClick={() => void pickKey()}><Icon name="folder" size={12} /></button></span></label>}
               </div>
               <label className="field"><span>Имя</span><input value={f.name} onChange={(e) => set({ name: e.target.value })} placeholder="velohost-xxl" /></label>
+              {product === 'v2' && f.user.trim() === 'root' && (
+                <label className="field"><span>Пользователь службы (вход под root, службы работают под обычным пользователем)</span><input className="mono" value={svc} onChange={(e) => setSvc(e.target.value)} placeholder="perimeter" spellCheck={false} /></label>
+              )}
+              {product === 'v2' && (
+                <label className="field"><span>Домен для телефона (необязательно; пусто — потом кнопкой, в том числе автоматически)</span><input className="mono" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="perimeter.example.com" spellCheck={false} /></label>
+              )}
               {connections.canSetupKey && (
                 <div className="seg env-seg conn-auth" role="radiogroup" aria-label="Как войти">
                   <button type="button" role="radio" aria-checked={auth === 'password'} className={auth === 'password' ? 'on' : ''} onClick={() => { setAuth('password'); setMsg(null); }}>Пароль</button>
@@ -204,13 +295,19 @@ export function NewServer({ onDone, onCancel, onAccounts }: { onDone: (id: EnvId
           )}
           {msg && <div className={`${msg.ok ? 'ok-text' : 'err-text'} acct-note`} role="status">{msg.text}</div>}
           <Button variant="primary" full icon="lock" disabled={!valid || busy !== ''} onClick={() => void connect()}>
-            {busy === 'key' ? 'Вхожу и кладу ключ…' : busy === 'add' ? 'Подключаю…' : 'Подключиться ключом'}
+            {busy === 'key' ? 'Вхожу и кладу ключ…' : busy === 'add' ? 'Подключаю…' : busy === 'install' ? 'Ставлю Perimeter v2…' : product === 'v2' ? 'Подключиться и поставить' : 'Подключиться ключом'}
           </Button>
         </div>
         <div className="ui-card sv-plan">
           <div className="ui-h"><span>Что произойдёт</span><span className="n">план обновляется по ходу</span></div>
           <ol className="sv-steps">
-            {STEPS.map((s, i) => (
+            {product === 'v2' && V2_STEPS.map((s, i) => (
+              <li key={s.id} className="sv-step is-wait">
+                <span className="sv-step-n">{i + 1}</span>
+                <span className="sv-step-body"><b>{s.title}</b><span className="dim">{s.detail}</span></span>
+              </li>
+            ))}
+            {product === 'beta' && STEPS.map((s, i) => (
               <li key={s.id} className="sv-step is-wait">
                 <span className="sv-step-n">{i + 1}</span>
                 <span className="sv-step-body"><b>{s.title}</b><span className="dim">{s.detail}</span></span>
@@ -416,7 +513,7 @@ export function ServersSettings({ clients, conns, selected, onSelect, onMigrate,
   const list = [...conns.filter((c) => c.kind === 'vps'), ...conns.filter((c) => c.kind === 'local')];
   const refresh = async (id?: EnvId) => {
     if (!ipcM?.serverStatus) return;
-    const ids = id ? [id] : list.filter((c) => c.kind === 'vps').map((c) => c.id);
+    const ids = (id ? [id] : list.filter((c) => c.kind === 'vps').map((c) => c.id)).filter((i) => connections.get(i)?.product !== 'v2');
     for (const i of ids) {
       try { setSts((m) => ({ ...m, [i]: null })); const s = await ipcM.serverStatus(i); setSts((m) => ({ ...m, [i]: s })); } catch (e) { setSts((m) => ({ ...m, [i]: { ok: false, message: errText(e) } })); }
     }
@@ -446,7 +543,9 @@ export function ServersSettings({ clients, conns, selected, onSelect, onMigrate,
             const ssh = connections.get(c.id)?.status;
             const on = c.id === sel.id;
             const line2 = c.kind === 'vps'
-              ? `${ssh === 'подключён' ? 'ssh ✓' : ssh ? `ssh ${ssh}` : 'ssh'} · supervisor ${st?.running ?? st?.current ?? (ipcM?.serverStatus ? '…' : cl.serverVersion ?? '—')}`
+              ? c.product === 'v2'
+                ? `${ssh === 'подключён' ? 'ssh ✓' : ssh ? `ssh ${ssh}` : 'ssh'} · Perimeter v2${c.publicDomain ? ` · ${c.publicDomain}` : ''}`
+                : `${ssh === 'подключён' ? 'ssh ✓' : ssh ? `ssh ${ssh}` : 'ssh'} · supervisor ${st?.running ?? st?.current ?? (ipcM?.serverStatus ? '…' : cl.serverVersion ?? '—')}`
               : `локально · ${portOf(c.wsUrl)}`;
             return (
               <button key={c.id} type="button" role="option" aria-selected={on} className={`sv-card ${on ? 'on' : ''} ${live ? '' : 'off'}`} onClick={() => onSelect(c.id)}>
@@ -457,7 +556,7 @@ export function ServersSettings({ clients, conns, selected, onSelect, onMigrate,
                   <span className="dim">{n} {n === 1 ? 'сессия' : n > 1 && n < 5 ? 'сессии' : 'сессий'}</span>
                 </span>
                 <span className="sv-card-sub dim">{line2}</span>
-                {!live && <span className="sv-card-sub warn-text">{c.kind === 'vps' ? 'нет связи — сессии на сервере продолжают работать' : `supervisor: ${c.status || 'нет связи'}`}</span>}
+                {!live && c.product !== 'v2' && <span className="sv-card-sub warn-text">{c.kind === 'vps' ? 'нет связи — сессии на сервере продолжают работать' : `supervisor: ${c.status || 'нет связи'}`}</span>}
                 {live && v && v.tone !== 'ok' && <span className="sv-card-sub warn-text">{v.text}</span>}
                 {live && st?.ok && st.features && Object.values(st.features).some((f) => f?.state === 'manual') && (
                   <span className="sv-card-sub warn-text">{FEATURES.filter((f) => st.features?.[f.id]?.state === 'manual').map((f) => f.label.toLowerCase()).join(', ')} — вручную</span>
@@ -467,7 +566,9 @@ export function ServersSettings({ clients, conns, selected, onSelect, onMigrate,
           })}
           <button type="button" className="sv-card sv-card-add" onClick={() => onSelect('new')}><Icon name="plus" size={16} /> Подключить сервер</button>
         </div>
-        <ServerDetail key={sel.id} conn={sel} client={clients.get(sel.id)} st={sts[sel.id] ?? null} onRefresh={() => void refresh(sel.id)} onMigrate={() => onMigrate(sel.id)} onAccounts={() => onAccounts(sel.id)} onRemoved={() => onSelect(nextServerAfterRemove(list.filter((c) => c.id !== sel.id)))} />
+        {sel.product === 'v2'
+          ? <ServerDetailV2 key={sel.id} conn={sel} onRefresh={() => void refresh(sel.id)} onRemoved={() => onSelect(nextServerAfterRemove(list.filter((c) => c.id !== sel.id)))} />
+          : <ServerDetail key={sel.id} conn={sel} client={clients.get(sel.id)} st={sts[sel.id] ?? null} onRefresh={() => void refresh(sel.id)} onMigrate={() => onMigrate(sel.id)} onAccounts={() => onAccounts(sel.id)} onRemoved={() => onSelect(nextServerAfterRemove(list.filter((c) => c.id !== sel.id)))} />}
       </div>
     </div>
   );

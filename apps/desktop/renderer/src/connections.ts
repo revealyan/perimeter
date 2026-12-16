@@ -18,6 +18,10 @@ export interface ConnInput {
   serviceUser?: string;
   /** 'tcp' — локальный порт → ssh-проброс → websocket (как раньше); 'stdio' — кадры по строкам через ssh-канал, без портов */
   transport?: Transport;
+  /** что ставится на сервере: 'v2' — Perimeter v2 (хаб на 8792, пульт v2 в рабочей области); 'beta' — supervisor */
+  product?: 'beta' | 'v2';
+  /** публичный адрес пульта v2 (после «Публичного доступа») */
+  publicDomain?: string;
 }
 
 /** Транспорт до supervisor'а: 'tcp' (порт на этой машине) или 'stdio' (кадры по строкам через канал ssh / pipes процесса). */
@@ -200,7 +204,7 @@ class ConnectionsStore {
     }
     // стенд: подключение — просто адрес supervisor'а (ws://…), без ssh
     const id = `c-${Math.random().toString(36).slice(2, 8)}`;
-    const conn: Conn = { ...c, id, kind: 'vps', enabled: true, wsUrl: c.wsUrl ?? `ws://${c.host}:${c.remotePort ?? 8790}` };
+    const conn: Conn = { ...c, id, kind: 'vps', enabled: true, wsUrl: c.wsUrl ?? `ws://${c.host}:${c.remotePort ?? (c.product === 'v2' ? 8792 : 8790)}` };
     this.list = [...this.list, conn];
     saveDev(this.list);
     this.emit();

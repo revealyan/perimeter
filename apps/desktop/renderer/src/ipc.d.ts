@@ -17,11 +17,46 @@ declare global {
     serviceUser?: string;
     /** 'tcp' (по умолчанию) — локальный порт → ssh-проброс → websocket; 'stdio' — кадры по строкам через ssh-канал, без портов */
     transport?: 'tcp' | 'stdio';
+    /** что ставится на сервере: 'v2' — Perimeter v2 (хаб на 8792, пульт v2); 'beta' (по умолчанию) — supervisor */
+    product?: 'beta' | 'v2';
+    /** публичный адрес пульта v2 (после «Публичного доступа»: свой домен или <имя>.<адрес>.sslip.io) */
+    publicDomain?: string;
   }
+  /** Статус Perimeter v2 на сервере (perimeter-v2 status): не установлен — installed: false и под кем окажемся. */
+  interface PerimeterV2Status {
+    ok: boolean;
+    message?: string;
+    /** root | sudo | user — как команда окажется на сервере */
+    access?: 'root' | 'sudo' | 'user';
+    serviceUser?: string;
+    installing?: boolean;
+    installed?: boolean;
+    mode?: 'user' | 'system';
+    base?: string;
+    units?: { host: boolean; hub: boolean; proxy: boolean };
+    active?: { host: string; hub: string; proxy: string };
+    current?: string;
+    previous?: string;
+    domain?: string;
+    url?: string;
+    autoupdate?: boolean;
+    running?: string;
+    busy?: number;
+  }
+  /** Устройство из реестра v2 (perimeter-v2 devices). */
+  interface PerimeterV2Device { id: string; name: string; platform?: string; rights: string[]; pairedAt?: number; lastSeenAt?: number; current?: boolean }
+  /** Ход спаривания из main: ссылка и код → устройство ждёт подтверждения → итог. */
+  type PerimeterV2PairEvent =
+    | { connId: string; type: 'ticket'; url: string; code: string }
+    | { connId: string; type: 'joined'; name: string; platform: string }
+    | { connId: string; type: 'done'; ok: boolean; message: string }
+    | { connId: string; type: 'failed'; message: string }
+    | { connId: string; type: 'log'; line: string };
   /** Подключение VPS с состоянием туннеля. */
   interface PerimeterConnInfo extends PerimeterConnInput {
     /** 'vps' — мигрированное из tunnel.json, новые — 'c-xxxxxx' */
     id: string;
+    product: 'beta' | 'v2';
     enabled: boolean;
     /** локальный конец туннеля: 8790 у 'vps', у новых — свободный с 8800 */
     localPort: number;
@@ -119,6 +154,21 @@ declare global {
       serverUninstall?(connId: string, opts: { projects: boolean; claudeHome: boolean; docker: boolean; dry: boolean }): Promise<{ ok: boolean; message: string }>;
       /** ход установки/отката строками; возвращает отписку */
       onServerLog?(cb: (m: { connId: string; line: string }) => void): () => void;
+      // ─── Perimeter v2 на сервере ───
+      /** что стоит и под кем окажемся (perimeter-v2 status) */
+      v2Status?(connId: string): Promise<PerimeterV2Status>;
+      /** поставить/обновить одной командой; domain — свой домен, sslip — автоматический <имя>.<адрес>.sslip.io; envText — окружение аккаунта Claude */
+      v2Install?(connId: string, opts?: { domain?: string; sslip?: boolean; serviceUser?: string; envText?: string }): Promise<{ ok: boolean; message: string; domain?: string }>;
+      /** какой автоматический адрес получится (или уже есть) */
+      v2SslipDomain?(connId: string): Promise<{ domain: string }>;
+      v2PairStart?(connId: string, name?: string): Promise<{ ok: boolean; message?: string }>;
+      v2PairConfirm?(connId: string): Promise<{ ok: boolean; message?: string }>;
+      v2PairCancel?(connId: string): Promise<{ ok: boolean; message?: string }>;
+      onV2Pair?(cb: (ev: PerimeterV2PairEvent) => void): () => void;
+      v2Devices?(connId: string): Promise<{ ok: boolean; message?: string; devices?: PerimeterV2Device[] }>;
+      v2Revoke?(connId: string, deviceId: string): Promise<{ ok: boolean; message: string }>;
+      v2UninstallPlan?(connId: string): Promise<{ ok: boolean; message?: string; base?: string; size?: string; sessions?: boolean; devices?: boolean; always?: string; optional?: string }>;
+      v2Uninstall?(connId: string, opts?: { keepData?: boolean }): Promise<{ ok: boolean; message: string }>;
       /** открыть vscode:// или http(s):// во внешнем приложении ОС */
       openExternal?(url: string): Promise<boolean>;
       /** «не засыпать»: держать систему бодрой, пока включено (гасится при выключении) */

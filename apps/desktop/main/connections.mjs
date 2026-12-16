@@ -39,15 +39,20 @@ export function normalizeConnection(raw) {
   const localPort = Number(raw.localPort);
   if (!id || !host || !user || !isPort(localPort)) return null;
   const port = isPort(Number(raw.port)) ? Number(raw.port) : 22;
-  const remotePort = isPort(Number(raw.remotePort)) ? Number(raw.remotePort) : 8790;
+  // что стоит на сервере: 'beta' — supervisor (порт 8790, консоль приложения); 'v2' — хаб Perimeter v2 (порт 8792, пульт v2)
+  const product = raw.product === 'v2' ? 'v2' : 'beta';
+  const remotePort = isPort(Number(raw.remotePort)) ? Number(raw.remotePort) : product === 'v2' ? 8792 : 8790;
   const privateKey = str(raw.privateKey);
   const remoteHost = str(raw.remoteHost);
   const serviceUser = str(raw.serviceUser);
+  const publicDomain = str(raw.publicDomain);
   return {
     id,
     name: str(raw.name) || host,
     host,
     port,
+    product,
+    ...(publicDomain ? { publicDomain } : {}),
     user,
     ...(privateKey ? { privateKey } : {}),
     ...(remoteHost && remoteHost !== '127.0.0.1' ? { remoteHost } : {}),
@@ -175,8 +180,16 @@ export function validateInput(input, partial = false) {
   }
   if (input.remotePort !== undefined) {
     const p = Number(input.remotePort);
-    if (!isPort(p)) throw new Error('порт supervisor — число от 1 до 65535');
+    if (!isPort(p)) throw new Error('порт на сервере — число от 1 до 65535');
     out.remotePort = p;
+  }
+  if (input.product !== undefined) {
+    if (input.product !== 'v2' && input.product !== 'beta') throw new Error('на сервере ставится v2 или supervisor беты');
+    out.product = input.product;
+  }
+  if (input.publicDomain !== undefined) {
+    out.publicDomain = str(input.publicDomain);
+    if (/\s/.test(out.publicDomain) || /^https?:/.test(out.publicDomain)) throw new Error('домен — без схемы и пробелов');
   }
   if (input.privateKey !== undefined) out.privateKey = str(input.privateKey);
   if (input.transport !== undefined) {
@@ -318,6 +331,8 @@ export class ConnectionManager {
       port: c.port,
       user: c.user,
       ...(c.privateKey ? { privateKey: c.privateKey } : {}),
+      product: c.product ?? 'beta',
+      ...(c.publicDomain ? { publicDomain: c.publicDomain } : {}),
       remotePort: c.remotePort,
       ...(c.serviceUser ? { serviceUser: c.serviceUser } : {}),
       transport: c.transport ?? 'tcp',
@@ -370,7 +385,9 @@ export class ConnectionManager {
       port: v.port ?? 22,
       user: v.user,
       privateKey: v.privateKey,
-      remotePort: v.remotePort ?? 8790,
+      product: v.product ?? 'beta',
+      publicDomain: v.publicDomain,
+      remotePort: v.remotePort ?? (v.product === 'v2' ? 8792 : 8790),
       localPort,
       enabled: true,
       serviceUser: v.serviceUser,
