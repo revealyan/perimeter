@@ -1,11 +1,14 @@
 // Perimeter v2 на сервере по ssh подключения — та же одна команда, что в deploy/v2/README («curl | sh»): релиз с
 // GitHub Releases (теги v2.*), сверка SHA256SUMS, systemd-службы, свой Node, Claude Code, Caddy с сертификатом.
-// На сервере командует shim perimeter-v2 (status · pair · devices · revoke · update · rollback · uninstall-plan ·
-// uninstall). Под root — системные службы под пользователем службы; не под root, но с sudo -n — так же; без sudo —
+// На сервере командует shim perimeter-v2 (status · pair · devices · revoke · update · rollback · account ·
+// uninstall-plan · uninstall). Под root — системные службы под пользователем службы; не под root, но с sudo -n — так же; без sudo —
 // службы самого пользователя (без портов 80/443, значит без домена и телефона).
 // Спаривание: `pair --json` держит stdin открытым — подтверждение («y») пишем, когда владелец сверил код в окне.
 
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { resultMessage, sshConnect, sshExec, shq } from './server-install.mjs';
 
 export { resultMessage, sshConnect, sshExec, shq };
@@ -42,6 +45,8 @@ export function parseStatusV2(text) {
     domain,
     url: domain ? `https://${domain}` : '',
     autoupdate: kv.autoupdate === 'on',
+    /** аккаунт для сессий на сервере передан (data/account.env) */
+    account: kv.account === 'yes',
     running: kv.running ?? '',
     busy: Number(kv.busy) || 0,
   };
@@ -87,6 +92,36 @@ export function sslipDomain(host, rand = () => randomBytes(3).toString('hex')) {
   const h = String(host ?? '').trim().toLowerCase();
   if (!/^[a-z0-9.-]+$/.test(h)) return '';
   return `${rand()}.${h}.sslip.io`;
+}
+
+/**
+ * Профили аккаунтов этого компьютера (~/.perimeter/profiles.json: name, description, model, env) — чтобы передать
+ * аккаунт на сервер. Значения env — только внутри main-процесса (в окно уходят имена и ключи без значений).
+ */
+export function localProfiles(file = join(homedir(), '.perimeter', 'profiles.json'), read = (f) => readFileSync(f, 'utf8')) {
+  let raw;
+  try { raw = JSON.parse(read(file)); } catch { return []; }
+  const list = raw && typeof raw === 'object' && Array.isArray(raw.profiles) ? raw.profiles : [];
+  const out = [];
+  for (const p of list) {
+    if (!p || typeof p !== 'object' || typeof p.name !== 'string' || p.name === '') continue;
+    const env = p.env && typeof p.env === 'object' && !Array.isArray(p.env)
+      ? Object.fromEntries(Object.entries(p.env).filter(([, v]) => typeof v === 'string' && v.trim() !== ''))
+      : {};
+    out.push({ name: p.name, description: typeof p.description === 'string' ? p.description : '', model: typeof p.model === 'string' ? p.model : '', env });
+  }
+  return out;
+}
+
+/** Слоты, которыми Claude Code подменяет sonnet/opus/haiku и модель по умолчанию: шлюз (z.ai и т. п.) чужих имён не знает. */
+export const MODEL_VARS = ['ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL'];
+
+/** Окружение аккаунта для сервера: env профиля + модель профиля во всех слотах, где её нет. Пусто — передавать нечего (OAuth-аккаунт хранится не в env). */
+export function accountEnvText(profile) {
+  const env = { ...(profile && typeof profile.env === 'object' ? profile.env : {}) };
+  const model = typeof profile?.model === 'string' ? profile.model.trim() : '';
+  if (model) for (const k of MODEL_VARS) if (!env[k]) env[k] = model;
+  return Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\n');
 }
 
 /** Сценарий: выполнить команду shim'а perimeter-v2 (под root — из домашней папки пользователя службы, иначе — свою). */
@@ -197,7 +232,7 @@ export class V2ServerInstaller {
     try {
       const st = await this.status(conn);
       if (!st.ok || !st.installed) return { ok: false, message: st.message ?? 'Perimeter v2 на сервере не установлен' };
-      const r = await this.withSsh(conn, (c) => runScript(c, this.shimCommand(st.access, this.svcOf(conn), ['devices', '--json']), []));
+      const r = await this.withSsh(conn, (c) => runScript(c, this.shimCommand(st.access, st.serviceUser || this.svcOf(conn), ['devices', '--json']), []));
       if (r.code !== 0) return { ok: false, message: resultMessage(r.lines, false) };
       return { ok: true, devices: parseDevices(r.lines.join('\n')) };
     } catch (e) {
@@ -212,7 +247,7 @@ export class V2ServerInstaller {
     try {
       const st = await this.status(conn);
       if (!st.ok || !st.installed) return { ok: false, message: st.message ?? 'Perimeter v2 на сервере не установлен' };
-      const r = await this.withSsh(conn, (c) => runScript(c, this.shimCommand(st.access, this.svcOf(conn), ['revoke', id]), []));
+      const r = await this.withSsh(conn, (c) => runScript(c, this.shimCommand(st.access, st.serviceUser || this.svcOf(conn), ['revoke', id]), []));
       const ok = r.code === 0;
       return { ok, message: resultMessage(r.lines, ok) };
     } catch (e) {
@@ -244,7 +279,7 @@ export class V2ServerInstaller {
       const write = (s) => { if (handle.closed) return false; if (handle.stream) { handle.stream.write(s); return true; } handle.pending += s; return true; };
       const emit = (ev) => { try { onEvent?.(ev); } catch { /* окно могло закрыться */ } };
       const done = new Promise((resolve) => {
-        c.exec(this.shimCommand(st.access, this.svcOf(conn), ['pair', '--json', deviceName]), (err, stream) => {
+        c.exec(this.shimCommand(st.access, st.serviceUser || this.svcOf(conn), ['pair', '--json', deviceName]), (err, stream) => {
           if (err) { handle.closed = true; const message = String(err?.message ?? err); emit({ type: 'failed', message }); resolve({ ok: false, message }); return; }
           let buf = '';
           stream.on('data', (d) => {
@@ -282,12 +317,42 @@ export class V2ServerInstaller {
     }
   }
 
+  /**
+   * Аккаунт для сессий на сервере: `perimeter-v2 account` — envText → data/account.env (0600, пользователь службы),
+   * null — убрать. Перезапускает на сервере только host; при идущих ходах установщик откажет. → { ok, message }
+   */
+  async account(conn, { envText = null } = {}, onLine) {
+    try {
+      const st = await this.status(conn);
+      if (!st.ok || !st.installed) return { ok: false, message: st.message ?? 'Perimeter v2 на сервере не установлен' };
+      return await this.withSsh(conn, async (c) => {
+        let envFile = '';
+        try {
+          if (typeof envText === 'string' && envText.trim() !== '') {
+            const w = await sshExec(c, 'umask 077; f=$(mktemp /tmp/perimeter-account.XXXXXX) || exit 1; cat >"$f"; echo "$f"', { stdin: `${envText.trimEnd()}\n` });
+            envFile = w.lines[w.lines.length - 1]?.trim() ?? '';
+            if (w.code !== 0 || !envFile.startsWith('/tmp/perimeter-account.')) throw new Error(`не получилось передать окружение аккаунта: ${w.lines.join(' ')}`);
+          }
+          const r = await runScript(c, this.shimCommand(st.access, st.serviceUser || this.svcOf(conn), ['account', envFile || '-']), [], { onLine });
+          const ok = r.code === 0;
+          // установщик на сервере старый (команды account ещё нет) — обновить и повторить
+          if (r.lines.some((l) => /не знаю команду/.test(l))) return { ok: false, message: 'Perimeter v2 на сервере старее 2.0.0-pre.9 — нажмите «Обновить до новейшего» и повторите' };
+          return { ok, message: resultMessage(r.lines, ok) };
+        } finally {
+          if (envFile) await sshExec(c, `rm -f ${shq(envFile)}`).catch(() => undefined);
+        }
+      });
+    } catch (e) {
+      return { ok: false, message: String(e?.message ?? e) };
+    }
+  }
+
   /** Что уйдёт с сервера (только читает). → { ok, ...план } */
   async uninstallPlan(conn) {
     try {
       const st = await this.status(conn);
       if (!st.ok || !st.installed) return { ok: false, message: st.message ?? 'Perimeter v2 на сервере не установлен' };
-      const r = await this.withSsh(conn, (c) => runScript(c, this.shimCommand(st.access, this.svcOf(conn), ['uninstall-plan']), []));
+      const r = await this.withSsh(conn, (c) => runScript(c, this.shimCommand(st.access, st.serviceUser || this.svcOf(conn), ['uninstall-plan']), []));
       if (r.code !== 0) return { ok: false, message: resultMessage(r.lines, false) };
       return { ok: true, ...parseUninstallPlanV2(r.lines.join('\n')) };
     } catch (e) {
@@ -302,7 +367,7 @@ export class V2ServerInstaller {
     try {
       const st = await this.status(conn);
       if (!st.ok || !st.installed) return { ok: false, message: st.message ?? 'Perimeter v2 на сервере не установлен' };
-      const r = await this.withSsh(conn, (c) => runScript(c, this.shimCommand(st.access, this.svcOf(conn), ['uninstall', keepData ? '1' : '0', '0']), [], { onLine }));
+      const r = await this.withSsh(conn, (c) => runScript(c, this.shimCommand(st.access, st.serviceUser || this.svcOf(conn), ['uninstall', keepData ? '1' : '0', '0']), [], { onLine }));
       const ok = r.code === 0;
       return { ok, message: resultMessage(r.lines, ok) };
     } catch (e) {

@@ -40,6 +40,8 @@ declare global {
     domain?: string;
     url?: string;
     autoupdate?: boolean;
+    /** аккаунт для сессий на сервере передан (data/account.env) — без него сессии не заведутся */
+    account?: boolean;
     running?: string;
     busy?: number;
   }
@@ -167,6 +169,10 @@ declare global {
       onV2Pair?(cb: (ev: PerimeterV2PairEvent) => void): () => void;
       v2Devices?(connId: string): Promise<{ ok: boolean; message?: string; devices?: PerimeterV2Device[] }>;
       v2Revoke?(connId: string, deviceId: string): Promise<{ ok: boolean; message: string }>;
+      /** профили аккаунтов этого компьютера (~/.perimeter/profiles.json) — без значений env; transferable — есть env, можно передать на сервер */
+      v2Profiles?(): Promise<{ ok: boolean; message?: string; profiles?: Array<{ name: string; description: string; model: string; envKeys: string[]; transferable: boolean }> }>;
+      /** аккаунт для сессий на сервере: профиль этого компьютера по имени; null — убрать */
+      v2Account?(connId: string, profile: string | null): Promise<{ ok: boolean; message: string }>;
       v2UninstallPlan?(connId: string): Promise<{ ok: boolean; message?: string; base?: string; size?: string; sessions?: boolean; devices?: boolean; always?: string; optional?: string }>;
       v2Uninstall?(connId: string, opts?: { keepData?: boolean }): Promise<{ ok: boolean; message: string }>;
       /** открыть vscode:// или http(s):// во внешнем приложении ОС */

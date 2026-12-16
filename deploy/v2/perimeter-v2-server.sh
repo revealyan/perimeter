@@ -5,6 +5,7 @@
 #   sh perimeter-v2-server.sh install <папка релиза> <пользователь|-> <домен|-> [файл окружения аккаунта|-]
 #   sh perimeter-v2-server.sh update [--yes] [--tag <тег>]  — новейший релиз канала (v2.0.0-pre…) → install
 #   sh perimeter-v2-server.sh rollback                      — прежняя версия (previous)
+#   sh perimeter-v2-server.sh account <файл окружения|->    — аккаунт для сессий (data/account.env, 0600; «-» — убрать); перезапускает только host
 #   sh perimeter-v2-server.sh uninstall-plan                — что уйдёт и сколько весит (только читает)
 #   sh perimeter-v2-server.sh uninstall <данные 0|1> <сухой 0|1>
 #   sh perimeter-v2-server.sh autoupdate on|off             — таймер: раз в час `update` (новее есть и ходы не идут — ставит)
@@ -17,7 +18,7 @@
 #   caddy/         обратный прокси (официальный релиз, две контрольные суммы)
 #   current → app/<версия>, previous → app/<версия> (откат)
 #   data/          сессии, ленты, реестр устройств, пароль канала, окружение аккаунта
-#   bin/perimeter-v2  команды: status · pair · devices · revoke · update · rollback · uninstall
+#   bin/perimeter-v2  команды: status · pair · devices · revoke · update · rollback · account · uninstall
 # Три службы: perimeter-v2-host (движки, 8791), perimeter-v2-hub (клиенты, 8792) — обе только на 127.0.0.1;
 # perimeter-v2-proxy (80/443) — только с доменом: HTTPS перед хабом и статикой пульта.
 # Вывод — строки по-русски; «ОШИБКА: …» — отказ (код выхода не 0). Свои переменные службе — в
@@ -419,6 +420,7 @@ cmd_status() {
   log "current=$(readlink "$BASE/current" 2>/dev/null || true)"
   log "previous=$(readlink "$BASE/previous" 2>/dev/null || true)"
   log "domain=$(domain_current)"
+  if [ -f "$BASE/data/account.env" ]; then log "account=yes"; else log "account=no"; fi
   if [ -f "$UNIT_DIR/$U_UPDATE.timer" ]; then log "autoupdate=on"; else log "autoupdate=off"; fi
   if [ "$MODE" = user ]; then log "linger=$(loginctl show-user "$SVC" -p Linger --value 2>/dev/null || echo unknown)"; fi
   out=$(hello "$(any_node || true)" "$HUB_PORT" || true)
@@ -512,6 +514,7 @@ write_shim() {
 #   perimeter-v2 revoke <отпечаток|имя>     отозвать устройство — соединения закрываются сразу
 #   perimeter-v2 update                     новейший релиз канала (v2.0.0-pre…)
 #   perimeter-v2 rollback                   прежняя версия
+#   perimeter-v2 account <файл|->           аккаунт для сессий (файл окружения, 0600) или убрать («-»); перезапускает только host
 #   perimeter-v2 autoupdate on|off          таймер: раз в час проверять релизы и ставить, когда свободно
 #   perimeter-v2 uninstall-plan | uninstall что уйдёт с сервера | убрать Perimeter v2
 BASE=\$(cd "\$(dirname "\$0")/.." && pwd)
@@ -519,7 +522,7 @@ cmd=\${1:-status}
 [ \$# -gt 0 ] && shift
 case \$cmd in
   pair | link | devices | revoke) exec "\$BASE/current/node/bin/node" "\$BASE/current/pair.mjs" "\$cmd" "\$@" ;;
-  status | update | rollback | uninstall-plan | uninstall | autoupdate) exec sh "\$BASE/current/perimeter-v2-server.sh" "\$cmd" "\$@" ;;
+  status | update | rollback | account | uninstall-plan | uninstall | autoupdate) exec sh "\$BASE/current/perimeter-v2-server.sh" "\$cmd" "\$@" ;;
   help | --help) sed -n '2,10p' "\$0"; exit 0 ;;
   *) echo "Perimeter v2: не знаю команду «\$cmd» — perimeter-v2 help"; exit 2 ;;
 esac
@@ -674,6 +677,34 @@ cmd_autoupdate() {
   esac
 }
 
+# аккаунт для сессий (приложение передаёт профиль своего аккаунта; руками — файл окружения): data/account.env (0600,
+# пользователь службы) + drop-in юнита хоста; «-» — убрать. Перезапускает только host — при идущих ходах отказывает.
+cmd_account() {
+  envfile=${1:--}
+  setup "${2:-}"
+  ver=$(readlink "$BASE/current" 2>/dev/null || true); ver=${ver#app/}
+  [ -n "$ver" ] || fail "Perimeter v2 здесь не установлен — сначала install"
+  if [ "$envfile" != - ] && [ ! -f "$envfile" ]; then fail "файла окружения аккаунта нет: $envfile"; fi
+  busy=$(hello "$(any_node || true)" "$HUB_PORT" | sed -n 2p || true)
+  if [ "${busy:-0}" != 0 ]; then fail "в сессиях идут ходы ($busy) — аккаунт сменю, когда они закончатся"; fi
+  lock
+  if [ "$envfile" = - ]; then
+    rm -f "$BASE/data/account.env" "$UNIT_DIR/$U_HOST.service.d/90-account.conf"
+    rmdir "$UNIT_DIR/$U_HOST.service.d" 2>/dev/null || true
+    log "аккаунт убран: $BASE/data/account.env удалён (новые сессии не заведутся, пока не передать аккаунт)"
+  else
+    log "файл окружения аккаунта: $(grep -c '=' "$envfile" || true) строк(и) — значения не печатаю"
+  fi
+  domain=$(domain_current); domain=${domain:--}
+  write_units "$ver" "$domain" "$envfile"
+  if [ -n "$NO_SYSTEMD" ]; then log "аккаунт записан, юнит не перезапущен (PERIMETER_V2_NO_SYSTEMD)"; return 0; fi
+  sysd daemon-reload
+  sysd restart "$U_HOST"
+  sleep 1
+  log "host=$(sysd is-active "$U_HOST" 2>/dev/null || true)"
+  if [ -f "$BASE/data/account.env" ]; then log "готово: аккаунт на сервере — сессии заведутся"; else log "готово: аккаунта на сервере нет"; fi
+}
+
 cmd_uninstall_plan() {
   setup "${1:-}"
   log "base=$BASE"
@@ -682,12 +713,13 @@ cmd_uninstall_plan() {
     log "sessions=$([ -f "$BASE/data/sessions.json" ] && printf 1 || printf 0)"
     log "feeds=$([ -d "$BASE/data/feeds" ] && ls "$BASE/data/feeds" 2>/dev/null | wc -l || printf 0)"
     log "devices=$([ -f "$BASE/data/devices.json" ] && printf 1 || printf 0)"
+    log "account=$([ -f "$BASE/data/account.env" ] && printf 1 || printf 0)"
   fi
   for u in $U_HOST $U_HUB $U_PROXY; do log "unit_$u=$([ -f "$UNIT_DIR/$u.service" ] && echo yes || echo no)"; done
   out=$(hello "$(any_node || true)" "$HUB_PORT" || true)
   log "busy=$(printf '%s\n' "$out" | sed -n 2p)"
   log "always=службы perimeter-v2-host, perimeter-v2-hub, perimeter-v2-proxy и их юниты; каталог $BASE/app, runtime, caddy; пароль канала; реестр устройств"
-  log "optional=данные (реестр сессий и журналы лент) — флажком"
+  log "optional=данные (реестр сессий, журналы лент, окружение аккаунта account.env) — флажком"
 }
 
 cmd_uninstall() {
@@ -720,6 +752,7 @@ case ${1:-} in
   install) shift; cmd_install "$@" ;;
   update) shift; cmd_update "$@" ;;
   rollback) shift; cmd_rollback "$@" ;;
+  account) shift; cmd_account "$@" ;;
   uninstall-plan) shift; cmd_uninstall_plan "$@" ;;
   uninstall) shift; [ $# -ge 2 ] || fail "uninstall <данные 0|1> <сухой 0|1>"; cmd_uninstall "$@" ;;
   autoupdate) shift; cmd_autoupdate "$@" ;;

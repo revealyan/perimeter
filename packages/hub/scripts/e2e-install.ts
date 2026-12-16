@@ -184,6 +184,12 @@ try {
     run(join(BASE, 'caddy/caddy'), ['version']).text.split('\n')[0]);
   check('юниты: хост и хаб (прокси без домена не пишется), переменные из установщика, аккаунт — drop-in', unit('perimeter-v2-host')?.env['PERIMETER_HOST_PORT'] === String(HOST_PORT) && unit('perimeter-v2-hub')?.env['PERIMETER_VERSION'] === '2.0.0-pre.1' && unit('perimeter-v2-proxy') === null && existsSync(join(T, 'config/systemd/user/perimeter-v2-host.service.d/90-account.conf')));
   check('вход снаружи без домена закрыт: у хаба нет публичного адреса', unit('perimeter-v2-hub')?.env['PERIMETER_PUBLIC_ORIGIN'] === undefined);
+  // аккаунт — отдельной командой (приложение передаёт профиль аккаунта): «-» убирает файл и drop-in, файл — ставит заново
+  const accDrop = join(T, 'config/systemd/user/perimeter-v2-host.service.d/90-account.conf');
+  r = run('sh', [join(first, 'perimeter-v2-server.sh'), 'account', '-']);
+  check('account -: файл окружения и drop-in убраны, статус account=no', r.code === 0 && !existsSync(join(BASE, 'data/account.env')) && !existsSync(accDrop) && kv(run(SHIM, ['status']).text).get('account') === 'no', r.text.trim().split('\n').slice(-2).join(' | ').slice(0, 200));
+  r = run('sh', [join(first, 'perimeter-v2-server.sh'), 'account', account]);
+  check('account <файл>: файл 0600 и drop-in на месте, статус account=yes, значения не печатались', r.code === 0 && existsSync(join(BASE, 'data/account.env')) && existsSync(accDrop) && spawnSync('stat', ['-c', '%a', join(BASE, 'data/account.env')], { encoding: 'utf8' }).stdout.trim() === '600' && kv(run(SHIM, ['status']).text).get('account') === 'yes' && !r.text.includes('fake'), r.text.trim().split('\n').slice(-2).join(' | ').slice(0, 200));
 
   up('perimeter-v2-host');
   up('perimeter-v2-hub');

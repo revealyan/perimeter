@@ -2,11 +2,11 @@
 // (что уходит на сервер под root / sudo / пользователем), спаривание — события и подтверждение через stdin.
 import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import { INSTALL_URL, V2ServerInstaller, cleanDomain, parseDevices, parseStatusV2, parseUninstallPlanV2, probeScript, shimScript, sslipDomain } from './server-install-v2.mjs';
+import { INSTALL_URL, MODEL_VARS, V2ServerInstaller, accountEnvText, cleanDomain, localProfiles, parseDevices, parseStatusV2, parseUninstallPlanV2, probeScript, shimScript, sslipDomain } from './server-install-v2.mjs';
 
 /** Поддельный ssh2-клиент: exec по правилам (match → out/code), stdin — строкой, write — в журнал; скрипт ответа на запись. */
 function fakeClient(rules, { onWrite } = {}) {
-  const c = { execs: [], writes: [], ended: 0 };
+  const c = { execs: [], stdins: [], writes: [], ended: 0 };
   c.exec = (cmd, cb) => {
     const stream = new EventEmitter();
     stream.stderr = new EventEmitter();
@@ -14,6 +14,7 @@ function fakeClient(rules, { onWrite } = {}) {
     stream.write = (data) => { c.writes.push(String(data)); onWrite?.(cmd, String(data), stream); return true; };
     stream.close = () => undefined;
     stream.end = (stdin) => {
+      c.stdins.push(String(stdin ?? ''));
       // скрипты уходят через stdin: правило смотрит команду вместе с ним
       const rule = rules.find((r) => r.match.test(`${cmd}\n${stdin ?? ''}`)) ?? { out: '', code: 0 };
       setTimeout(() => {
@@ -40,6 +41,30 @@ describe('разбор вывода perimeter-v2', () => {
     expect(st.units).toEqual({ host: true, hub: true, proxy: true });
     expect(st.active).toEqual({ host: 'active', hub: 'active', proxy: 'active' });
     expect(parseStatusV2('mode=user\ndomain=\nautoupdate=off\n')).toMatchObject({ mode: 'user', url: '', autoupdate: false, units: { proxy: false } });
+    // аккаунт для сессий: строка account=yes|no (установщик ≥ pre.9); нет строки — нет
+    expect(parseStatusV2(`${STATUS_ROOT}account=yes\n`).account).toBe(true);
+    expect(parseStatusV2(`${STATUS_ROOT}account=no\n`).account).toBe(false);
+    expect(parseStatusV2(STATUS_ROOT).account).toBe(false);
+  });
+  it('профили этого компьютера: имена, описание, модель, env — только строки; текст окружения — env профиля + модель во всех слотах', () => {
+    const file = JSON.stringify({ version: 1, profiles: [
+      { name: 'zai', description: 'z.ai GLM · кодинг-план', model: 'glm-5.4', configDir: '/x/.claude', env: { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'secret-1', BROKEN: 5, EMPTY: '' } },
+      { name: 'oauth', description: 'Claude (вход в браузере)', model: 'opus' },
+      { description: 'без имени' },
+    ] });
+    const ps = localProfiles('/nowhere', () => file);
+    expect(ps.map((p) => p.name)).toEqual(['zai', 'oauth']);
+    expect(ps[0].env).toEqual({ ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'secret-1' });
+    expect(ps[1].env).toEqual({});
+    expect(localProfiles('/nowhere', () => { throw new Error('нет файла'); })).toEqual([]);
+    const text = accountEnvText(ps[0]);
+    const kv = Object.fromEntries(text.split('\n').map((l) => l.split('=')));
+    expect(kv.ANTHROPIC_AUTH_TOKEN).toBe('secret-1');
+    expect(kv.ANTHROPIC_BASE_URL).toBe('https://api.z.ai/api/anthropic');
+    for (const k of MODEL_VARS) expect(kv[k]).toBe('glm-5.4');
+    // свой слот в env профиля не перебивается моделью
+    expect(Object.fromEntries(accountEnvText({ model: 'm', env: { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'small' } }).split('\n').map((l) => l.split('=')))).toMatchObject({ ANTHROPIC_MODEL: 'm', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'small' });
+    expect(accountEnvText(ps[1])).toBe('ANTHROPIC_MODEL=opus\nANTHROPIC_DEFAULT_SONNET_MODEL=opus\nANTHROPIC_DEFAULT_OPUS_MODEL=opus\nANTHROPIC_DEFAULT_HAIKU_MODEL=opus');
   });
   it('devices --json и uninstall-plan', () => {
     const d = parseDevices('devices.count=1\ndevice={"id":"c0ff","name":"Телефон","platform":"iOS · Chrome","rights":["read","write","perm"]}\n');
@@ -131,6 +156,34 @@ describe('V2ServerInstaller на поддельном ssh', () => {
     expect(mk).toContain('umask 077');
     expect(inner(c.execs.find((x) => x.includes('install.sh')))).toContain(`--env-file '/tmp/perimeter-account.Ab12Cd'`);
     expect(c.execs.some((x) => x.includes("rm -f '/tmp/perimeter-account.Ab12Cd'"))).toBe(true);
+  });
+  it('аккаунт на сервер: профиль → файл 0600 через stdin, `perimeter-v2 account <файл>`, после — убран; null — account -; старый установщик — «обновите»', async () => {
+    const out = (extra) => `uid=0\nsudo=no\n${STATUS_ROOT.slice(STATUS_ROOT.indexOf('mode='))}${extra}`;
+    const rules = [
+      { match: /status/, out: out('account=no\n') },
+      { match: /mktemp \/tmp\/perimeter-account/, out: '/tmp/perimeter-account.Xy1234\n' },
+      { match: /'account' '\/tmp\/perimeter-account\.Xy1234'/, out: 'файл окружения аккаунта: 2 строк(и) — значения не печатаю\nготово: аккаунт на сервере — сессии заведутся\n' },
+      { match: /rm -f/, out: '' },
+    ];
+    const c = fakeClient(rules);
+    const inst = new V2ServerInstaller({ connect: async () => c });
+    const r = await inst.account(conn, { envText: 'ANTHROPIC_AUTH_TOKEN=fake\nANTHROPIC_BASE_URL=https://gw\n' });
+    expect(r).toEqual({ ok: true, message: 'готово: аккаунт на сервере — сессии заведутся' });
+    const mk = c.execs.find((x) => x.includes('mktemp /tmp/perimeter-account'));
+    expect(mk).toContain('umask 077');
+    // скрипт shim с аргументами уходит через stdin (сам аргумент «account» и файл — в нём)
+    expect(c.stdins.some((x) => x.includes("'account' '/tmp/perimeter-account.Xy1234'"))).toBe(true);
+    expect(c.execs.some((x) => x.includes("rm -f '/tmp/perimeter-account.Xy1234'"))).toBe(true);
+    // убрать: без файла, аргумент «-»; файл окружения не передаётся
+    const cr = fakeClient([{ match: /status/, out: out('account=yes\n') }, { match: /'account' '-'/, out: 'аккаунт убран: … удалён\nготово: аккаунта на сервере нет\n' }]);
+    const rr = await new V2ServerInstaller({ connect: async () => cr }).account(conn, { envText: null });
+    expect(rr).toEqual({ ok: true, message: 'готово: аккаунта на сервере нет' });
+    expect(cr.execs.some((x) => x.includes('mktemp /tmp/perimeter-account'))).toBe(false);
+    expect(cr.stdins.some((x) => x.includes("'account' '-'"))).toBe(true);
+    // на сервере установщик без команды account
+    const co = fakeClient([{ match: /status/, out: out('') }, { match: /mktemp \/tmp\/perimeter-account/, out: '/tmp/perimeter-account.Xy1234\n' }, { match: /'account'/, out: 'Perimeter v2: не знаю команду «account» — perimeter-v2 help\n', code: 2 }, { match: /rm -f/, out: '' }]);
+    expect(await new V2ServerInstaller({ connect: async () => co }).account(conn, { envText: 'A=b\n' })).toMatchObject({ ok: false, message: expect.stringContaining('Обновить до новейшего') });
+    expect(co.execs.some((x) => x.includes("rm -f '/tmp/perimeter-account.Xy1234'"))).toBe(true);
   });
   it('shim-команды: status/devices/uninstall идут perimeter-v2; под sudo — через sudo -n', async () => {
     const rules = [{ match: /status/, out: 'uid=0\nsudo=no\n' }, { match: /'devices'/, out: 'devices.count=1\ndevice={"id":"ab","name":"Т","rights":[]}\n' }];

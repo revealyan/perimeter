@@ -80,6 +80,20 @@ describe('страница сервера v2', () => {
     expect(page).toContain("sel.product === 'v2'");
     expect(page).toContain('<ServerDetailV2');
   });
+  it('«Аккаунт для сессий»: статус из `account=`, профиль этого приложения — в сервер, «Убрать» — account -', async () => {
+    const fs = await import('node:fs');
+    const src = fs.readFileSync(new URL('./ServerDetailV2.tsx', import.meta.url), 'utf8');
+    expect(src).toContain('Аккаунт для сессий');
+    expect(src).toContain("ipcM.v2Profiles()");
+    expect(src).toContain("ipcM!.v2Account!(conn.id, profile)");
+    expect(src).toContain("ipcM!.v2Account!(conn.id, null)");
+    expect(src).toContain("st.account ? 'Заменить на сервере' : 'Передать на сервер'");
+    const preload = fs.readFileSync(new URL('../../../../main/preload.mjs', import.meta.url), 'utf8');
+    expect(preload).toContain("invoke('perimeter:v2-account', { id: connId, profile })");
+    const main = fs.readFileSync(new URL('../../../../main/index.mjs', import.meta.url), 'utf8');
+    expect(main).toContain("ipcMain.handle('perimeter:v2-profiles'");
+    expect(main).toContain('envKeys: Object.keys(p.env).sort()');
+  });
 });
 
 describe('спаривание по QR из приложения', () => {

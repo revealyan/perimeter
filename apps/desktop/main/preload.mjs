@@ -183,6 +183,14 @@ contextBridge.exposeInMainWorld('perimeterIPC', {
   v2Revoke(connId, deviceId) {
     return ipcRenderer.invoke('perimeter:v2-revoke', { id: connId, deviceId });
   },
+  /** профили аккаунтов этого компьютера — без значений env */
+  v2Profiles() {
+    return ipcRenderer.invoke('perimeter:v2-profiles');
+  },
+  /** аккаунт для сессий на сервере: профиль по имени; null — убрать */
+  v2Account(connId, profile) {
+    return ipcRenderer.invoke('perimeter:v2-account', { id: connId, profile });
+  },
   v2UninstallPlan(connId) {
     return ipcRenderer.invoke('perimeter:v2-uninstall-plan', connId);
   },

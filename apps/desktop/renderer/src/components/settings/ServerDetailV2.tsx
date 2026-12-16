@@ -11,6 +11,7 @@ import { ConnForm, ipcError } from './ConnForm';
 type Status = PerimeterV2Status;
 type Device = PerimeterV2Device;
 type Plan = { base?: string; size?: string; sessions?: boolean; devices?: boolean; always?: string; optional?: string };
+type Profile = { name: string; description: string; model: string; envKeys: string[]; transferable: boolean };
 
 const ACCESS_TEXT: Record<string, string> = { root: 'вход под root — системные службы', sudo: 'вход с sudo — системные службы', user: 'без root — службы пользователя, порты 80/443 недоступны' };
 const ago = (ts?: number): string => {
@@ -25,7 +26,7 @@ const ago = (ts?: number): string => {
 export function ServerDetailV2({ conn, onRefresh, onRemoved, onOpenConsole }: { conn: Conn; onRefresh: () => void; onRemoved: () => void; /** закрыть настройки и показать пульт v2 этого сервера */ onOpenConsole?: (id: string) => void }) {
   const ipcM = typeof window === 'undefined' ? undefined : window.perimeterIPC;
   const [st, setSt] = useState<Status | null>(null);
-  const [busy, setBusy] = useState<'' | 'install' | 'domain' | 'sslip' | 'uninstall' | 'revoke'>('');
+  const [busy, setBusy] = useState<'' | 'install' | 'domain' | 'sslip' | 'account' | 'uninstall' | 'revoke'>('');
   const [log, setLog] = useState<string[]>([]);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [domain, setDomain] = useState('');
@@ -34,6 +35,8 @@ export function ServerDetailV2({ conn, onRefresh, onRemoved, onOpenConsole }: { 
   const [pair, setPair] = useState(false);
   const [uninstall, setUninstall] = useState<{ plan: Plan; keepData: boolean } | null>(null);
   const [edit, setEdit] = useState(false);
+  const [profiles, setProfiles] = useState<Profile[] | null>(null);
+  const [profile, setProfile] = useState('');
   const logRef = useRef<HTMLPreElement>(null);
   useEffect(() => { logRef.current?.scrollTo(0, logRef.current?.scrollHeight); }, [log]);
   useEffect(() => ipcM?.onServerLog?.((m) => { if (m.connId === conn.id) setLog((l) => [...l.slice(-300), m.line]); }), [conn.id, ipcM]);
@@ -45,6 +48,8 @@ export function ServerDetailV2({ conn, onRefresh, onRemoved, onOpenConsole }: { 
       setSt(s);
       setDevices(s.installed ? (await ipcM.v2Devices?.(conn.id).catch(() => null))?.devices ?? [] : null);
       if (!sslip && ipcM.v2SslipDomain) setSslip((await ipcM.v2SslipDomain(conn.id).catch(() => ({ domain: '' }))).domain);
+      // профили аккаунтов этого компьютера — для «Аккаунт для сессий» (один раз; значения env не приходят)
+      if (profiles === null && ipcM.v2Profiles) setProfiles((await ipcM.v2Profiles().catch(() => null))?.profiles ?? []);
     } catch (e) {
       setSt({ ok: false, message: ipcError(e) });
     }
@@ -67,6 +72,8 @@ export function ServerDetailV2({ conn, onRefresh, onRemoved, onOpenConsole }: { 
     } catch (e) { setResult({ ok: false, text: ipcError(e) }); }
   };
   const revoke = (id: string) => run('revoke', () => ipcM!.v2Revoke!(conn.id, id));
+  const sendAccount = () => run('account', () => ipcM!.v2Account!(conn.id, profile));
+  const removeAccount = () => run('account', () => ipcM!.v2Account!(conn.id, null));
 
   const installed = st?.installed === true;
   const url = st?.url || (conn.publicDomain ? `https://${conn.publicDomain}` : '');
@@ -121,6 +128,23 @@ export function ServerDetailV2({ conn, onRefresh, onRemoved, onOpenConsole }: { 
                   <span className="dim">Телефон: QR и код сверки — здесь, подтверждение — кнопкой.</span>
                   <Button variant="primary" icon="smartphone" disabled={busy !== '' || !st.domain} onClick={() => { setResult(null); setPair(true); }} data-tip={st.domain ? undefined : 'Сначала публичный доступ: телефону нужен адрес, по которому он дойдёт до пульта'}>Спарить телефон по QR</Button>
                 </div>
+              </div>
+
+              <div className="sv2-card ui-card" data-account={st.account ? 'yes' : 'no'}>
+                <div className="ui-h"><span>Аккаунт для сессий</span>{st.account ? <span className="ui-pill ok">на сервере есть</span> : <span className="ui-pill wait">нет — сессии не заведутся</span>}</div>
+                <p className="dim">Сессии на сервере ходят к провайдеру с ключом аккаунта. Профиль этого приложения передаётся по ssh в <span className="mono">data/account.env</span> (0600, пользователь службы) — ключ в окне не показывается; движки на сервере перезапустятся.</p>
+                {profiles === null ? <div className="dim">смотрю профили этого приложения…</div> : profiles.length === 0
+                  ? <div className="dim">В этом приложении нет профилей с ключом — добавьте аккаунт в «Аккаунты и модели» и обновите страницу.</div>
+                  : (
+                    <div className="conn-form-actions">
+                      <select className="sv2-domain" value={profile} onChange={(e) => setProfile(e.target.value)} aria-label="Аккаунт" disabled={busy !== ''}>
+                        <option value="">аккаунт этого приложения…</option>
+                        {profiles.map((p) => <option key={p.name} value={p.name} disabled={!p.transferable}>{p.name}{p.description ? ` · ${p.description}` : ''}{p.model ? ` · ${p.model}` : ''}{p.transferable ? '' : ' — вход через браузер, ключом не передаётся'}</option>)}
+                      </select>
+                      <Button variant={st.account ? 'secondary' : 'primary'} disabled={busy !== '' || !profile} onClick={() => void sendAccount()} data-tip="Адрес провайдера и ключ профиля → на сервер; при идущих ходах установщик подождёт">{busy === 'account' ? 'Передаю…' : st.account ? 'Заменить на сервере' : 'Передать на сервер'}</Button>
+                      {st.account && <Button variant="ghost" disabled={busy !== ''} onClick={() => void removeAccount()} data-tip="Убрать файл окружения аккаунта с сервера">Убрать</Button>}
+                    </div>
+                  )}
               </div>
 
               <div className="sv2-card ui-card">

@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { Tunnel, testConnection } from './tunnel.mjs';
 import { ConnectionManager, migrateClientDir, validateInput } from './connections.mjs';
 import { ServerInstaller } from './server-install.mjs';
-import { V2ServerInstaller, cleanDomain, sslipDomain } from './server-install-v2.mjs';
+import { V2ServerInstaller, accountEnvText, cleanDomain, localProfiles, sslipDomain } from './server-install-v2.mjs';
 import { ensureLocalServer, localSupervisorEnv } from './local-server.mjs';
 import { installKeyWithPassword, keysDir } from './ssh-keys.mjs';
 import { LocalSupervisor } from './local-sup.mjs';
@@ -413,6 +413,26 @@ ipcMain.handle('perimeter:v2-devices', async (_e, id) => {
 });
 ipcMain.handle('perimeter:v2-revoke', async (_e, arg) => {
   try { return await installer2.revoke(connOf(String(arg?.id ?? '')), arg?.deviceId); } catch (e) { return { ok: false, message: e.message }; }
+});
+/** Профили аккаунтов этого компьютера — имена, описание, модель и ключи env без значений (для «Аккаунт → на сервер»). */
+ipcMain.handle('perimeter:v2-profiles', async () => {
+  try {
+    return { ok: true, profiles: localProfiles().map((p) => ({ name: p.name, description: p.description, model: p.model, envKeys: Object.keys(p.env).sort(), transferable: Object.keys(p.env).length > 0 })) };
+  } catch (e) { return { ok: false, message: e.message }; }
+});
+/** Аккаунт для сессий на сервере: профиль этого компьютера (env берётся по имени внутри main-процесса) или null — убрать. */
+ipcMain.handle('perimeter:v2-account', async (_e, arg) => {
+  const id = String(arg?.id ?? '');
+  try {
+    let envText = null;
+    if (typeof arg?.profile === 'string' && arg.profile !== '') {
+      const p = localProfiles().find((x) => x.name === arg.profile);
+      if (!p) return { ok: false, message: `профиля «${arg.profile}» нет в ~/.perimeter/profiles.json` };
+      envText = accountEnvText(p);
+      if (!envText) return { ok: false, message: 'у этого профиля нет env (аккаунт по входу в браузере) — файлом на сервер не передаётся' };
+    }
+    return await installer2.account(connOf(id), { envText }, logTo(id));
+  } catch (e) { return { ok: false, message: e.message }; }
 });
 ipcMain.handle('perimeter:v2-uninstall-plan', async (_e, id) => {
   try { return await installer2.uninstallPlan(connOf(id)); } catch (e) { return { ok: false, message: e.message }; }
