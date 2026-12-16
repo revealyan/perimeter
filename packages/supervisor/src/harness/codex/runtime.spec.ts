@@ -116,7 +116,9 @@ describe('процесс один на аккаунт', () => {
 
 describe('ход', () => {
   it('send → turn/start с input (картинка — image {url}); события текста, размышлений, shell, итог; реплика среди хода — следующим ходом; interrupt', async () => {
-    const f = fake();
+    // «долго» — ход на минуту, как в wss-acp: с 300 мс на медленном раннере ход завершался сам раньше, чем доходил
+    // interrupt (16.12, release-v2 pre.6: 'completed' вместо 'interrupted'), а прерываем его мы сами
+    const f = fake({ env: { FAKE_CODEX_LONG_MS: '60000' } });
     const a = await open(f.r, f.home);
     await waitFor(() => sent(f.home, 'thread/start').length === 1);
     const evs = collect(a);

@@ -442,6 +442,7 @@ export default function App() {
           onSearchAll={() => setSearch({ foreign: false })}
           onSearchForeign={() => setSearch({ foreign: true })}
           onLogin={(env, profile) => setLoginFor({ env, profile })}
+          onOpenV2={setActiveEnv}
         />
       )}
       {syncEnv && <SyncDialog client={clients.get(syncEnv)} onClose={() => setSyncEnv(null)} />}

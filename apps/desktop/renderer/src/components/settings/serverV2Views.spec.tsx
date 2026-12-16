@@ -20,6 +20,14 @@ describe('пульт v2 в рабочей области', () => {
     expect(v2ConsoleUrl({ ...v2, publicDomain: undefined } as never)).toBe('app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8801&server=185.119.17.62');
     expect(v2ConsoleUrl({ ...v2, wsUrl: 'ipc://c-v2' } as never)).toBeNull();
   });
+  it('сайдбар беты: сервер v2 — кнопка «открыть пульт», а не глухая подсказка', async () => {
+    const fs = await import('node:fs');
+    const sidebar = fs.readFileSync(new URL('../Sidebar.tsx', import.meta.url), 'utf8');
+    expect(sidebar).toContain('открыть пульт →');
+    expect(sidebar).toContain('onClick={() => onOpenV2?.(env)}');
+    const app = fs.readFileSync(new URL('../../App.tsx', import.meta.url), 'utf8');
+    expect(app).toContain('onOpenV2={setActiveEnv}');
+  });
   it('без Electron — заглушка; с мостом — webview с адресом и своим разделом хранения, публичный адрес — кнопкой', async () => {
     const { V2Console } = await import('../V2Console');
     const props = { envs: [v2 as never], onSelectEnv: () => undefined, onGeneral: () => undefined };
