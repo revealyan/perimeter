@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import type { Nav, SessionRow } from '../data/types';
 import { PROJECTS, timeLabel } from '../data/sessions';
 import { SECTIONS } from '../data/mock';
+import { LIVE_SECTIONS } from '../lib/liveUi';
 import { cx } from '../lib/cx';
 import { navOf } from '../lib/url';
 import { envCounts, sidebarGroups, urgentSessions } from '../lib/sessions';
@@ -12,7 +13,7 @@ import { Icon, type IconName } from './Icon';
 
 const NAV: Array<{ id: Nav; icon: IconName; label: string; badge?: number }> = [
   { id: 'new', icon: 'edit', label: 'Новая сессия' },
-  { id: 'tasks', icon: 'tasks', label: 'Задачи', badge: 3 },
+  { id: 'tasks', icon: 'tasks', label: 'Задачи' },
   { id: 'kb', icon: 'kb', label: 'База знаний' },
   { id: 'search', icon: 'search', label: 'Поиск' },
 ];
@@ -32,6 +33,8 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
   const groups = sidebarGroups(c.sessions, PROJECTS, c.filter, { projectless: c.live });
   const urgent = urgentSessions(c.sessions, c.filter);
   const n = envCounts(c.sessions);
+  const sections = c.live ? SECTIONS.filter((s) => (LIVE_SECTIONS as readonly string[]).includes(s.id)) : SECTIONS;
+  const taskCount = c.tasks.reduce((sum, col) => sum + col.tasks.length, 0);
 
   const chip = (k: 'all' | 'here' | 'vps', label: string, dot?: boolean): ReactNode => (
     <button key={k} type="button" className={cx('chip', c.filter === k && 'on')} onClick={() => c.setFilter(k)} aria-pressed={c.filter === k}>
@@ -45,14 +48,14 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
       <nav className="snav" aria-label="Разделы">
         {NAV.map(({ id, icon, label, badge }) => (
           <button key={id} type="button" className={cx('sni', nav === id && 'on')} aria-current={nav === id ? 'page' : undefined} onClick={() => c.go({ kind: id })}>
-            <Icon n={icon} />{label}{badge !== undefined && <><span className="sp"></span><span className="pill n">{badge}</span></>}
+            <Icon n={icon} />{label}{id === 'tasks' && taskCount > 0 && <><span className="sp"></span><span className="pill n">{taskCount}</span></>}
           </button>
         ))}
       </nav>
       <div className="sdiv"></div>
       {settings ? (
         <nav className="snav" style={{ paddingTop: 2 }} aria-label="Разделы настроек">
-          {SECTIONS.map((s) => (
+          {sections.map((s) => (
             <button key={s.id} type="button" className={cx('sni', section === s.id && 'on')} aria-current={section === s.id ? 'page' : undefined} onClick={() => c.go({ kind: 'settings', section: s.id })}>
               <Icon n={s.icon as IconName} />{s.name}
             </button>
@@ -62,9 +65,11 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
         <>
           <div className="scap">
             Сессии<span className="sp"></span>
-            <span className="chips" role="group" aria-label="Среда">
-              {chip('all', `Все ${n.all}`)}{chip('here', 'Здесь', true)}{chip('vps', 'VPS', true)}
-            </span>
+            {!c.live && (
+              <span className="chips" role="group" aria-label="Среда">
+                {chip('all', `Все ${n.all}`)}{chip('here', 'Здесь', true)}{chip('vps', 'VPS', true)}
+              </span>
+            )}
           </div>
           <div className="plist">
             {urgent.map((s) => (
@@ -83,7 +88,7 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
                 ))}
               </div>
             ))}
-            <div className="more">Показать ещё</div>
+            {!c.live && <div className="more">Показать ещё</div>}
           </div>
         </>
       )}

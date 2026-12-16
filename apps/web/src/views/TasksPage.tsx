@@ -7,6 +7,8 @@ import { useConsole } from '../app/Console';
 import { Icon } from '../components/Icon';
 import { Select } from '../components/primitives';
 import { useDismiss } from '../components/Menu';
+import { LiveEmpty } from '../components/LiveEmpty';
+import { LIVE_EMPTY } from '../lib/liveUi';
 
 const WHO: Array<[string, string, string, 'a' | 'b' | 'c']> = [
   ['opus', 'Claude · подписка · opus', 'Ферма', 'a'],
@@ -44,6 +46,7 @@ export function TasksPage() {
   const [text, setText] = useState('');
   const modal = useRef<HTMLDivElement>(null);
   useDismiss(modal, () => setDialog(false));
+  if (c.live && c.tasks.length === 0) return <section className="page"><LiveEmpty title="Задачи" text={LIVE_EMPTY.tasks} /></section>;
   const first = c.tasks.find((col) => col.id === 'queue')?.tasks[0];
   // диалог по адресу (?dialog=1) открывается с первой задачей очереди
   const shown = task ?? first ?? null;

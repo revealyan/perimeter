@@ -35,6 +35,8 @@ interface State {
   draft: Draft;
   /** последняя открытая сессия — туда ведёт «Настройки», если нажать пилюлю ещё раз */
   lastSessionId: string;
+  /** живой режим: папка на сервере для новой сессии (пусто — хаб решит сам) */
+  draftCwd: string;
   /** доска задач */
   tasks: TaskColumn[];
   /** предложение агента — черновик раздела базы знаний */
@@ -70,6 +72,8 @@ export interface Console extends State, Picks {
   closeToast: () => void;
   setPick: (patch: Partial<Picks>) => void;
   setDraft: (patch: Partial<Draft>) => void;
+  /** живой режим: папка на сервере, где заведётся новая сессия */
+  setDraftCwd: (cwd: string) => void;
   /** задача ушла агенту: завелась сессия с вводной, агент в ней начинает ход */
   assignTask: (taskId: string, agent: string, color: 'a' | 'b' | 'c', intro: string) => void;
   resolveKbDraft: (r: 'accepted' | 'declined') => void;
@@ -135,7 +139,7 @@ function parseFilter(v: string | null): EnvFilter {
   return v === 'vps' || v === 'here' ? v : 'all';
 }
 
-function initialState(): State {
+function initialState(live: boolean): State {
   const q = new URLSearchParams(location.search);
   const view = parseView(q, ACTIVE_SESSION_ID);
   const s: State = {
@@ -150,9 +154,10 @@ function initialState(): State {
     toast: null,
     draft: { project: 'perimeter', env: 'vps' },
     lastSessionId: view.kind === 'session' ? view.id : ACTIVE_SESSION_ID,
-    tasks: TASK_COLUMNS.map((col) => ({ ...col, tasks: col.tasks.map((t) => ({ ...t })) })),
+    tasks: live ? [] : TASK_COLUMNS.map((col) => ({ ...col, tasks: col.tasks.map((t) => ({ ...t })) })),
     kbDraft: 'open',
     stash: {},
+    draftCwd: '',
   };
   // стенд: ?moved=1 — состояние «после переезда» (кадр 4b)
   if (q.get('moved') === '1' && view.kind === 'session') {
@@ -186,7 +191,7 @@ function useRunTurn(patchFeed: (id: string, fn: (feed: FeedItem[]) => FeedItem[]
  * знаний, поиск, настройки) в этом режиме пока на подставных данных.
  */
 export function ConsoleProvider({ children, live }: { children: ReactNode; live?: LiveSource }) {
-  const [state, setState] = useState<State>(initialState);
+  const [state, setState] = useState<State>(() => initialState(live != null));
   const [prefs, setPrefsRaw] = usePrefs();
   const [settings, setSettings] = useState<Settings>(() => loadSettings(localStorage.getItem(SETTINGS_KEY), document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'));
   const settingsRef = useRef(settings);
@@ -251,7 +256,7 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
       // живой режим: реплика уходит хабу и вернётся в ленту записью самого сервера
       const fail = (e: unknown) => patch(() => ({ toast: { id: Date.now(), text: `Не отправилось: ${String((e as Error)?.message ?? e).slice(0, 160)}` } }));
       // название — из первых слов реплики, как у подставной (иначе у сессии хаба останется «сессия-<id>»)
-      if (state.view.kind === 'new') { void live.create(text, { name: titleFrom(text) }).then((r) => go({ kind: 'session', id: r.sessionId }), fail); return; }
+      if (state.view.kind === 'new') { void live.create(text, { name: titleFrom(text), ...(state.draftCwd.trim() ? { cwd: state.draftCwd.trim() } : {}) }).then((r) => go({ kind: 'session', id: r.sessionId }), fail); return; }
       if (state.view.kind === 'session') void live.send(state.view.id, text).catch(fail);
       return;
     }
@@ -331,6 +336,7 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     },
     resolveKbDraft: (r) => patch(() => ({ kbDraft: r })),
     setDraft: (p) => patch((s) => ({ draft: { ...s.draft, ...p } })),
+    setDraftCwd: (cwd) => patch(() => ({ draftCwd: cwd })),
   };
   // выбранная сессия и её данные — производные
   const openId = state.view.kind === 'session' ? state.view.id : null;

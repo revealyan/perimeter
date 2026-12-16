@@ -3,6 +3,8 @@
 import { useState } from 'react';
 import type { KbPage as Page } from '../data/types';
 import { KB_PAGES, kbPagesAfter } from '../data/mock';
+import { LiveEmpty } from '../components/LiveEmpty';
+import { LIVE_EMPTY } from '../lib/liveUi';
 import { cx } from '../lib/cx';
 import { useConsole } from '../app/Console';
 import { Icon } from '../components/Icon';
@@ -21,6 +23,7 @@ function Item({ page, on, onPick }: { page: Page; on: boolean; onPick: (id: stri
 export function KbPage() {
   const c = useConsole();
   const [pageId, setPageId] = useState('client');
+  if (c.live) return <section className="page"><LiveEmpty title="База знаний" text={LIVE_EMPTY.kb} /></section>;
   // решение по черновику меняет дерево: «Записать» — раздел становится обычной страницей, «Отклонить» — исчезает
   const pages = kbPagesAfter(c.kbDraft);
   const page = pages.find((p) => p.id === pageId) ?? pages[0]!;

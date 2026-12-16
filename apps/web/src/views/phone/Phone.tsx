@@ -6,6 +6,8 @@ import type { FeedItem } from '../../data/types';
 import { SEARCH_DOCS, SECTIONS, kbPagesAfter, type SectionId } from '../../data/mock';
 import { PROJECTS, timeLabel } from '../../data/sessions';
 import { byEnv, envCounts, sidebarGroups, urgentSessions } from '../../lib/sessions';
+import { LIVE_EMPTY, LIVE_SECTIONS, accessText } from '../../lib/liveUi';
+import { LiveEmpty } from '../../components/LiveEmpty';
 import { searchDocs } from '../../lib/search';
 import { cx } from '../../lib/cx';
 import { useConsole } from '../../app/Console';
@@ -25,6 +27,7 @@ const MODE: Record<string, string> = { normal: 'Normal', auto: 'Авто', accep
 const MODEL: Record<string, string> = { sonnet: 'Sonnet', opus: 'Opus', haiku: 'Haiku' };
 const plural = (n: number): string => `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'сессия' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 'сессии' : 'сессий'}`;
 const dotOk = <i className="dot" style={{ background: 'var(--ok)' }}></i>;
+const dotOff = <i className="dot" style={{ background: 'var(--warn)' }}></i>;
 
 /* строка состояния — только для сверки с кадрами */
 const SIG = '<svg viewBox="0 0 18 12" width="18" height="12" fill="currentColor"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="5" y="5" width="3" height="7" rx="1"/><rect x="10" y="2.5" width="3" height="9.5" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg>';
@@ -62,10 +65,10 @@ function PSessions({ onOpen, onCreate }: { onOpen: (id: string) => void; onCreat
   );
   return (
     <>
-      <PHeader title="Сессии" sub={<span>{dotOk} {byEnv(c.sessions, 'vps').length ? 'VPS на связи' : 'VPS не на связи'} · {plural(c.sessions.length)}</span>}
+      <PHeader title="Сессии" sub={<span>{c.live ? (c.source?.access === 'ready' || c.source?.access === 'local' ? dotOk : dotOff) : dotOk} {c.live ? accessText(c.source?.access ?? 'connecting') : byEnv(c.sessions, 'vps').length ? 'VPS на связи' : 'VPS не на связи'} · {plural(c.sessions.length)}</span>}
         right={<button type="button" className="btn primary" style={{ height: 34, padding: '0 14px' }} onClick={onCreate}><Icon n="plus" s />Новая</button>} />
       <div className="pbody">
-        <div className="pchips">{chip('all', `Все ${n.all}`)}{chip('here', `Здесь ${n.here}`, true)}{chip('vps', `VPS ${n.vps}`, true)}</div>
+        <div className="pchips">{chip('all', `Все ${n.all}`)}{!c.live && <>{chip('here', `Здесь ${n.here}`, true)}{chip('vps', `VPS ${n.vps}`, true)}</>}</div>
         <div className="plist">
           {urgentSessions(c.sessions, c.filter).map((s) => (
             <button type="button" className="prow" style={{ paddingLeft: 10 }} key={s.id} onClick={() => onOpen(s.id)}><span className="nm">{s.name}</span><span className="st w"><i className="dot"></i>ждёт</span><span className="tm">{timeLabel(s.time)}</span></button>
@@ -137,8 +140,9 @@ function PTasks({ onOpen }: { onOpen: (id: string) => void }) {
   const c = useConsole();
   return (
     <>
-      <PHeader title="Задачи" sub={<span>{c.tasks[0]!.tasks.length + c.tasks[1]!.tasks.length + c.tasks[2]!.tasks.length} открытых · perimeter</span>} />
+      <PHeader title="Задачи" sub={<span>{c.tasks.reduce((sum, col) => sum + col.tasks.length, 0)} открытых</span>} />
       <div className="pbody pscroll">
+        {c.live && c.tasks.length === 0 && <LiveEmpty title="Задачи" text={LIVE_EMPTY.tasks} />}
         <div style={{ padding: '0 16px' }}>
           {c.tasks.map((col) => (
             <div className="psteps" key={col.id}>
@@ -157,8 +161,10 @@ function PTasks({ onOpen }: { onOpen: (id: string) => void }) {
 }
 
 function PKb() {
+  const c = useConsole();
   const [pageId, setPageId] = useState<string | null>(null);
-  const pages = kbPagesAfter(useConsole().kbDraft);
+  if (c.live) return <><PHeader title="База знаний" back={() => undefined} /><div className="pbody pscroll"><LiveEmpty title="База знаний" text={LIVE_EMPTY.kb} /></div></>;
+  const pages = kbPagesAfter(c.kbDraft);
   const page = pages.find((p) => p.id === pageId);
   if (!page) {
     return (
@@ -191,6 +197,7 @@ function PSearch({ onOpen }: { onOpen: (id: string) => void }) {
   const c = useConsole();
   const [q, setQ] = useState('');
   const hits = searchDocs(SEARCH_DOCS, q);
+  if (c.live) return <><PHeader title="Поиск" back={() => undefined} /><div className="pbody pscroll"><LiveEmpty title="Поиск" text={LIVE_EMPTY.search} /></div></>;
   return (
     <>
       <PHeader title="Поиск" back={() => undefined} />
@@ -212,14 +219,16 @@ function PSearch({ onOpen }: { onOpen: (id: string) => void }) {
 }
 
 function PSettings() {
+  const c = useConsole();
   const [section, setSection] = useState<SectionId | null>(null);
+  const sections = c.live ? SECTIONS.filter((s) => (LIVE_SECTIONS as readonly string[]).includes(s.id)) : SECTIONS;
   if (!section) {
     return (
       <>
         <PHeader title="Настройки" back={() => setSection('general')} />
         <div className="pbody">
           <div className="pnav">
-            {SECTIONS.map((s) => (
+            {sections.map((s) => (
               <button type="button" className="pni" key={s.id} onClick={() => setSection(s.id)}><Icon n={s.icon as IconName} />{s.name}</button>
             ))}
           </div>
@@ -243,18 +252,26 @@ function PMore({ go, onOpen }: { go: (t: PTab) => void; onOpen: (id: string) => 
   if (screen === 'settings') return <PSettings />;
   return (
     <>
-      <PHeader title="Ещё" sub={<span>{dotOk} 2 среды на связи · синк в порядке</span>} />
+      <PHeader title="Ещё" sub={<span>{dotOk} {c.live ? accessText(c.source?.access ?? 'connecting') : '2 среды на связи · синк в порядке'}</span>} />
       <div className="pbody">
+        {c.live ? (
+          <div className="pcard" data-live="server">
+            <div className="t">Сервер</div><span className="mono">{location.host}</span>
+            <div className="row"><Icon n="server" />Сессии<span className="r">{plural(c.sessions.length)}</span></div>
+            {c.source?.device && <div className="row"><Icon n="phone" />Вошли как «{c.source.device.name}»<span className="r">{c.source.device.rights.join(', ')}</span></div>}
+          </div>
+        ) : (
         <div className="pcard">
           <div className="t">Среды</div>{'Сессии и синк проектов · обновлено только что'}
           <div className="row"><Icon n="laptop" />Здесь · ноутбук<span className="r">{plural(byEnv(c.sessions, 'here').length)}</span></div><div className="bar"><i style={{ width: '18%' }}></i></div>
           <div className="row"><Icon n="server" />VPS · velohost<span className="r">{plural(byEnv(c.sessions, 'vps').length)}</span></div><div className="bar"><i style={{ width: '42%' }}></i></div>
         </div>
+        )}
         <div className="pnav">
-          <button type="button" className="pni" onClick={() => go('t')}><Icon n="tasks" />Задачи<span className="sp"></span><span className="r"><span className="pill n">3</span></span></button>
-          <button type="button" className="pni" onClick={() => setScreen('kb')}><Icon n="kb" />База знаний<span className="sp"></span><span className="r">{kbPagesAfter(c.kbDraft).length} страниц</span></button>
+          <button type="button" className="pni" onClick={() => go('t')}><Icon n="tasks" />Задачи{!c.live && <><span className="sp"></span><span className="r"><span className="pill n">3</span></span></>}</button>
+          <button type="button" className="pni" onClick={() => setScreen('kb')}><Icon n="kb" />База знаний{!c.live && <><span className="sp"></span><span className="r">{kbPagesAfter(c.kbDraft).length} страниц</span></>}</button>
           <button type="button" className="pni" onClick={() => setScreen('search')}><Icon n="search" />Поиск</button>
-          <button type="button" className="pni" onClick={() => c.showToast('Новых уведомлений нет')}><Icon n="bell" />Уведомления<span className="sp"></span><span className="r">2 новых</span></button>
+          <button type="button" className="pni" onClick={() => c.showToast('Новых уведомлений нет')}><Icon n="bell" />Уведомления{!c.live && <><span className="sp"></span><span className="r">2 новых</span></>}</button>
           <button type="button" className="pni" onClick={() => setScreen('settings')}><Icon n="set" />Настройки</button>
         </div>
       </div>
@@ -307,7 +324,7 @@ export function Phone({ chrome }: { chrome: boolean }) {
       )}
       {tab === 'f' && (draft || !row) && (
         <>
-          <PHeader title="Новая сессия" back={() => setDraft(false)} sub={`${PROJECTS.find((p) => p.id === c.draft.project)?.name ?? ''} · ${c.draft.env === 'vps' ? 'VPS' : 'здесь'}`} />
+          <PHeader title="Новая сессия" back={() => setDraft(false)} sub={c.live ? (c.draftCwd.trim() || 'папка по умолчанию') : `${PROJECTS.find((p) => p.id === c.draft.project)?.name ?? ''} · ${c.draft.env === 'vps' ? 'VPS' : 'здесь'}`} />
           <div className="pbody"><div className="pfeed"><div className="pagent dim">{'Реплика в композере заведёт сессию в выбранном проекте и среде'}</div></div><PComposer mode="draft" onSent={() => { setDraft(false); setTab('f'); }} /></div>
         </>
       )}

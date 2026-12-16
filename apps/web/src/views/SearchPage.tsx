@@ -2,6 +2,8 @@
 import { useMemo, useState } from 'react';
 import type { SearchKind } from '../data/types';
 import { SEARCH_DOCS } from '../data/mock';
+import { LiveEmpty } from '../components/LiveEmpty';
+import { LIVE_EMPTY } from '../lib/liveUi';
 import { searchDocs } from '../lib/search';
 import { cx } from '../lib/cx';
 import { useConsole } from '../app/Console';
@@ -19,6 +21,7 @@ export function SearchPage() {
   const [period, setPeriod] = useState(PERIODS[0]!);
   const [kinds, setKinds] = useState<SearchKind[]>(['session', 'task', 'kb']);
   const hits = useMemo(() => searchDocs(SEARCH_DOCS, q, { env, kinds }), [q, env, kinds]);
+  if (c.live) return <section className="page"><LiveEmpty title="Поиск" text={LIVE_EMPTY.search} /></section>;
   const secs = (0.04 + hits.length * 0.011).toFixed(2).replace('.', ',');
   const count = (k: SearchKind): number => searchDocs(SEARCH_DOCS, q, { env, kinds: [k] }).length;
   const toggleKind = (k: SearchKind): void => setKinds((ks) => (ks.includes(k) ? ks.filter((x) => x !== k) : [...ks, k]));
