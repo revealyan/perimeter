@@ -118,14 +118,19 @@ try {
   ssh('echo y > /tmp/phone-shot.in');
   await phone.wait(() => document.querySelector('.paircard')?.getAttribute('data-phase') === 'done', 'подтверждено', 20000);
   await sleep(1800);
-  await phone.wait(() => document.querySelectorAll('textarea').length > 0, 'пульт открылся после спаривания', 20000);
+  await phone.wait(() => !!document.querySelector('.phone') && document.querySelector('.gate') === null, 'пульт открылся после спаривания', 20000);
   await sleep(1200);
-  await phone.shot('02-home');
-  // экраны сайдбара пульта
-  for (const [label, text] of [['03-tasks', 'Задачи'], ['04-kb', 'База знаний'], ['05-search', 'Поиск']] as const) {
-    try { await phone.click('.pside button, .pside a, aside button', text); await sleep(1200); await phone.shot(label); } catch (e) { console.log('пропуск', label, String(e instanceof Error ? e.message : e).slice(0, 80)); }
-  }
-  try { await phone.click('button', 'Настройки'); await sleep(1200); await phone.shot('06-settings'); } catch (e) { console.log('пропуск настроек', String(e instanceof Error ? e.message : e).slice(0, 80)); }
+  await phone.shot('02-sessions');
+  // экраны телефона: новая сессия (карточка сервера, папка), лента, задачи, ещё, настройки
+  const tap = async (label: string, text: string): Promise<void> => {
+    try { await phone.click('.ptab, .phead button, .pni, .pnav button', text); await sleep(1200); await phone.shot(label); }
+    catch (e) { console.log('пропуск', label, String(e instanceof Error ? e.message : e).slice(0, 80)); }
+  };
+  await tap('03-new', 'Новая');
+  await tap('04-tasks', 'Задачи');
+  await tap('05-more', 'Ещё');
+  await tap('06-settings', 'Настройки');
+  await tap('07-access', 'Доступ');
   console.log('ошибки страницы:', phone.errors.length ? phone.errors.slice(0, 5).join(' | ') : 'нет');
   cdp.close();
 } finally {

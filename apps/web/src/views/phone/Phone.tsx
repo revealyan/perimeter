@@ -244,6 +244,7 @@ function PSettings() {
   );
 }
 
+
 function PMore({ go, onOpen }: { go: (t: PTab) => void; onOpen: (id: string) => void }) {
   const c = useConsole();
   const [screen, setScreen] = useState<'kb' | 'search' | 'settings' | null>(null);
@@ -258,7 +259,7 @@ function PMore({ go, onOpen }: { go: (t: PTab) => void; onOpen: (id: string) => 
           <div className="pcard" data-live="server">
             <div className="t">Сервер</div><span className="mono">{location.host}</span>
             <div className="row"><Icon n="server" />Сессии<span className="r">{plural(c.sessions.length)}</span></div>
-            {c.source?.device && <div className="row"><Icon n="phone" />Вошли как «{c.source.device.name}»<span className="r">{c.source.device.rights.join(', ')}</span></div>}
+            {c.source?.device && <div className="row"><Icon n="phone" /><span>Вошли как «{c.source.device.name}»<span className="dim"> · {c.source.device.rights.join(', ')}</span></span></div>}
           </div>
         ) : (
         <div className="pcard">
@@ -281,6 +282,7 @@ function PMore({ go, onOpen }: { go: (t: PTab) => void; onOpen: (id: string) => 
 
 export function Phone({ chrome }: { chrome: boolean }) {
   const c = useConsole();
+  const taskCount = c.tasks.reduce((sum, col) => sum + col.tasks.length, 0);
   const [tab, setTab] = useState<PTab>(() => (['s', 'f', 't', 'm'] as const).find((x) => x === new URLSearchParams(location.search).get('ptab')) ?? 's');
   const [draft, setDraft] = useState(false);
   const pfeedRef = useState(() => ({ current: null as HTMLDivElement | null }))[0];
@@ -325,7 +327,12 @@ export function Phone({ chrome }: { chrome: boolean }) {
       {tab === 'f' && (draft || !row) && (
         <>
           <PHeader title="Новая сессия" back={() => setDraft(false)} sub={c.live ? (c.draftCwd.trim() || 'папка по умолчанию') : `${PROJECTS.find((p) => p.id === c.draft.project)?.name ?? ''} · ${c.draft.env === 'vps' ? 'VPS' : 'здесь'}`} />
-          <div className="pbody"><div className="pfeed"><div className="pagent dim">{'Реплика в композере заведёт сессию в выбранном проекте и среде'}</div></div><PComposer mode="draft" onSent={() => { setDraft(false); setTab('f'); }} /></div>
+          <div className="pbody"><div className="pfeed">{c.live ? (
+            <label className="live-cwd" style={{ alignItems: 'stretch', margin: '8px 0 0' }}>
+              <span className="dim">Папка на сервере для новой сессии</span>
+              <input className="mono" value={c.draftCwd} onChange={(e) => c.setDraftCwd(e.target.value)} placeholder="пусто — хаб решит сам (например /home/perimeter/project)" spellCheck={false} aria-label="Папка на сервере" />
+            </label>
+          ) : <div className="pagent dim">{'Реплика в композере заведёт сессию в выбранном проекте и среде'}</div>}</div><PComposer mode="draft" onSent={() => { setDraft(false); setTab('f'); }} /></div>
         </>
       )}
       {tab === 't' && <PTasks onOpen={open} />}
@@ -333,7 +340,7 @@ export function Phone({ chrome }: { chrome: boolean }) {
       <Toast />
       <div className="ptabs" role="tablist">
         {TABS.map(({ id: t, icon, label, badge }) => (
-          <button type="button" key={t} role="tab" aria-selected={tab === t} className={cx('ptab', tab === t && 'on')} onClick={() => { setTab(t); setDraft(false); }}><Icon n={icon} />{label}{badge !== undefined && <span className="b">{badge}</span>}</button>
+          <button type="button" key={t} role="tab" aria-selected={tab === t} className={cx('ptab', tab === t && 'on')} onClick={() => { setTab(t); setDraft(false); }}><Icon n={icon} />{label}{(c.live ? (t === 't' ? taskCount : 0) : badge ?? 0) > 0 && <span className="b">{t === 't' && c.live ? taskCount : badge}</span>}</button>
         ))}
       </div>
     </div>

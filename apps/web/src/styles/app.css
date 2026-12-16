@@ -182,3 +182,15 @@ html[data-wall="flat"] .win{background:var(--wall)}
 .gate .pairlink{display:flex;gap:8px;margin:14px auto 0;max-width:520px}
 .gate .pairlink input{flex:1;min-width:0;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--fg);font-size:13px}
 .gate .err{color:var(--bad,#e5484d);font-size:13px;margin:8px 0 0}
+
+/* телефон: строки настроек и таблица устройств не едут вбок — статус под текстом, таблица карточками */
+.phone .rowc{flex-wrap:wrap;row-gap:6px;white-space:normal}
+.phone .rowc .tt{flex:1 1 100%;min-width:0}
+.phone .rowc .tt small{white-space:normal}
+.phone .rowc>.st{margin-left:34px}
+.phone .access table.t,.phone .access table.t tbody,.phone .access table.t tr,.phone .access table.t td{display:block;width:auto}
+.phone .access table.t thead{display:none}
+.phone .access table.t tr{padding:10px 0;border-bottom:1px solid var(--line)}
+.phone .access table.t td{border:0;padding:2px 0;white-space:normal}
+.phone .access table.t td.n{text-align:left;padding-top:6px}
+.phone .pcard .row{white-space:normal}
