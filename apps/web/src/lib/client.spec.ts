@@ -83,6 +83,34 @@ describe('HubClient', () => {
     r.client.close();
   });
 
+  it('ack на hello с моделями аккаунта сервера: models, defaultModel (только из списка), в onReady', async () => {
+    const sockets: FakeSocket[] = [];
+    const ready: Array<{ level: number; features: string[]; models?: Array<{ id: string }>; defaultModel?: string }> = [];
+    const client = new HubClient({
+      url: 'ws://hub', retryMs: [5, 20], cmdTimeoutMs: 2000,
+      socket: () => { const s = new FakeSocket(); sockets.push(s); setTimeout(() => s.serverAccept(), 1); return s; },
+      onReady: (r) => ready.push(r),
+    });
+    client.open();
+    await until(() => sockets[0]!.sent.length > 0);
+    const hello = sockets[0]!.frame(0);
+    sockets[0]!.push({ v: 1, ts: 1, id: hello['id'], ok: true, data: { proto: 2, features: ['subscribe', 'models'], models: [{ id: 'glm-5.4', label: 'GLM-5.4' }, { id: 'glm-4.6' }, { bad: true }, null], defaultModel: 'glm-5.4' } });
+    await until(() => client.ready);
+    expect(client.models.map((m) => m.id)).toEqual(['glm-5.4', 'glm-4.6']);
+    expect(client.defaultModel).toBe('glm-5.4');
+    expect(ready[0]).toMatchObject({ level: 2, features: ['subscribe', 'models'], defaultModel: 'glm-5.4' });
+    expect(ready[0]?.models?.map((m) => m.id)).toEqual(['glm-5.4', 'glm-4.6']);
+    // defaultModel не из списка — игнорируется; моделей нет — пусто и без defaultModel
+    client.close();
+    const c2 = new HubClient({ url: 'ws://hub', socket: () => { const s = new FakeSocket(); sockets.push(s); setTimeout(() => s.serverAccept(), 1); return s; }, onReady: (r) => ready.push(r) });
+    c2.open();
+    await until(() => sockets[1]!.sent.length > 0);
+    sockets[1]!.push({ v: 1, ts: 1, id: sockets[1]!.frame(0)['id'], ok: true, data: { proto: 2, features: [], models: [{ id: 'a' }], defaultModel: 'zzz' } });
+    await until(() => c2.ready);
+    expect(c2.defaultModel).toBeUndefined();
+    expect(ready[1]).not.toHaveProperty('defaultModel');
+    c2.close();
+  });
   it('команда: ответ по id; отказ сервера — ClientError с кодом; до готовности команда ждёт рукопожатия', async () => {
     const r = rig();
     r.client.open();

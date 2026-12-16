@@ -88,9 +88,13 @@ export function Composer({ mode }: { mode: 'session' | 'draft' }) {
   const close = () => c.setPopover(null);
   const toggle = (id: 'env' | 'ctx' | 'model' | 'effort' | 'access') => c.setPopover(c.popover === id ? null : id);
 
-  // живой режим: модель, усилие, доступ и среда хабом не выбираются, контекста он не отдаёт — одни подставные
-  // пикеры не показываем; слева — настоящие данные строки сессии (аккаунт · модель), справа — отправка
+  // живой режим: усилие, доступ, среду и вложения хаб не выбирает, контекста не отдаёт — подставные пикеры не показываем;
+  // модель — настоящая, из аккаунта сервера (файл моделей: выбор для новой сессии), в сессии слева — её «аккаунт · модель»
   if (c.live) {
+    const models = c.source?.models ?? [];
+    const def = c.source?.defaultModel;
+    const labelOf = (id: string): string => models.find((m) => m.id === id)?.label ?? id;
+    const defLabel = `По умолчанию${def ? ` · ${labelOf(def)}` : ''}`;
     return (
       <div className="comp" data-live="composer">
         <div className="cbox">
@@ -98,6 +102,10 @@ export function Composer({ mode }: { mode: 'session' | 'draft' }) {
             onChange={(e) => { setValue(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${e.target.scrollHeight}px`; }} onKeyDown={key} />
           <div className="cbar">
             {mode === 'session' && c.active && <span className="dim" style={{ fontSize: 13, padding: '0 4px' }}>{c.active.model}</span>}
+            {mode === 'draft' && models.length > 0 && (
+              <Picker id="model" icon="spark" label={c.liveModel ? labelOf(c.liveModel) : defLabel} head="Модель новой сессии — из аккаунта сервера" options={[['', defLabel] as [string, string], ...models.map((m): [string, string] => [m.id, m.label ?? m.id])]} current={c.liveModel ?? ''}
+                open={c.popover === 'model'} toggle={() => toggle('model')} anchor={modelRef} onPick={(k) => { c.setLiveModel(k || null); close(); }} />
+            )}
             <span className="sp"></span>
             <button type="button" className={cx('send', value.trim() && 'on')} aria-label="Отправить" disabled={!value.trim()} onClick={send}><Icon n="up" /></button>
           </div>

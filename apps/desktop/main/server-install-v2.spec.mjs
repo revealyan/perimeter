@@ -2,7 +2,7 @@
 // (что уходит на сервер под root / sudo / пользователем), спаривание — события и подтверждение через stdin.
 import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import { INSTALL_URL, MODEL_VARS, V2ServerInstaller, accountEnvText, cleanDomain, localProfiles, parseDevices, parseStatusV2, parseUninstallPlanV2, probeScript, shimScript, sslipDomain } from './server-install-v2.mjs';
+import { INSTALL_URL, MODEL_VARS, V2ServerInstaller, accountEnvText, accountModelsJson, cleanDomain, localProfiles, parseDevices, parseStatusV2, parseUninstallPlanV2, probeScript, shimScript, sslipDomain } from './server-install-v2.mjs';
 
 /** Поддельный ssh2-клиент: exec по правилам (match → out/code), stdin — строкой, write — в журнал; скрипт ответа на запись. */
 function fakeClient(rules, { onWrite } = {}) {
@@ -48,7 +48,7 @@ describe('разбор вывода perimeter-v2', () => {
   });
   it('профили этого компьютера: имена, описание, модель, env — только строки; текст окружения — env профиля + модель во всех слотах', () => {
     const file = JSON.stringify({ version: 1, profiles: [
-      { name: 'zai', description: 'z.ai GLM · кодинг-план', model: 'glm-5.4', configDir: '/x/.claude', env: { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'secret-1', BROKEN: 5, EMPTY: '' } },
+      { name: 'zai', description: 'z.ai GLM · кодинг-план', model: 'glm-5.4', configDir: '/x/.claude', env: { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'secret-1', BROKEN: 5, EMPTY: '' }, models: [{ id: 'glm-4.6', description: 'быстрая' }, { id: 'glm-5.4' }, { id: 'glm-4.6' }, { id: '' }, { nope: 1 }] },
       { name: 'oauth', description: 'Claude (вход в браузере)', model: 'opus' },
       { description: 'без имени' },
     ] });
@@ -56,6 +56,12 @@ describe('разбор вывода perimeter-v2', () => {
     expect(ps.map((p) => p.name)).toEqual(['zai', 'oauth']);
     expect(ps[0].env).toEqual({ ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'secret-1' });
     expect(ps[1].env).toEqual({});
+    // модели профиля — для файла моделей на сервере: без дублей и пустых, модель профиля — первой и по умолчанию
+    expect(ps[0].models.map((m) => m.id)).toEqual(['glm-4.6', 'glm-5.4']);
+    expect(JSON.parse(accountModelsJson(ps[0]))).toEqual({ default: 'glm-5.4', models: [{ id: 'glm-4.6', description: 'быстрая' }, { id: 'glm-5.4' }] });
+    expect(JSON.parse(accountModelsJson({ model: 'm', models: [] }))).toEqual({ default: 'm', models: [{ id: 'm' }] });
+    expect(accountModelsJson({ models: [] })).toBe('');
+    expect(JSON.parse(accountModelsJson({ model: 'm', models: [{ id: 'x' }] }))).toEqual({ default: 'm', models: [{ id: 'm' }, { id: 'x' }] });
     expect(localProfiles('/nowhere', () => { throw new Error('нет файла'); })).toEqual([]);
     const text = accountEnvText(ps[0]);
     const kv = Object.fromEntries(text.split('\n').map((l) => l.split('=')));
@@ -162,13 +168,18 @@ describe('V2ServerInstaller на поддельном ssh', () => {
     const rules = [
       { match: /status/, out: out('account=no\n') },
       { match: /mktemp \/tmp\/perimeter-account/, out: '/tmp/perimeter-account.Xy1234\n' },
-      { match: /'account' '\/tmp\/perimeter-account\.Xy1234'/, out: 'файл окружения аккаунта: 2 строк(и) — значения не печатаю\nготово: аккаунт на сервере — сессии заведутся\n' },
+      { match: /mktemp \/tmp\/perimeter-models/, out: '/tmp/perimeter-models.Mk1\n' },
+      { match: /'account' '\/tmp\/perimeter-account\.Xy1234'/, out: 'файл окружения аккаунта: 2 строк(и) — значения не печатаю\nмодели аккаунта: …/models.json\nготово: аккаунт на сервере — сессии заведутся\n' },
       { match: /rm -f/, out: '' },
     ];
     const c = fakeClient(rules);
     const inst = new V2ServerInstaller({ connect: async () => c });
-    const r = await inst.account(conn, { envText: 'ANTHROPIC_AUTH_TOKEN=fake\nANTHROPIC_BASE_URL=https://gw\n' });
+    const r = await inst.account(conn, { envText: 'ANTHROPIC_AUTH_TOKEN=fake\nANTHROPIC_BASE_URL=https://gw\n', modelsJson: JSON.stringify({ default: 'glm-5.4', models: [{ id: 'glm-5.4' }] }) });
     expect(r).toEqual({ ok: true, message: 'готово: аккаунт на сервере — сессии заведутся' });
+    // файл моделей — второй временный файл и второй аргумент; после команды убран
+    const mkM = c.execs.find((x) => x.includes('mktemp /tmp/perimeter-models'));
+    expect(mkM).toContain('umask 077');
+    expect(c.stdins.some((x) => x.includes("'account' '/tmp/perimeter-account.Xy1234' '/tmp/perimeter-models.Mk1'") || x.includes("'account' '/tmp/perimeter-account.Xy1234' '/tmp/perimeter-models."))).toBe(true);
     const mk = c.execs.find((x) => x.includes('mktemp /tmp/perimeter-account'));
     expect(mk).toContain('umask 077');
     // скрипт shim с аргументами уходит через stdin (сам аргумент «account» и файл — в нём)

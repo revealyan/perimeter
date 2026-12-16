@@ -199,5 +199,7 @@ html[data-wall="flat"] .win{background:var(--wall)}
 .phone .pcard .row{white-space:normal}
 /* модель сессии вместо метки среды — длинная, обрезается, имя строки не теснит */
 .srow .evm,.prow .evm{max-width:40%;overflow:hidden;text-overflow:ellipsis}
+/* живой режим, телефон: выбор модели новой сессии — нативный select, выглядящий как строка композера */
+.pcbar select.pick{appearance:none;-webkit-appearance:none;background:none;border:0;color:inherit;font:inherit;padding:0;margin:0;cursor:pointer;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* живой режим, сессий нет: подсказка в списке переносится, а не обрезается */
 .srow[data-live="no-sessions"]{white-space:normal;height:auto;line-height:1.35;padding-top:8px;padding-bottom:8px}

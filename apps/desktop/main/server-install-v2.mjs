@@ -108,13 +108,41 @@ export function localProfiles(file = join(homedir(), '.perimeter', 'profiles.jso
     const env = p.env && typeof p.env === 'object' && !Array.isArray(p.env)
       ? Object.fromEntries(Object.entries(p.env).filter(([, v]) => typeof v === 'string' && v.trim() !== ''))
       : {};
-    out.push({ name: p.name, description: typeof p.description === 'string' ? p.description : '', model: typeof p.model === 'string' ? p.model : '', env });
+    const models = [];
+    for (const m of (Array.isArray(p.models) ? p.models : [])) {
+      if (!m || typeof m !== 'object' || typeof m.id !== 'string' || m.id.trim() === '' || models.some((x) => x.id === m.id)) continue;
+      models.push({
+        id: m.id,
+        ...(typeof m.label === 'string' ? { label: m.label } : {}),
+        ...(typeof m.description === 'string' ? { description: m.description } : {}),
+        ...(Array.isArray(m.efforts) ? { efforts: m.efforts.filter((e) => typeof e === 'string') } : {}),
+      });
+    }
+    out.push({ name: p.name, description: typeof p.description === 'string' ? p.description : '', model: typeof p.model === 'string' ? p.model : '', env, models });
   }
   return out;
 }
 
 /** Слоты, которыми Claude Code подменяет sonnet/opus/haiku и модель по умолчанию: шлюз (z.ai и т. п.) чужих имён не знает. */
 export const MODEL_VARS = ['ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL'];
+
+/**
+ * Файл моделей для сервера (data/models.json): список моделей профиля — что пульт предложит для новой сессии; модель
+ * профиля — по умолчанию. Нет списка — одна модель профиля. Пусто — файла не будет (выбора не будет).
+ */
+export function accountModelsJson(profile) {
+  const model = typeof profile?.model === 'string' ? profile.model.trim() : '';
+  const seen = new Set();
+  const models = [];
+  for (const m of (Array.isArray(profile?.models) ? profile.models : [])) {
+    if (!m || typeof m !== 'object' || typeof m.id !== 'string' || !m.id.trim() || seen.has(m.id)) continue;
+    seen.add(m.id);
+    models.push({ id: m.id, ...(typeof m.label === 'string' && m.label.trim() ? { label: m.label } : {}), ...(typeof m.description === 'string' && m.description.trim() ? { description: m.description.slice(0, 200) } : {}) });
+  }
+  if (model && !seen.has(model)) { models.unshift({ id: model }); seen.add(model); }
+  if (models.length === 0) return '';
+  return JSON.stringify({ ...(model && seen.has(model) ? { default: model } : {}), models });
+}
 
 /** Окружение аккаунта для сервера: env профиля + модель профиля во всех слотах, где её нет. Пусто — передавать нечего (OAuth-аккаунт хранится не в env). */
 export function accountEnvText(profile) {
@@ -319,27 +347,33 @@ export class V2ServerInstaller {
 
   /**
    * Аккаунт для сессий на сервере: `perimeter-v2 account` — envText → data/account.env (0600, пользователь службы),
-   * null — убрать. Перезапускает на сервере только host; при идущих ходах установщик откажет. → { ok, message }
+   * null — убрать; modelsJson — файл моделей (data/models.json: { default?, models }), '' — убрать. Перезапускает на сервере
+   * host и хаб; при идущих ходах установщик откажет. → { ok, message }
    */
-  async account(conn, { envText = null } = {}, onLine) {
+  async account(conn, { envText = null, modelsJson = '' } = {}, onLine) {
     try {
       const st = await this.status(conn);
       if (!st.ok || !st.installed) return { ok: false, message: st.message ?? 'Perimeter v2 на сервере не установлен' };
       return await this.withSsh(conn, async (c) => {
         let envFile = '';
+        let modelsFile = '';
         try {
-          if (typeof envText === 'string' && envText.trim() !== '') {
-            const w = await sshExec(c, 'umask 077; f=$(mktemp /tmp/perimeter-account.XXXXXX) || exit 1; cat >"$f"; echo "$f"', { stdin: `${envText.trimEnd()}\n` });
-            envFile = w.lines[w.lines.length - 1]?.trim() ?? '';
-            if (w.code !== 0 || !envFile.startsWith('/tmp/perimeter-account.')) throw new Error(`не получилось передать окружение аккаунта: ${w.lines.join(' ')}`);
-          }
-          const r = await runScript(c, this.shimCommand(st.access, st.serviceUser || this.svcOf(conn), ['account', envFile || '-']), [], { onLine });
+          const put = async (text, prefix) => {
+            const w = await sshExec(c, `umask 077; f=$(mktemp ${prefix}.XXXXXX) || exit 1; cat >"$f"; echo "$f"`, { stdin: `${text.trimEnd()}\n` });
+            const file = w.lines[w.lines.length - 1]?.trim() ?? '';
+            if (w.code !== 0 || !file.startsWith(`${prefix}.`)) throw new Error(`не получилось передать файл на сервер: ${w.lines.join(' ')}`);
+            return file;
+          };
+          if (typeof envText === 'string' && envText.trim() !== '') envFile = await put(envText, '/tmp/perimeter-account');
+          if (typeof modelsJson === 'string' && modelsJson.trim() !== '') modelsFile = await put(modelsJson, '/tmp/perimeter-models');
+          const r = await runScript(c, this.shimCommand(st.access, st.serviceUser || this.svcOf(conn), ['account', envFile || '-', modelsFile || '-']), [], { onLine });
           const ok = r.code === 0;
           // установщик на сервере старый (команды account ещё нет: shim «не знаю команду» или установщик печатает подсказку) — обновить и повторить
           if (r.lines.some((l) => /не знаю команду|perimeter-v2-server\.sh status/.test(l))) return { ok: false, message: 'Perimeter v2 на сервере старее 2.0.0-pre.9 — нажмите «Обновить до новейшего» и повторите' };
           return { ok, message: resultMessage(r.lines, ok) };
         } finally {
           if (envFile) await sshExec(c, `rm -f ${shq(envFile)}`).catch(() => undefined);
+          if (modelsFile) await sshExec(c, `rm -f ${shq(modelsFile)}`).catch(() => undefined);
         }
       });
     } catch (e) {

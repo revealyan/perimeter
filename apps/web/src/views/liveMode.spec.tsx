@@ -38,6 +38,23 @@ describe('композер в живом режиме', () => {
       for (const fake of ['data-pick="model"', 'data-pick="effort"', 'data-pick="access"', 'ringbtn', 'aria-label="Прикрепить"', 'Соннет']) expect(html).not.toContain(fake);
     }
   });
+  it('модели аккаунта сервера есть — в «новой сессии» настоящий выбор модели (по умолчанию · подпись), без моделей — выбора нет', async () => {
+    const { ConsoleProvider } = await import('../app/Console');
+    const withModels = new LiveSource({
+      cmd: async () => ({}), subscribe: async () => ({}), unsubscribe: async () => ({}), lastSeq: () => -1,
+      state: { ready: true, generation: 1, blocked: null }, features: ['models'],
+      models: [{ id: 'glm-5.4', label: 'GLM-5.4' }, { id: 'glm-4.6' }], defaultModel: 'glm-5.4',
+    } as never, { keyed: false });
+    const html = renderToString(<ConsoleProvider live={withModels}><Composer mode="draft" /></ConsoleProvider>);
+    expect(html).toContain('data-pick="model"');
+    expect(html).toContain('По умолчанию · GLM-5.4');
+    // в сессии — не выбор, а модель сессии; без моделей сервера — и в новой сессии выбора нет
+    expect(renderToString(<ConsoleProvider live={withModels}><Composer mode="session" /></ConsoleProvider>)).not.toContain('data-pick="model"');
+    const noModels = new LiveSource({ cmd: async () => ({}), subscribe: async () => ({}), unsubscribe: async () => ({}), lastSeq: () => -1, state: { ready: true, generation: 1, blocked: null }, models: [] } as never, { keyed: false });
+    expect(renderToString(<ConsoleProvider live={noModels}><Composer mode="draft" /></ConsoleProvider>)).not.toContain('data-pick="model"');
+    const src = (await import('node:fs')).readFileSync(new URL('../app/Console.tsx', import.meta.url), 'utf8');
+    expect(src).toContain("...(state.liveModel ? { model: state.liveModel } : {})");
+  });
   it('в подставном режиме пикеры на месте', () => {
     const html = render(false, <Composer mode="draft" />);
     expect(html).toContain('data-pick="model"');

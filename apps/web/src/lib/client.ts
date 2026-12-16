@@ -24,6 +24,9 @@ export interface HelloDevice { id: string; name: string; rights: DeviceRight[] }
 /** Сервер из event:hello: версия и время в работе на момент рукопожатия (at — когда его видели). */
 export interface ServerInfo { version: string; uptimeMs: number; at: number }
 
+/** Модель аккаунта сервера (из ack на hello): id — в cmd:session.new, label/description — подпись в пульте. */
+export interface ModelInfo { id: string; label?: string; description?: string; efforts?: string[] }
+
 /** Спаривание (страница /pair): присоединиться к талону по вызову первого соединения. */
 export interface PairJoin { pairId: string; secret: string; name: string; platform?: string; pubkey: string }
 
@@ -51,8 +54,8 @@ export interface ClientOptions {
   pairing?: PairJoin;
   /** событие сервера (не ответ): лента, сигналы, сведения */
   onEvent?: (frame: ClientFrame) => void;
-  /** рукопожатие прошло: уровень, возможности сервера, своё устройство (внешнему соединению) */
-  onReady?: (info: { level: number; features: string[]; device?: HelloDevice }) => void;
+/** рукопожатие прошло: уровень, возможности сервера, своё устройство (внешнему соединению), модели аккаунта сервера */
+  onReady?: (info: { level: number; features: string[]; device?: HelloDevice; models?: ModelInfo[]; defaultModel?: string }) => void;
   /** соединение оборвалось (повтор — сам; закрыл клиент — reconnect: false) */
   onClose?: (info: { reconnect: boolean; code?: number; reason?: string }) => void;
   /** устройство присоединилось к талону: код сверки — показать, дальше ждём подтверждения в пульте */
@@ -110,6 +113,8 @@ export class HubClient {
   private _rights: ReadonlySet<DeviceRight> = new Set();
   private _device: HelloDevice | undefined;
   private _features: readonly string[] = [];
+  private _models: readonly ModelInfo[] = [];
+  private _defaultModel?: string;
   private _server: ServerInfo | undefined;
   private _snap: ClientState = { ready: false, generation: 0, blocked: null, rights: this._rights };
 
@@ -130,6 +135,10 @@ export class HubClient {
   get features(): readonly string[] { return this._features; }
   /** Сервер из последнего event:hello: версия и сколько он в работе; до рукопожатия — undefined. */
   get server(): ServerInfo | undefined { return this._server; }
+  /** Модели аккаунта сервера из ack на hello (файл моделей установщика): выбор для новой сессии; пусто — сервер не предлагает. */
+  get models(): readonly ModelInfo[] { return this._models; }
+  /** Модель новой сессии по умолчанию (id из models), если клиент не выбрал. */
+  get defaultModel(): string | undefined { return this._defaultModel; }
   /** Курсор сессии — последний seq, виденный по любому соединению (для `since` при переподключении). */
   lastSeq(sessionId: string): number { return this.seqs.get(sessionId) ?? -1; }
 
@@ -248,13 +257,15 @@ export class HubClient {
     }
     const ack = await this.request(hello, this.cmdTimeoutMs, true);
     if (this.sock !== sock) return;
-    const data = (ack['data'] ?? {}) as { proto?: number; features?: string[]; device?: HelloDevice };
+    const data = (ack['data'] ?? {}) as { proto?: number; features?: string[]; device?: HelloDevice; models?: unknown; defaultModel?: unknown };
     const device = data.device && Array.isArray(data.device.rights) ? data.device : undefined;
+    this._models = Array.isArray(data.models) ? data.models.filter((m): m is ModelInfo => !!m && typeof m === 'object' && typeof (m as ModelInfo).id === 'string' && (m as ModelInfo).id !== '') : [];
+    this._defaultModel = typeof data.defaultModel === 'string' && this._models.some((m) => m.id === data.defaultModel) ? data.defaultModel : undefined;
     this._rights = new Set(device ? device.rights.filter((r): r is DeviceRight => (DEVICE_RIGHTS as readonly string[]).includes(r)) : DEVICE_RIGHTS);
     this._device = device;
     this._features = data.features ?? [];
     this.setReady(true, true);
-    this.o.onReady?.({ level: data.proto ?? 1, features: data.features ?? [], ...(device ? { device } : {}) });
+    this.o.onReady?.({ level: data.proto ?? 1, features: data.features ?? [], ...(device ? { device } : {}), ...(this._models.length ? { models: [...this._models], ...(this._defaultModel ? { defaultModel: this._defaultModel } : {}) } : {}) });
     // подписки прежнего соединения — с курсором: сервер дошлёт пропущенное (догон) или снапшот
     for (const [sessionId, s] of this.subs) {
       const since = this.seqs.get(sessionId) ?? s.since;

@@ -170,7 +170,7 @@ declare global {
       v2Devices?(connId: string): Promise<{ ok: boolean; message?: string; devices?: PerimeterV2Device[] }>;
       v2Revoke?(connId: string, deviceId: string): Promise<{ ok: boolean; message: string }>;
       /** профили аккаунтов этого компьютера (~/.perimeter/profiles.json) — без значений env; transferable — есть env, можно передать на сервер */
-      v2Profiles?(): Promise<{ ok: boolean; message?: string; profiles?: Array<{ name: string; description: string; model: string; envKeys: string[]; transferable: boolean }> }>;
+      v2Profiles?(): Promise<{ ok: boolean; message?: string; profiles?: Array<{ name: string; description: string; model: string; envKeys: string[]; transferable: boolean; models?: string[] }> }>;
       /** аккаунт для сессий на сервере: профиль этого компьютера по имени; null — убрать */
       v2Account?(connId: string, profile: string | null): Promise<{ ok: boolean; message: string }>;
       v2UninstallPlan?(connId: string): Promise<{ ok: boolean; message?: string; base?: string; size?: string; sessions?: boolean; devices?: boolean; always?: string; optional?: string }>;

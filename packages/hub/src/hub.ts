@@ -9,6 +9,7 @@ import {
 import { SessionStream, type Draft, type EmitResult, type HubClient } from './stream.js';
 import type { Effect } from './projector.js';
 import type { DeviceRecord, DeviceRegistry, Pairing } from './devices.js';
+import type { AccountModels } from './models.js';
 import type { OriginKind } from './wss.js';
 
 /** Вызов рукопожатия внешнего соединения (§3.2): выдаёт транспорт при открытии сокета, один раз и AUTH_NONCE_TTL_MS. */
@@ -58,6 +59,8 @@ export interface HubOptions {
   devices?: DeviceRegistry;
   /** спаривание: без него реестр только читается (list, revoke), спарить нельзя */
   pairing?: Pairing;
+  /** модели аккаунта сервера (файл моделей установщика): с ним хаб объявляет `models` и отдаёт список в ack на hello */
+  models?: AccountModels;
   /** отказы входа и отзывы — в журнал: внешние соединения видно по логу */
   log?: (line: string) => void;
   now?: () => number;
@@ -113,7 +116,7 @@ export class Hub {
     this.now = o.now ?? Date.now;
     this.log = o.log ?? (() => {});
     this.startedAt = this.now();
-    this.own = SERVER_FEATURES.filter((f) => f !== 'panels' && f !== 'rb' && (f !== 'device.auth' || o.devices !== undefined));
+    this.own = SERVER_FEATURES.filter((f) => f !== 'panels' && f !== 'rb' && (f !== 'device.auth' || o.devices !== undefined) && (f !== 'models' || o.models !== undefined));
     // реестр изменился — соединения отозванных режутся сразу (инвариант 19); спаривание — событием пульту
     o.devices?.onChange(() => this.cutRevoked());
     o.pairing?.listen((e) => this.broadcastAdmin(e));
@@ -423,7 +426,8 @@ export class Hub {
       for (const s of this.streams.values()) s.reissueCards();
     }
     const me = device ? { device: { id: device.id, name: device.name, rights: device.rights } } : {};
-    client.send(level === 2 ? ack(ts, cmd.id, { proto: level, features: this.features(), ...me }) : ack(ts, cmd.id, { features: [...HELLO_FEATURES] }));
+    const models = this.o.models && this.o.models.models.length ? { models: this.o.models.models, ...(this.o.models.defaultModel ? { defaultModel: this.o.models.defaultModel } : {}) } : {};
+    client.send(level === 2 ? ack(ts, cmd.id, { proto: level, features: this.features(), ...me, ...models }) : ack(ts, cmd.id, { features: [...HELLO_FEATURES] }));
   }
 
   /** Список сессий в форме уровня: уровню 1 — с очередью, как в v1 (окно 0.3.x читает очередь из списка). */

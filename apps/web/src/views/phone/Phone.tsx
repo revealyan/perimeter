@@ -99,8 +99,16 @@ function PComposer({ mode, onSent }: { mode: 'session' | 'draft'; onSent: () => 
         <textarea className="ctext" rows={1} value={value} placeholder={mode === 'draft' ? 'Начать новую сессию…' : 'Написать агенту…'} aria-label="Сообщение агенту"
           onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} />
         <div className="pcbar">
-          {/* живой режим: вложения, модель и режим хаб не выбирает — подставные пикеры не показываем, слева настоящая модель сессии */}
-          {c.live ? (mode === 'session' && c.active && <span className="dim" style={{ fontSize: 12.5 }}>{c.active.model}</span>) : (<>
+          {/* живой режим: вложения и режим хаб не выбирает — подставные пикеры не показываем; слева настоящая модель:
+              в сессии — её «аккаунт · модель», в новой — выбор из моделей аккаунта сервера */}
+          {c.live ? (mode === 'session'
+            ? (c.active && <span className="dim" style={{ fontSize: 12.5 }}>{c.active.model}</span>)
+            : (c.source?.models.length ?? 0) > 0 && (
+              <select className="pick live-model" aria-label="Модель новой сессии" value={c.liveModel ?? ''} onChange={(e) => c.setLiveModel(e.target.value || null)}>
+                <option value="">По умолчанию{c.source?.defaultModel ? ` · ${c.source.models.find((m) => m.id === c.source?.defaultModel)?.label ?? c.source.defaultModel}` : ''}</option>
+                {(c.source?.models ?? []).map((m) => <option key={m.id} value={m.id}>{m.label ?? m.id}</option>)}
+              </select>
+            )) : (<>
             <button type="button" className="plus" aria-label="Прикрепить"><Icon n="plus" /></button>
             <span className="pick"><Icon n="spark" />{MODEL[c.model]} <Icon n="d" /></span>
             <span className="pick"><Icon n="shield" />Авто <Icon n="d" /></span>

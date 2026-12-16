@@ -12,7 +12,7 @@
 import { z } from 'zod';
 // Имена своих экспортов не пересекаются с frames.ts: index.ts перепродаёт оба файла через `export *`.
 import {
-  PROTOCOL_VERSION, eventHello, eventPermissionRequest, eventSessionCreated, projectInfoSchema, sanitizeLastSeq,
+  PROTOCOL_VERSION, eventHello, eventPermissionRequest, eventSessionCreated, modelInfoSchema, projectInfoSchema, sanitizeLastSeq, type ModelInfoFrame,
 } from './frames.js';
 
 // ─── Уровень протокола ─────────────────────────────────────────────────────
@@ -352,6 +352,7 @@ export const SERVER_FEATURES = [
   'delta.batch',    // event:feed.delta батчами окна 30–50 мс
   'journal',        // журнал на диске: догон без дельт переживает рестарт
   'device.auth',    // ключ устройства в рукопожатии, реестр устройств
+  'models',         // ack на hello отдаёт модели аккаунта сервера (models, defaultModel)
   'panels',         // терминал, файлы, git, порты (кадры v1)
   'rb',             // удалённый браузер (кадры v1)
 ] as const;
@@ -388,14 +389,21 @@ export const helloAckDataSchema = z.object({
   proto: z.number().int().positive().optional(),
   /** соединение вошло по ключу устройства — его отпечаток, имя и права; локальному и уровню 1 поля нет */
   device: helloDeviceSchema.optional(),
+  /** модели аккаунта сервера (файл моделей установщика): выбор для новой сессии — cmd:session.new { model }; нет поля — модель по умолчанию */
+  models: z.array(modelInfoSchema).max(200).optional(),
+  /** модель новой сессии, если клиент не выбрал (id из models) */
+  defaultModel: z.string().min(1).optional(),
 });
 export type HelloAckData = z.infer<typeof helloAckDataSchema>;
 
 /** Данные ack на hello: пустой или битый ack — старый сервер (возможностей нет, уровень 1). */
-export function helloAck(data: unknown): { level: number; features: string[]; device?: HelloDevice } {
+export function helloAck(data: unknown): { level: number; features: string[]; device?: HelloDevice; models?: ModelInfoFrame[]; defaultModel?: string } {
   const parsed = helloAckDataSchema.safeParse(data);
   if (!parsed.success) return { level: MIN_PROTOCOL_LEVEL, features: [] };
-  return { level: negotiateLevel(parsed.data.proto), features: parsed.data.features ?? [], ...(parsed.data.device ? { device: parsed.data.device } : {}) };
+  return {
+    level: negotiateLevel(parsed.data.proto), features: parsed.data.features ?? [], ...(parsed.data.device ? { device: parsed.data.device } : {}),
+    ...(parsed.data.models && parsed.data.models.length ? { models: parsed.data.models } : {}), ...(parsed.data.defaultModel ? { defaultModel: parsed.data.defaultModel } : {}),
+  };
 }
 
 /**

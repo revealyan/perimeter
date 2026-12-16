@@ -5,7 +5,7 @@
 #   sh perimeter-v2-server.sh install <папка релиза> <пользователь|-> <домен|-> [файл окружения аккаунта|-]
 #   sh perimeter-v2-server.sh update [--yes] [--tag <тег>]  — новейший релиз канала (v2.0.0-pre…) → install
 #   sh perimeter-v2-server.sh rollback                      — прежняя версия (previous)
-#   sh perimeter-v2-server.sh account <файл окружения|->    — аккаунт для сессий (data/account.env, 0600; «-» — убрать); перезапускает только host
+#   sh perimeter-v2-server.sh account <файл окружения|-> [файл моделей|->] — аккаунт для сессий (data/account.env, 0600; «-» — убрать) и модели (data/models.json); перезапускает host и хаб
 #   sh perimeter-v2-server.sh uninstall-plan                — что уйдёт и сколько весит (только читает)
 #   sh perimeter-v2-server.sh uninstall <данные 0|1> <сухой 0|1>
 #   sh perimeter-v2-server.sh autoupdate on|off             — таймер: раз в час `update` (новее есть и ходы не идут — ставит)
@@ -318,6 +318,7 @@ Environment=PERIMETER_HUB_PORT=$HUB_PORT
 Environment=PERIMETER_HOST_URL=ws://127.0.0.1:$HOST_PORT
 Environment=PERIMETER_HOST_TOKEN_FILE=$BASE/data/host-token
 Environment=PERIMETER_DEVICES_FILE=$BASE/data/devices.json
+Environment=PERIMETER_MODELS_FILE=$BASE/data/models.json
 Environment=PERIMETER_VERSION=$ver
 $(with_path "$(keep_env "$U_HUB")")"
   if [ -n "$domain" ] && [ "$domain" != - ]; then
@@ -421,6 +422,7 @@ cmd_status() {
   log "previous=$(readlink "$BASE/previous" 2>/dev/null || true)"
   log "domain=$(domain_current)"
   if [ -f "$BASE/data/account.env" ]; then log "account=yes"; else log "account=no"; fi
+  if [ -f "$BASE/data/models.json" ]; then log "models=yes"; else log "models=no"; fi
   if [ -f "$UNIT_DIR/$U_UPDATE.timer" ]; then log "autoupdate=on"; else log "autoupdate=off"; fi
   if [ "$MODE" = user ]; then log "linger=$(loginctl show-user "$SVC" -p Linger --value 2>/dev/null || echo unknown)"; fi
   out=$(hello "$(any_node || true)" "$HUB_PORT" || true)
@@ -514,7 +516,7 @@ write_shim() {
 #   perimeter-v2 revoke <отпечаток|имя>     отозвать устройство — соединения закрываются сразу
 #   perimeter-v2 update                     новейший релиз канала (v2.0.0-pre…)
 #   perimeter-v2 rollback                   прежняя версия
-#   perimeter-v2 account <файл|->           аккаунт для сессий (файл окружения, 0600) или убрать («-»); перезапускает только host
+#   perimeter-v2 account <файл|-> [модели|->] аккаунт для сессий (файл окружения, 0600) и модели ({ default?, models }) или убрать («-»)
 #   perimeter-v2 autoupdate on|off          таймер: раз в час проверять релизы и ставить, когда свободно
 #   perimeter-v2 uninstall-plan | uninstall что уйдёт с сервера | убрать Perimeter v2
 BASE=\$(cd "\$(dirname "\$0")/.." && pwd)
@@ -679,13 +681,19 @@ cmd_autoupdate() {
 }
 
 # аккаунт для сессий (приложение передаёт профиль своего аккаунта; руками — файл окружения): data/account.env (0600,
-# пользователь службы) + drop-in юнита хоста; «-» — убрать. Перезапускает только host — при идущих ходах отказывает.
+# пользователь службы) + drop-in юнита хоста; «-» — убрать. Второй аргумент — файл моделей ({ default?, models: [{id, …}] })
+# → data/models.json (хаб отдаёт список в рукопожатии; «-» — убрать). Перезапускает host и хаб — при идущих ходах отказывает.
 cmd_account() {
   envfile=${1:--}
-  setup "${2:-}"
+  modelfile=${2:--}
+  setup "${3:-}"
   ver=$(readlink "$BASE/current" 2>/dev/null || true); ver=${ver#app/}
   [ -n "$ver" ] || fail "Perimeter v2 здесь не установлен — сначала install"
   if [ "$envfile" != - ] && [ ! -f "$envfile" ]; then fail "файла окружения аккаунта нет: $envfile"; fi
+  if [ "$modelfile" != - ] && [ ! -f "$modelfile" ]; then fail "файла моделей нет: $modelfile"; fi
+  if [ "$modelfile" != - ]; then
+    "$(any_node || true)" -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$modelfile" 2>/dev/null || fail "файл моделей — не JSON: $modelfile"
+  fi
   busy=$(hello "$(any_node || true)" "$HUB_PORT" | sed -n 2p || true)
   if [ "${busy:-0}" != 0 ]; then fail "в сессиях идут ходы ($busy) — аккаунт сменю, когда они закончатся"; fi
   lock
@@ -696,13 +704,21 @@ cmd_account() {
   else
     log "файл окружения аккаунта: $(grep -c '=' "$envfile" || true) строк(и) — значения не печатаю"
   fi
+  if [ "$modelfile" = - ]; then
+    rm -f "$BASE/data/models.json"
+  else
+    install -m 644 "$modelfile" "$BASE/data/models.json"
+    log "модели аккаунта: $BASE/data/models.json"
+  fi
   domain=$(domain_current); domain=${domain:--}
   write_units "$ver" "$domain" "$envfile"
-  if [ -n "$NO_SYSTEMD" ]; then log "аккаунт записан, юнит не перезапущен (PERIMETER_V2_NO_SYSTEMD)"; return 0; fi
+  if [ -n "$NO_SYSTEMD" ]; then log "аккаунт записан, юниты не перезапущены (PERIMETER_V2_NO_SYSTEMD)"; return 0; fi
   sysd daemon-reload
   sysd restart "$U_HOST"
+  # модели читает хаб при старте — перезапускаем и его (телефоны переподключаются сами)
+  sysd restart "$U_HUB"
   sleep 1
-  log "host=$(sysd is-active "$U_HOST" 2>/dev/null || true)"
+  log "host=$(sysd is-active "$U_HOST" 2>/dev/null || true) hub=$(sysd is-active "$U_HUB" 2>/dev/null || true)"
   if [ -f "$BASE/data/account.env" ]; then log "готово: аккаунт на сервере — сессии заведутся"; else log "готово: аккаунта на сервере нет"; fi
 }
 

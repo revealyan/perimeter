@@ -193,11 +193,25 @@ try {
   check('shim: команда account проходит через perimeter-v2 (без белого списка — установщик текущей версии решает сам)', r.code === 0 && !/не знаю команду/.test(r.text) && !existsSync(join(BASE, 'data/account.env')), r.text.trim().split('\n').slice(-1).join('').slice(0, 160));
   r = run('sh', [join(first, 'perimeter-v2-server.sh'), 'account', account]);
   check('account <файл>: файл 0600 и drop-in на месте, статус account=yes, значения не печатались', r.code === 0 && existsSync(join(BASE, 'data/account.env')) && existsSync(accDrop) && spawnSync('stat', ['-c', '%a', join(BASE, 'data/account.env')], { encoding: 'utf8' }).stdout.trim() === '600' && kv(run(SHIM, ['status']).text).get('account') === 'yes' && !r.text.includes('fake'), r.text.trim().split('\n').slice(-2).join(' | ').slice(0, 200));
+  // модели аккаунта — вторым аргументом: data/models.json, переменная хаба, статус models=yes; «-» — убрать
+  const modelsFile = join(T, 'models.json');
+  writeFileSync(modelsFile, JSON.stringify({ default: 'glm-5.4', models: [{ id: 'glm-5.4', description: 'Кодинг-план' }, { id: 'glm-4.6' }, { id: 'glm-5.4', label: 'дубль — пропуск' }] }));
+  r = run('sh', [join(first, 'perimeter-v2-server.sh'), 'account', account, modelsFile]);
+  check('account <файл> <модели>: data/models.json на месте, хабу — PERIMETER_MODELS_FILE, статус models=yes', r.code === 0 && existsSync(join(BASE, 'data/models.json')) && unit('perimeter-v2-hub')?.env['PERIMETER_MODELS_FILE'] === join(BASE, 'data/models.json') && kv(run(SHIM, ['status']).text).get('models') === 'yes', r.text.trim().split('\n').slice(-2).join(' | ').slice(0, 200));
 
   up('perimeter-v2-host');
   up('perimeter-v2-hub');
   await until('хаб отвечен', async () => (await hello())?.version === '2.0.0-pre.1', 40_000);
   check('службы из юнитов подняты: хаб отвечает версией релиза', (await hello())?.version === '2.0.0-pre.1');
+  // рукопожатие уровня 2 отдаёт модели аккаунта (дубль по id — один раз) и модель по умолчанию; возможность models
+  {
+    const ws = new WebSocket(`ws://127.0.0.1:${HUB_PORT}`);
+    await new Promise<void>((res, rej) => { ws.once('open', () => res()); ws.once('error', rej); });
+    const ack = await new Promise<Record<string, unknown>>((res) => { ws.on('message', (d) => { const m = JSON.parse(String(d)); if (m.id === 'h1') res(m); }); ws.send(JSON.stringify({ v: 1, ts: Date.now(), id: 'h1', type: 'cmd:hello', proto: 2, lastSeq: {} })); });
+    const data = (ack['data'] ?? {}) as { features?: string[]; models?: Array<{ id: string }>; defaultModel?: string };
+    check('hello уровня 2: models из файла (без дублей), defaultModel, возможность models', ack['ok'] === true && data.features?.includes('models') === true && JSON.stringify(data.models?.map((m) => m.id)) === JSON.stringify(['glm-5.4', 'glm-4.6']) && data.defaultModel === 'glm-5.4', JSON.stringify(data).slice(0, 200));
+    ws.close();
+  }
   const st = kv(run(SHIM, ['status']).text);
   check('perimeter-v2 status: версия, запуск, каталог', st.get('current') === 'app/2.0.0-pre.1' && st.get('running') === '2.0.0-pre.1' && st.get('mode') === 'user', [...st.entries()].filter(([k]) => ['current', 'running', 'busy', 'domain', 'unit_perimeter-v2-proxy'].includes(k)).map(([k, v]) => `${k}=${v}`).join(' '));
 

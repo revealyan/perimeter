@@ -13,6 +13,7 @@ import {
   type FeedItem, type QueuedMessage, type SessionSummaryV2, type Snapshot,
 } from '@perimeter/protocol';
 import { queueFor, type Dispatch, type ReplyData, type SessionRegistry } from './hub.js';
+import { parseModels } from './models.js';
 import type { Draft } from './stream.js';
 import type { HubConn } from './hub.js';
 import { Conn, startHubServer, tickConn, type HubServer, type HubServerOptions, type Wire } from './wss.js';
@@ -219,6 +220,25 @@ describe('транспорт хаба: рукопожатие и уровни', 
     expect(await p.cmd({ type: 'cmd:session.list' })).toMatchObject({ ok: true, data: { sessions: [{ id: sid, name: 'Порты' }] } });
     expect(await p.cmd({ type: 'cmd:profile.list' })).toMatchObject({ ok: true, data: { profiles: [] } });
     expect(await p.cmd({ type: 'cmd:ping' })).toMatchObject({ ok: true });
+  });
+
+  it('модели аккаунта сервера: с файлом — в ack на hello (models, defaultModel) и возможность models; без файла — ничего этого нет', async () => {
+    const st = await stand({ models: { models: [{ id: 'glm-5.4', label: 'GLM-5.4' }, { id: 'glm-4.6' }], defaultModel: 'glm-5.4' } });
+    const p = await peer(st);
+    const ack = await p.hello({ proto: 2 });
+    expect(ack['data']).toMatchObject({ proto: 2, models: [{ id: 'glm-5.4', label: 'GLM-5.4' }, { id: 'glm-4.6' }], defaultModel: 'glm-5.4' });
+    expect((ack['data'] as { features: string[] }).features).toContain('models');
+    // уровень 1 — как прежде: только features
+    const q = await peer(st);
+    expect((await q.hello())['data']).toEqual({ features: ['ping', 'delegate-settings'] });
+    const plain = await stand();
+    const r = await peer(plain);
+    const plainAck = await r.hello({ proto: 2 });
+    expect((plainAck['data'] as { features: string[] }).features).not.toContain('models');
+    expect((plainAck['data'] as Record<string, unknown>)['models']).toBeUndefined();
+    expect(parseModels({ default: 'a', models: [{ id: 'a' }, { id: 'a' }, { id: '' }, 'junk'] })).toEqual({ models: [{ id: 'a' }], defaultModel: 'a' });
+    expect(parseModels({ models: [{ id: 'x' }], default: 'nope' })).toEqual({ models: [{ id: 'x' }] });
+    expect(parseModels([])).toBeUndefined();
   });
 
   it('старый клиент на новом сервере: уровень 1 — hello со списками, полный поток с дельтами, ни одного кадра v2 (инвариант 20)', async () => {

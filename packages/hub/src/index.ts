@@ -15,3 +15,4 @@ export {
   type DeviceRecord, type DeviceStore, type DeviceView, type PairTicket, type PairingOptions, type PairJoinResult, type PairConfirmResult,
 } from './devices.js';
 export { HostLink, HostRegistry, startHub, type HostLinkOptions, type HubWithHostOptions, type HubWithHost } from './hostlink.js';
+export { loadModelsFile, parseModels, type AccountModels } from './models.js';

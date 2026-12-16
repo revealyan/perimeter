@@ -38,6 +38,8 @@ interface State {
   lastSessionId: string;
   /** живой режим: папка на сервере для новой сессии (пусто — хаб решит сам) */
   draftCwd: string;
+  /** живой режим: модель для новой сессии (id из моделей аккаунта сервера); null — по умолчанию */
+  liveModel: string | null;
   /** доска задач */
   tasks: TaskColumn[];
   /** предложение агента — черновик раздела базы знаний */
@@ -75,6 +77,8 @@ export interface Console extends State, Picks {
   setDraft: (patch: Partial<Draft>) => void;
   /** живой режим: папка на сервере, где заведётся новая сессия */
   setDraftCwd: (cwd: string) => void;
+  /** живой режим: выбрать модель новой сессии (null — по умолчанию) */
+  setLiveModel: (model: string | null) => void;
   /** задача ушла агенту: завелась сессия с вводной, агент в ней начинает ход */
   assignTask: (taskId: string, agent: string, color: 'a' | 'b' | 'c', intro: string) => void;
   resolveKbDraft: (r: 'accepted' | 'declined') => void;
@@ -159,6 +163,7 @@ function initialState(live: boolean): State {
     kbDraft: 'open',
     stash: {},
     draftCwd: '',
+    liveModel: null,
   };
   // стенд: ?moved=1 — состояние «после переезда» (кадр 4b)
   if (q.get('moved') === '1' && view.kind === 'session') {
@@ -256,7 +261,7 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
       // живой режим: реплика уходит хабу и вернётся в ленту записью самого сервера
       const fail = (e: unknown) => patch(() => ({ toast: { id: Date.now(), text: `Не отправилось: ${String((e as Error)?.message ?? e).slice(0, 160)}` } }));
       // название — из первых слов реплики, как у подставной (иначе у сессии хаба останется «сессия-<id>»)
-      if (state.view.kind === 'new') { void live.create(text, { name: titleFrom(text), ...(state.draftCwd.trim() ? { cwd: state.draftCwd.trim() } : {}) }).then((r) => go({ kind: 'session', id: r.sessionId }), fail); return; }
+      if (state.view.kind === 'new') { void live.create(text, { name: titleFrom(text), ...(state.draftCwd.trim() ? { cwd: state.draftCwd.trim() } : {}), ...(state.liveModel ? { model: state.liveModel } : {}) }).then((r) => go({ kind: 'session', id: r.sessionId }), fail); return; }
       if (state.view.kind === 'session') void live.send(state.view.id, text).catch(fail);
       return;
     }
@@ -337,6 +342,7 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     resolveKbDraft: (r) => patch(() => ({ kbDraft: r })),
     setDraft: (p) => patch((s) => ({ draft: { ...s.draft, ...p } })),
     setDraftCwd: (cwd) => patch(() => ({ draftCwd: cwd })),
+    setLiveModel: (model) => patch(() => ({ liveModel: model })),
   };
   // выбранная сессия и её данные — производные
   const openId = state.view.kind === 'session' ? state.view.id : null;
