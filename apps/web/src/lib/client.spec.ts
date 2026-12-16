@@ -75,6 +75,11 @@ describe('HubClient', () => {
     expect(r.client.lastSeq('s1')).toBe(4);
     r.client.noteSeq('s1', 9);
     expect(r.client.lastSeq('s1')).toBe(9);
+    // сервер из рукопожатия: версия и время в работе — на «Настройки → Общие»; событие идёт наверх как прежде
+    expect(r.client.server).toBeUndefined();
+    r.sockets[0]!.push({ v: 1, ts: 1, seq: 0, type: 'event:hello', server: { version: '2.0.0-pre.7', uptimeMs: 3600_000 } });
+    expect(r.client.server).toMatchObject({ version: '2.0.0-pre.7', uptimeMs: 3600_000 });
+    expect(r.events.at(-1)).toMatchObject({ type: 'event:hello' });
     r.client.close();
   });
 

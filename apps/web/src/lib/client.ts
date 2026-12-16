@@ -21,6 +21,9 @@ export interface SocketLike {
 /** Кем вошло соединение — из ack на hello. */
 export interface HelloDevice { id: string; name: string; rights: DeviceRight[] }
 
+/** Сервер из event:hello: версия и время в работе на момент рукопожатия (at — когда его видели). */
+export interface ServerInfo { version: string; uptimeMs: number; at: number }
+
 /** Спаривание (страница /pair): присоединиться к талону по вызову первого соединения. */
 export interface PairJoin { pairId: string; secret: string; name: string; platform?: string; pubkey: string }
 
@@ -107,6 +110,7 @@ export class HubClient {
   private _rights: ReadonlySet<DeviceRight> = new Set();
   private _device: HelloDevice | undefined;
   private _features: readonly string[] = [];
+  private _server: ServerInfo | undefined;
   private _snap: ClientState = { ready: false, generation: 0, blocked: null, rights: this._rights };
 
   constructor(private readonly o: ClientOptions) {
@@ -124,6 +128,8 @@ export class HubClient {
   get device(): HelloDevice | undefined { return this._device; }
   /** Возможности сервера из последнего ack на hello (device.auth, subscribe, …); до рукопожатия — пусто. */
   get features(): readonly string[] { return this._features; }
+  /** Сервер из последнего event:hello: версия и сколько он в работе; до рукопожатия — undefined. */
+  get server(): ServerInfo | undefined { return this._server; }
   /** Курсор сессии — последний seq, виденный по любому соединению (для `since` при переподключении). */
   lastSeq(sessionId: string): number { return this.seqs.get(sessionId) ?? -1; }
 
@@ -312,6 +318,11 @@ export class HubClient {
         this.earlyChallenge = nonce; // сервер прислал вызов, а клиент ещё читает ключ из хранилища
       }
       return;
+    }
+    if (f['type'] === 'event:hello') {
+      // сервер из рукопожатия: версия и время в работе (для «Настройки → Общие» в живом режиме)
+      const s = f['server'] as { version?: unknown; uptimeMs?: unknown } | undefined;
+      if (s && typeof s.version === 'string') this._server = { version: s.version, uptimeMs: typeof s.uptimeMs === 'number' ? s.uptimeMs : 0, at: Date.now() };
     }
     const sessionId = f['sessionId'];
     const seq = f['seq'];

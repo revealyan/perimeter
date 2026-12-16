@@ -24,6 +24,7 @@ const fakeHub = (): LiveSource => new LiveSource({
   state: { ready: true, generation: 1, blocked: null },
   device: { id: 'a'.repeat(64), name: 'Телефон · PWA', rights: ['read', 'write', 'perm'] },
   rights: new Set(['read', 'write', 'perm']), features: ['device.auth'],
+  server: { version: '2.0.0-pre.7', uptimeMs: 3_600_000, at: Date.now() },
 } as never, { keyed: true });
 
 const render = (live: boolean, ui: React.ReactNode): string => renderToString(<ConsoleProvider live={live ? fakeHub() : undefined}>{ui}</ConsoleProvider>);
@@ -56,6 +57,22 @@ describe('окно сессии и «Новая сессия» в живом р�
     expect(fresh).toContain('placeholder="пусто — решит сервер"');
     expect(render(false, <NewSession />)).toContain('gbtn lite');
     expect(render(false, <SessionView />)).toContain('aria-label="Карточки"');
+  });
+  it('«Настройки → Общие»: сервер (версия, время в работе), адрес и это устройство — вместо строк макета ни к чему не подключённых', async () => {
+    const { General, uptimeText } = await import('./settings/General');
+    expect(uptimeText(3_600_000)).toBe('1 час 0 мин');
+    expect(uptimeText(15 * 60_000)).toBe('15 минут');
+    expect(uptimeText(2 * 3600_000 + 5 * 60_000)).toBe('2 часа 5 мин');
+    expect(uptimeText(40_000)).toBe('40 с');
+    const html = render(true, <General />);
+    expect(html).toContain('data-live="general"');
+    expect(html).toContain('2.0.0-pre.7');
+    expect(html).toContain('в работе 1 час');
+    expect(html).toContain('abc123.185.119.17.62.sslip.io');
+    expect(html).toContain('Телефон · PWA');
+    expect(html).toContain('Разрешение, запись и чтение');
+    for (const fake of ['Запускать при входе', 'Обновления', 'Звук уведомлений', 'Язык']) expect(html).not.toContain(fake);
+    expect(render(false, <General />)).toContain('Запускать при входе');
   });
 });
 

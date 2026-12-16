@@ -3,11 +3,11 @@
 // пульта (открытая сессия, карточки) — не его дело, он только хранит то, что пришло, и уведомляет подписчиков.
 // Формы кадров — docs/design/v2/protocol-v2.md §5–§7; типы элементов — @perimeter/protocol.
 import { deviceListDataSchema, devicePairDataSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type SessionSummaryV2 } from '@perimeter/protocol';
-import type { ClientFrame, ClientState, HelloDevice, HubClient } from '../lib/client';
+import type { ClientFrame, ClientState, HelloDevice, HubClient, ServerInfo } from '../lib/client';
 import type { DiffLine, Env, FeedItem as ConsoleItem, FeedPermission, FeedStep, SessionRow, SessionState as RowState } from './types';
 import { rich } from '../lib/rich';
 
-type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'> & Partial<Pick<HubClient, 'state' | 'onState' | 'rights' | 'device' | 'features'>>;
+type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'> & Partial<Pick<HubClient, 'state' | 'onState' | 'rights' | 'device' | 'features' | 'server'>>;
 
 /** Как пульт вошёл: локальное соединение (туннель, стенд) — все права; снаружи — по ключу устройства или никак. */
 export type AccessState = 'local' | 'connecting' | 'ready' | 'offline' | 'no-key' | 'unauthorized' | 'revoked';
@@ -154,6 +154,8 @@ export class LiveSource {
 
   /** Своё устройство — из ack на hello: имя и права (для строки «как вошёл» и списка устройств). */
   get device(): HelloDevice | undefined { return this.client.device; }
+  /** Сервер — версия и время в работе из event:hello; до рукопожатия — undefined. */
+  get server(): ServerInfo | undefined { return this.client.server; }
   /** Возможности сервера из ack на hello: `device.auth` — вход по ключу включён. */
   get features(): readonly string[] { return this.client.features ?? []; }
 

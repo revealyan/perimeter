@@ -136,7 +136,42 @@ try {
     const text = await p.ev(() => document.querySelector('.agent')?.textContent ?? '');
     check('«Разрешить» ушло хабу: карточку снял сервер, ход дошёл до ответа', /ответ \d+ на «поправь файл и расскажи»/.test(text), text.slice(0, 80));
     check('ошибок в консоли страницы нет', errors.length === 0, errors.join(' | ').slice(0, 300));
+    // настройки в живом режиме: «Общие» — сервер и это устройство из хаба, без строк макета (запуск при входе, обновления…)
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:5174/?live=${encodeURIComponent(`ws://127.0.0.1:${hubPort}`)}&view=settings&section=general` }, sessionId);
+    await p.wait(() => document.querySelector('[data-live="general"]') !== null, '«Общие» в живом режиме');
+    await p.ev(async () => { await document.fonts.ready; });
+    const general = await p.ev(() => document.querySelector('[data-live="general"]')?.textContent ?? '');
+    check('«Общие»: версия сервера, время в работе, адрес и устройство — без «Запускать при входе»', /в работе/.test(general) && /127\.0\.0\.1:5174/.test(general) && !/Запускать при входе|Обновления/.test(general), general.slice(0, 120));
+    await p.shot('live-4-общие');
+
+    // телефон (390×844, iOS): та же сессия списком — модель вместо «VPS»; «Ещё» — сервер и устройство; «Настройки → Общие»
+    const phoneTarget = (await cdp.send('Target.createTarget', { url: 'about:blank' })) as { targetId: string };
+    const phoneSession = (await cdp.send('Target.attachToTarget', { targetId: phoneTarget.targetId, flatten: true })) as { sessionId: string };
+    await cdp.send('Page.enable', {}, phoneSession.sessionId);
+    await cdp.send('Runtime.enable', {}, phoneSession.sessionId);
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true, screenOrientation: { type: 'portraitPrimary', angle: 0 } }, phoneSession.sessionId);
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }, phoneSession.sessionId);
+    await cdp.send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1', acceptLanguage: 'ru-RU,ru;q=0.9', platform: 'iPhone' }, phoneSession.sessionId);
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, phoneSession.sessionId);
+    const ph = new Page(cdp, phoneSession.sessionId);
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:5174/?live=${encodeURIComponent(`ws://127.0.0.1:${hubPort}`)}` }, phoneSession.sessionId);
+    await ph.wait(() => !!document.querySelector('.phone .plist') && document.querySelector('.plist')?.textContent?.includes('поправь файл и расскажи') === true, 'сессия списком на телефоне');
+    await ph.ev(async () => { await document.fonts.ready; });
+    const row = await ph.ev(() => document.querySelector('.phone .prow')?.textContent ?? '');
+    check('телефон, список: у строки сессии модель вместо «VPS»', /по умолчанию/.test(row) && !/VPS/.test(row), row.slice(0, 80));
+    await ph.shot('live-5-телефон-сессии');
+    await ph.click('.ptab', 'Ещё');
+    await ph.wait(() => document.querySelector('.pcard') !== null, '«Ещё»');
+    const more = await ph.ev(() => document.querySelector('.pcard')?.textContent ?? '');
+    check('телефон, «Ещё»: сервер и «Сессии 1 сессия»', /Сессии1 сессия|Сессии\s*1 сессия/.test(more.replace(/\s+/g, ' ')), more.slice(0, 80));
+    await ph.click('.pni', 'Настройки');
+    await ph.wait(() => document.querySelector('.pnav')?.textContent?.includes('Общие') === true, 'разделы настроек');
+    await ph.click('.pni', 'Общие');
+    await ph.wait(() => document.querySelector('[data-live="general"]') !== null, '«Общие» на телефоне');
+    await new Promise((r) => setTimeout(r, 500));
+    await ph.shot('live-6-телефон-общие');
     await cdp.send('Target.closeTarget', { targetId });
+    await cdp.send('Target.closeTarget', { targetId: phoneTarget.targetId });
     cdp.close();
   } finally {
     try { const b = browser as unknown as { pid?: number; kill?: () => void }; if (b.kill) b.kill(); else if (b.pid) process.kill(-b.pid, "SIGKILL"); } catch { /* уже вышел */ }
