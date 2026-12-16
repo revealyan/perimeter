@@ -88,6 +88,24 @@ export function Composer({ mode }: { mode: 'session' | 'draft' }) {
   const close = () => c.setPopover(null);
   const toggle = (id: 'env' | 'ctx' | 'model' | 'effort' | 'access') => c.setPopover(c.popover === id ? null : id);
 
+  // живой режим: модель, усилие, доступ и среда хабом не выбираются, контекста он не отдаёт — одни подставные
+  // пикеры не показываем; слева — настоящие данные строки сессии (аккаунт · модель), справа — отправка
+  if (c.live) {
+    return (
+      <div className="comp" data-live="composer">
+        <div className="cbox">
+          <textarea ref={ta} className="ctext" rows={1} value={value} placeholder={placeholder} aria-label="Сообщение агенту"
+            onChange={(e) => { setValue(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${e.target.scrollHeight}px`; }} onKeyDown={key} />
+          <div className="cbar">
+            {mode === 'session' && c.active && <span className="dim" style={{ fontSize: 13, padding: '0 4px' }}>{c.active.model}</span>}
+            <span className="sp"></span>
+            <button type="button" className={cx('send', value.trim() && 'on')} aria-label="Отправить" disabled={!value.trim()} onClick={send}><Icon n="up" /></button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="comp">
       {c.popover === 'ctx' && <CtxPopover pct={38} onClose={close} />}

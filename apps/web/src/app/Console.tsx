@@ -7,6 +7,7 @@ import { TASK_COLUMNS } from '../data/mock';
 import { loadSettings, saveSettings } from '../lib/settings';
 import { parseView, viewParams, type View } from '../lib/url';
 import { usePrefs, type Prefs } from '../lib/theme';
+import { liveUrlParams } from '../lib/liveUi';
 import { permissionTurn, turn, youItem, type Beat } from '../lib/scripted';
 import type { LiveSource, PendingPermission } from '../data/live';
 
@@ -208,9 +209,8 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
   /** Адрес — без перезагрузки: по нему открывается то же состояние (стенд, закладки). */
   const syncUrl = useCallback((v: View) => {
     const params = new URLSearchParams(viewParams(v));
-    // адрес живого хаба — через адрес страницы: смена экрана его не стирает (закладка, обновление)
-    const liveUrl = new URLSearchParams(location.search).get('live');
-    if (liveUrl) params.set('live', liveUrl);
+    // адрес живого хаба (и сервер от приложения) — через адрес страницы: смена экрана его не стирает (закладка, обновление)
+    for (const [k, val] of Object.entries(liveUrlParams())) params.set(k, val);
     history.replaceState(null, '', `${location.pathname}${params ? `?${params}` : ''}`);
   }, []);
   const go = useCallback((v: View) => { patch((s) => ({ view: v, popover: null, lastSessionId: s.view.kind === 'session' ? s.view.id : s.lastSessionId })); syncUrl(v); }, [patch, syncUrl]);

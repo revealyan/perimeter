@@ -190,7 +190,14 @@ html[data-wall="flat"] .win{background:var(--wall)}
 .phone .rowc>.st{margin-left:34px}
 .phone .access table.t,.phone .access table.t tbody,.phone .access table.t tr,.phone .access table.t td{display:block;width:auto}
 .phone .access table.t thead{display:none}
-.phone .access table.t tr{padding:10px 0;border-bottom:1px solid var(--line)}
+.phone .access table.t tr{padding:12px 14px;margin:0 0 10px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(180deg,var(--card-a),var(--card-b))}
+.phone .access table.t tr:last-child{margin-bottom:0}
 .phone .access table.t td{border:0;padding:2px 0;white-space:normal}
+.phone .access table.t td:first-child{font-size:15.5px;font-weight:600}
+.phone .access table.t td.dimcell{font-size:14px;font-weight:400}
 .phone .access table.t td.n{text-align:left;padding-top:6px}
 .phone .pcard .row{white-space:normal}
+/* модель сессии вместо метки среды — длинная, обрезается, имя строки не теснит */
+.srow .evm,.prow .evm{max-width:40%;overflow:hidden;text-overflow:ellipsis}
+/* живой режим, сессий нет: подсказка в списке переносится, а не обрезается */
+.srow[data-live="no-sessions"]{white-space:normal;height:auto;line-height:1.35;padding-top:8px;padding-bottom:8px}

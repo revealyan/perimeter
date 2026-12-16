@@ -6,7 +6,8 @@ import type { FeedItem } from '../../data/types';
 import { SEARCH_DOCS, SECTIONS, kbPagesAfter, type SectionId } from '../../data/mock';
 import { PROJECTS, timeLabel } from '../../data/sessions';
 import { byEnv, envCounts, sidebarGroups, urgentSessions } from '../../lib/sessions';
-import { LIVE_EMPTY, LIVE_SECTIONS, accessText } from '../../lib/liveUi';
+import { LIVE_EMPTY, LIVE_SECTIONS, accessText, serverLabel } from '../../lib/liveUi';
+import { rightsLabel } from '../../lib/access';
 import { LiveEmpty } from '../../components/LiveEmpty';
 import { searchDocs } from '../../lib/search';
 import { cx } from '../../lib/cx';
@@ -45,13 +46,14 @@ function PHeader({ title, sub, right, back }: { title: string; sub?: ReactNode; 
   );
 }
 
-function PRow({ s, on, onClick }: { s: { id: string; name: string; env: string; time: string; state: string }; on: boolean; onClick: () => void }) {
+function PRow({ s, on, onClick }: { s: { id: string; name: string; env: string; model: string; time: string; state: string }; on: boolean; onClick: () => void }) {
+  const c = useConsole();
   return (
     <button type="button" className={cx('prow', on && 'on')} onClick={onClick}>
       <span className="nm">{s.name}</span>
       {s.state === 'run' && <span className="st"><i className="dot"></i></span>}
       {s.state === 'wait' && <span className="st w"><i className="dot"></i>ждёт</span>}
-      <span className="evm">{s.env === 'vps' ? 'VPS' : 'здесь'}</span><span className="tm">{timeLabel(s.time)}</span>
+      <span className="evm">{c.live ? s.model : s.env === 'vps' ? 'VPS' : 'здесь'}</span><span className="tm">{timeLabel(s.time)}</span>
     </button>
   );
 }
@@ -70,6 +72,7 @@ function PSessions({ onOpen, onCreate }: { onOpen: (id: string) => void; onCreat
       <div className="pbody">
         <div className="pchips">{chip('all', `Все ${n.all}`)}{!c.live && <>{chip('here', `Здесь ${n.here}`, true)}{chip('vps', `VPS ${n.vps}`, true)}</>}</div>
         <div className="plist">
+          {c.live && c.sessions.length === 0 && <LiveEmpty title="Сессии" text={LIVE_EMPTY.sessions} />}
           {urgentSessions(c.sessions, c.filter).map((s) => (
             <button type="button" className="prow" style={{ paddingLeft: 10 }} key={s.id} onClick={() => onOpen(s.id)}><span className="nm">{s.name}</span><span className="st w"><i className="dot"></i>ждёт</span><span className="tm">{timeLabel(s.time)}</span></button>
           ))}
@@ -96,9 +99,12 @@ function PComposer({ mode, onSent }: { mode: 'session' | 'draft'; onSent: () => 
         <textarea className="ctext" rows={1} value={value} placeholder={mode === 'draft' ? 'Начать новую сессию…' : 'Написать агенту…'} aria-label="Сообщение агенту"
           onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} />
         <div className="pcbar">
-          <button type="button" className="plus" aria-label="Прикрепить"><Icon n="plus" /></button>
-          <span className="pick"><Icon n="spark" />{MODEL[c.model]} <Icon n="d" /></span>
-          <span className="pick"><Icon n="shield" />Авто <Icon n="d" /></span>
+          {/* живой режим: вложения, модель и режим хаб не выбирает — подставные пикеры не показываем, слева настоящая модель сессии */}
+          {c.live ? (mode === 'session' && c.active && <span className="dim" style={{ fontSize: 12.5 }}>{c.active.model}</span>) : (<>
+            <button type="button" className="plus" aria-label="Прикрепить"><Icon n="plus" /></button>
+            <span className="pick"><Icon n="spark" />{MODEL[c.model]} <Icon n="d" /></span>
+            <span className="pick"><Icon n="shield" />Авто <Icon n="d" /></span>
+          </>)}
           <span className="sp"></span>
           <button type="button" className={cx('send', value.trim() && 'on')} aria-label="Отправить" disabled={!value.trim()} onClick={send}><Icon n="up" /></button>
         </div>
@@ -247,9 +253,10 @@ function PSettings() {
 
 function PMore({ go, onOpen }: { go: (t: PTab) => void; onOpen: (id: string) => void }) {
   const c = useConsole();
-  const [screen, setScreen] = useState<'kb' | 'search' | 'settings' | null>(null);
+  const [screen, setScreen] = useState<'kb' | 'search' | 'notif' | 'settings' | null>(null);
   if (screen === 'kb') return <PKb />;
   if (screen === 'search') return <PSearch onOpen={onOpen} />;
+  if (screen === 'notif') return <><PHeader title="Уведомления" back={() => setScreen(null)} /><div className="pbody pscroll"><LiveEmpty title="Уведомления" text={LIVE_EMPTY.notify} /></div></>;
   if (screen === 'settings') return <PSettings />;
   return (
     <>
@@ -257,9 +264,9 @@ function PMore({ go, onOpen }: { go: (t: PTab) => void; onOpen: (id: string) => 
       <div className="pbody">
         {c.live ? (
           <div className="pcard" data-live="server">
-            <div className="t">Сервер</div><span className="mono">{location.host}</span>
+            <div className="t">Сервер</div><span className="mono">{serverLabel()}</span>
             <div className="row"><Icon n="server" />Сессии<span className="r">{plural(c.sessions.length)}</span></div>
-            {c.source?.device && <div className="row"><Icon n="phone" /><span>Вошли как «{c.source.device.name}»<span className="dim"> · {c.source.device.rights.join(', ')}</span></span></div>}
+            {c.source?.device && <div className="row"><Icon n="phone" /><span>Вошли как «{c.source.device.name}»<span className="dim"> · {rightsLabel(c.source.device.rights)}</span></span></div>}
           </div>
         ) : (
         <div className="pcard">
@@ -272,7 +279,7 @@ function PMore({ go, onOpen }: { go: (t: PTab) => void; onOpen: (id: string) => 
           <button type="button" className="pni" onClick={() => go('t')}><Icon n="tasks" />Задачи{!c.live && <><span className="sp"></span><span className="r"><span className="pill n">3</span></span></>}</button>
           <button type="button" className="pni" onClick={() => setScreen('kb')}><Icon n="kb" />База знаний{!c.live && <><span className="sp"></span><span className="r">{kbPagesAfter(c.kbDraft).length} страниц</span></>}</button>
           <button type="button" className="pni" onClick={() => setScreen('search')}><Icon n="search" />Поиск</button>
-          <button type="button" className="pni" onClick={() => c.showToast('Новых уведомлений нет')}><Icon n="bell" />Уведомления{!c.live && <><span className="sp"></span><span className="r">2 новых</span></>}</button>
+          <button type="button" className="pni" onClick={() => (c.live ? setScreen('notif') : c.showToast('Новых уведомлений нет'))}><Icon n="bell" />Уведомления{!c.live && <><span className="sp"></span><span className="r">2 новых</span></>}</button>
           <button type="button" className="pni" onClick={() => setScreen('settings')}><Icon n="set" />Настройки</button>
         </div>
       </div>
@@ -312,8 +319,8 @@ export function Phone({ chrome }: { chrome: boolean }) {
       {tab === 's' && <PSessions onOpen={open} onCreate={() => { setDraft(true); setTab('f'); }} />}
       {tab === 'f' && !draft && row && data && (
         <>
-          <PHeader title={row.name} back={() => setTab('s')} sub={`${row.project ?? ''} · ${row.env === 'vps' ? 'VPS' : 'здесь'} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}`}
-            right={<span className="btn ghost" style={{ padding: '0 8px' }}><Icon n="spark" s />{MODE[c.mode] ?? 'Normal'} <Icon n="d" s /></span>} />
+          <PHeader title={row.name} back={() => setTab('s')} sub={c.live ? `${row.model} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}` : `${row.project ?? ''} · ${row.env === 'vps' ? 'VPS' : 'здесь'} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}`}
+            right={c.live ? undefined : <span className="btn ghost" style={{ padding: '0 8px' }}><Icon n="spark" s />{MODE[c.mode] ?? 'Normal'} <Icon n="d" s /></span>} />
           <div className="pbody">
             <div className="pfeed" ref={pfeedRef}>
               {(data.feed.length ? data.feed : [{ kind: 'you' as const, paragraphs: [['Напиши агенту — лента пустая']] }]).map((item, i) => (
@@ -326,11 +333,11 @@ export function Phone({ chrome }: { chrome: boolean }) {
       )}
       {tab === 'f' && (draft || !row) && (
         <>
-          <PHeader title="Новая сессия" back={() => setDraft(false)} sub={c.live ? (c.draftCwd.trim() || 'папка по умолчанию') : `${PROJECTS.find((p) => p.id === c.draft.project)?.name ?? ''} · ${c.draft.env === 'vps' ? 'VPS' : 'здесь'}`} />
+          <PHeader title="Новая сессия" back={() => { setDraft(false); if (!c.sessions.some((s) => s.id === id)) setTab('s'); }} sub={c.live ? (c.draftCwd.trim() || 'папка по умолчанию') : `${PROJECTS.find((p) => p.id === c.draft.project)?.name ?? ''} · ${c.draft.env === 'vps' ? 'VPS' : 'здесь'}`} />
           <div className="pbody"><div className="pfeed">{c.live ? (
             <label className="live-cwd" style={{ alignItems: 'stretch', margin: '8px 0 0' }}>
               <span className="dim">Папка на сервере для новой сессии</span>
-              <input className="mono" value={c.draftCwd} onChange={(e) => c.setDraftCwd(e.target.value)} placeholder="пусто — хаб решит сам (например /home/perimeter/project)" spellCheck={false} aria-label="Папка на сервере" />
+              <input className="mono" value={c.draftCwd} onChange={(e) => c.setDraftCwd(e.target.value)} placeholder="пусто — решит сервер" spellCheck={false} aria-label="Папка на сервере" />
             </label>
           ) : <div className="pagent dim">{'Реплика в композере заведёт сессию в выбранном проекте и среде'}</div>}</div><PComposer mode="draft" onSent={() => { setDraft(false); setTab('f'); }} /></div>
         </>
@@ -339,9 +346,13 @@ export function Phone({ chrome }: { chrome: boolean }) {
       {tab === 'm' && <PMore go={setTab} onOpen={open} />}
       <Toast />
       <div className="ptabs" role="tablist">
-        {TABS.map(({ id: t, icon, label, badge }) => (
-          <button type="button" key={t} role="tab" aria-selected={tab === t} className={cx('ptab', tab === t && 'on')} onClick={() => { setTab(t); setDraft(false); }}><Icon n={icon} />{label}{(c.live ? (t === 't' ? taskCount : 0) : badge ?? 0) > 0 && <span className="b">{t === 't' && c.live ? taskCount : badge}</span>}</button>
-        ))}
+        {/* «Новая сессия» открыта из вкладки «Сессии» — подсвечена она, а не «Лента» */}
+        {TABS.map(({ id: t, icon, label, badge }) => {
+          const on = draft && tab === 'f' ? t === 's' : tab === t;
+          return (
+            <button type="button" key={t} role="tab" aria-selected={on} className={cx('ptab', on && 'on')} onClick={() => { setTab(t); setDraft(false); }}><Icon n={icon} />{label}{(c.live ? (t === 't' ? taskCount : 0) : badge ?? 0) > 0 && <span className="b">{t === 't' && c.live ? taskCount : badge}</span>}</button>
+          );
+        })}
       </div>
     </div>
   );

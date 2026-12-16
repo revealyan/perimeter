@@ -23,8 +23,9 @@ export function SessionHeader() {
       {c.active?.state === 'run' && <span className="st"><i className="dot"></i>работает</span>}
       {c.active?.state === 'wait' && <span className="st w"><i className="dot"></i>ждёт разрешения</span>}
       <span className="sp"></span>
-      <button ref={ref} type="button" className="gbtn lite" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>{mode} <Icon n="d" /></button>
-      {open && ref.current && (
+      {/* живой режим: режим доступа хаб не переключает, колонки карточек (данные хаб не отдаёт) нет — кнопок не показываем */}
+      {!c.live && <button ref={ref} type="button" className="gbtn lite" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>{mode} <Icon n="d" /></button>}
+      {!c.live && open && ref.current && (
         <AnchoredMenu anchor={ref.current} onClose={() => setOpen(false)} align="right" width={300} aria-label="Режим доступа">
           <MenuHead>Режим сессии</MenuHead>
           {MODES.map(([id, label]) => (
@@ -34,9 +35,9 @@ export function SessionHeader() {
           <MenuHead>Для новой сессии — из настроек аккаунта</MenuHead>
         </AnchoredMenu>
       )}
-      <button type="button" className={cx('gbtn ic', cardsOn && 'on')} title="Колонка карточек" aria-label="Колонка карточек" aria-pressed={cardsOn} onClick={c.toggleCards}>
+      {!c.live && <button type="button" className={cx('gbtn ic', cardsOn && 'on')} title="Колонка карточек" aria-label="Колонка карточек" aria-pressed={cardsOn} onClick={c.toggleCards}>
         <Icon n="panel" />
-      </button>
+      </button>}
       <button type="button" className="gbtn ic" title="Развернуть" aria-label="Развернуть"><Icon n="max" /></button>
     </header>
   );

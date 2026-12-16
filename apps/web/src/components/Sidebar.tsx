@@ -83,11 +83,12 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
                 {sessions.map((s) => (
                   <button key={s.id} type="button" className={cx('srow', s.id === c.active?.id && 'on')} aria-current={s.id === c.active?.id ? 'true' : undefined}
                     title={`${s.name} · ${s.model}`} onClick={() => c.go({ kind: 'session', id: s.id })}>
-                    <span className="nm">{s.name}</span><Status state={s.state} waitLabel="разрешить" /><span className="evm">{s.env === 'vps' ? 'VPS' : 'здесь'}</span><span className="tm">{timeLabel(s.time)}</span>
+                    <span className="nm">{s.name}</span><Status state={s.state} waitLabel="разрешить" /><span className="evm">{c.live ? s.model : s.env === 'vps' ? 'VPS' : 'здесь'}</span><span className="tm">{timeLabel(s.time)}</span>
                   </button>
                 ))}
               </div>
             ))}
+            {c.live && c.sessions.length === 0 && <div className="srow dim" style={{ cursor: 'default' }} data-live="no-sessions">Сессий пока нет — «Новая сессия» заведёт первую</div>}
             {!c.live && <div className="more">Показать ещё</div>}
           </div>
         </>

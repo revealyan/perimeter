@@ -9,7 +9,8 @@ import { cx } from '../lib/cx';
 
 export function SessionView() {
   const c = useConsole();
-  const cardsOn = c.view.kind === 'session' ? c.cardsOn[c.view.id] : true;
+  // живой режим: колонки карточек нет — данные для неё (файлы, терминал, контекст) хаб пока не отдаёт
+  const cardsOn = !c.live && (c.view.kind === 'session' ? c.cardsOn[c.view.id] : true);
   return (
     <div className={cx('main', !cardsOn && 'nocol')}>
       <section className="chat">

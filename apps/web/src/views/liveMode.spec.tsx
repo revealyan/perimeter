@@ -1,0 +1,78 @@
+// Живой режим без подставного (рендер в строку — без браузера): композер без пикеров модели, усилия, доступа,
+// среды, вложений и кольца контекста; шапка сессии без режима доступа и колонки карточек; «Новая сессия» без
+// режима; на телефоне «Ещё» — права по-русски и «Уведомления» отдельным экраном. В подставном режиме всё на месте.
+import { renderToString } from 'react-dom/server';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { ConsoleProvider } from '../app/Console';
+import { LiveSource } from '../data/live';
+import { Composer } from '../components/Composer';
+import { SessionView } from './SessionView';
+import { NewSession } from './NewSession';
+import { Phone } from './phone/Phone';
+
+const loc = { host: 'abc123.185.119.17.62.sslip.io', origin: 'https://abc123.185.119.17.62.sslip.io', href: 'https://abc123.185.119.17.62.sslip.io/', pathname: '/', search: '' };
+beforeAll(() => {
+  const mem = new Map<string, string>();
+  vi.stubGlobal('localStorage', { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => { mem.set(k, v); }, removeItem: (k: string) => { mem.delete(k); } });
+  vi.stubGlobal('document', { documentElement: { dataset: {} } });
+  vi.stubGlobal('location', loc);
+});
+
+/** Хаб, который никуда не ходит: соединение «вошло по ключу», прав — чтение, запись, разрешение. */
+const fakeHub = (): LiveSource => new LiveSource({
+  cmd: async () => ({}), subscribe: async () => ({}), unsubscribe: async () => ({}), lastSeq: () => -1,
+  state: { ready: true, generation: 1, blocked: null },
+  device: { id: 'a'.repeat(64), name: 'Телефон · PWA', rights: ['read', 'write', 'perm'] },
+  rights: new Set(['read', 'write', 'perm']), features: ['device.auth'],
+} as never, { keyed: true });
+
+const render = (live: boolean, ui: React.ReactNode): string => renderToString(<ConsoleProvider live={live ? fakeHub() : undefined}>{ui}</ConsoleProvider>);
+
+describe('композер в живом режиме', () => {
+  it('только поле и отправка: пикеров, вложений, среды и кольца контекста нет', () => {
+    for (const mode of ['draft', 'session'] as const) {
+      const html = render(true, <Composer mode={mode} />);
+      expect(html).toContain('data-live="composer"');
+      expect(html).toContain('aria-label="Отправить"');
+      for (const fake of ['data-pick="model"', 'data-pick="effort"', 'data-pick="access"', 'ringbtn', 'aria-label="Прикрепить"', 'Соннет']) expect(html).not.toContain(fake);
+    }
+  });
+  it('в подставном режиме пикеры на месте', () => {
+    const html = render(false, <Composer mode="draft" />);
+    expect(html).toContain('data-pick="model"');
+    expect(html).toContain('ringbtn');
+  });
+});
+
+describe('окно сессии и «Новая сессия» в живом режиме', () => {
+  it('шапка без режима доступа и колонки карточек; «Новая сессия» без режима', () => {
+    const session = render(true, <SessionView />);
+    expect(session).toContain('class="main nocol"');
+    expect(session).not.toContain('aria-label="Карточки"');
+    expect(session).not.toContain('aria-label="Режим доступа"');
+    const fresh = render(true, <NewSession />);
+    expect(fresh).toContain('data-live="server"');
+    expect(fresh).not.toContain('gbtn lite');
+    expect(fresh).toContain('placeholder="пусто — решит сервер"');
+    expect(render(false, <NewSession />)).toContain('gbtn lite');
+    expect(render(false, <SessionView />)).toContain('aria-label="Карточки"');
+  });
+});
+
+describe('телефон в живом режиме', () => {
+  it('«Ещё»: права устройства по-русски, «Уведомления» — экран, а не тост «новых нет»', async () => {
+    loc.search = '?ptab=m';
+    try {
+      const html = render(true, <Phone chrome={false} />);
+      // React вставляет <!-- --> между соседними текстами — по кускам
+      expect(html).toContain('Вошли как «');
+      expect(html).toContain('Телефон · PWA');
+      expect(html).toContain('Разрешение, запись и чтение');
+      expect(html).not.toContain('read, write, perm');
+      const src = (await import('node:fs')).readFileSync(new URL('./phone/Phone.tsx', import.meta.url), 'utf8');
+      expect(src).toContain("c.live ? setScreen('notif') : c.showToast('Новых уведомлений нет')");
+      expect(src).toContain("<LiveEmpty title=\"Уведомления\" text={LIVE_EMPTY.notify} />");
+      expect(src).toContain('<LiveEmpty title="Сессии" text={LIVE_EMPTY.sessions} />');
+    } finally { loc.search = ''; }
+  });
+});

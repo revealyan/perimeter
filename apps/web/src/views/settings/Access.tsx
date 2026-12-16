@@ -11,6 +11,7 @@ import { Btn, PageHead, RowCard, SecHead, SetRow, Switch } from '../../component
 import { useDismiss } from '../../components/Menu';
 import { cx } from '../../lib/cx';
 import { accessLabel, ago, mmss, rightsLabel } from '../../lib/access';
+import { isDesktopApp, serverLabel } from '../../lib/liveUi';
 
 export function Access() {
   const c = useConsole();
@@ -82,14 +83,15 @@ function LiveAccess({ live }: { live: LiveSource }) {
     <section className="page access" style={{ paddingBottom: 14 }}>
       <PageHead title="Доступ" sub="Кто и как входит: домен, второй вход, устройства" />
       <SecHead style={{ marginTop: 4 }}>Вход наружу</SecHead>
-      <RowCard icon="globe" name={location.host} note={live.keyed ? 'публичный адрес пульта · обратный прокси с TLS перед хабом' : 'туннель или стенд · соединение с этой машины, без ключа'}>
+      <RowCard icon="globe" name={serverLabel()} note={live.keyed ? 'публичный адрес пульта · обратный прокси с TLS перед хабом' : isDesktopApp() ? 'через приложение — туннель до хаба, соединение с этой машины' : 'туннель или стенд · соединение с этой машины, без ключа'}>
         <span className={cx('st', a.ok && 'ok')} data-access={access}>{a.ok && <Icon n="check" s />}{a.text}</span>
       </RowCard>
       <RowCard icon="shield" name="Вход по ключу устройства" note={features.includes('device.auth') ? 'сервер принимает спаренные устройства · отзыв — сразу' : 'этот сервер без реестра устройств'}>
         <span className={cx('st', features.includes('device.auth') && 'ok')}>{features.includes('device.auth') && <Icon n="check" s />}{features.includes('device.auth') ? 'на месте' : 'выключен'}</span>
       </RowCard>
       <SecHead small="устройство — ключ; отзыв — одной кнопкой">Устройства</SecHead>
-      {keyed && (
+      {/* своё устройство — строкой «этот ключ» в таблице; карточка сверху — только пока список не получен или его там нет */}
+      {keyed && !(devices ?? []).some((d) => d.current) && (
         <RowCard icon={live.device.name.startsWith('Телефон') ? 'phone' : 'laptop'} name={live.device.name} note={keyedNote(live)}>
           <span className="st ok"><Icon n="check" s />этот браузер</span>
         </RowCard>

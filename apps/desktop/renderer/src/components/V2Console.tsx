@@ -12,7 +12,9 @@ export function v2ConsoleUrl(conn: Conn): string | null {
   try {
     const port = new URL(conn.wsUrl).port;
     if (!port) return null;
-    return `app://perimeter/index.html?live=${encodeURIComponent(`ws://127.0.0.1:${port}`)}`;
+    // server — адрес сервера для карточек пульта (страница app://perimeter своего адреса не знает): домен или хост
+    const server = conn.publicDomain?.trim() || conn.host || conn.name;
+    return `app://perimeter/index.html?live=${encodeURIComponent(`ws://127.0.0.1:${port}`)}&server=${encodeURIComponent(server)}`;
   } catch {
     return null;
   }
