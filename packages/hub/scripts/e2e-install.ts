@@ -189,6 +189,9 @@ try {
   r = run('sh', [join(first, 'perimeter-v2-server.sh'), 'account', '-']);
   check('account -: файл окружения и drop-in убраны, статус account=no', r.code === 0 && !existsSync(join(BASE, 'data/account.env')) && !existsSync(accDrop) && kv(run(SHIM, ['status']).text).get('account') === 'no', r.text.trim().split('\n').slice(-2).join(' | ').slice(0, 200));
   r = run('sh', [join(first, 'perimeter-v2-server.sh'), 'account', account]);
+  r = run(SHIM, ['account', '-']);
+  check('shim: команда account проходит через perimeter-v2 (без белого списка — установщик текущей версии решает сам)', r.code === 0 && !/не знаю команду/.test(r.text) && !existsSync(join(BASE, 'data/account.env')), r.text.trim().split('\n').slice(-1).join('').slice(0, 160));
+  r = run('sh', [join(first, 'perimeter-v2-server.sh'), 'account', account]);
   check('account <файл>: файл 0600 и drop-in на месте, статус account=yes, значения не печатались', r.code === 0 && existsSync(join(BASE, 'data/account.env')) && existsSync(accDrop) && spawnSync('stat', ['-c', '%a', join(BASE, 'data/account.env')], { encoding: 'utf8' }).stdout.trim() === '600' && kv(run(SHIM, ['status']).text).get('account') === 'yes' && !r.text.includes('fake'), r.text.trim().split('\n').slice(-2).join(' | ').slice(0, 200));
 
   up('perimeter-v2-host');

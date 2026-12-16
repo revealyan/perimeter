@@ -335,8 +335,8 @@ export class V2ServerInstaller {
           }
           const r = await runScript(c, this.shimCommand(st.access, st.serviceUser || this.svcOf(conn), ['account', envFile || '-']), [], { onLine });
           const ok = r.code === 0;
-          // установщик на сервере старый (команды account ещё нет) — обновить и повторить
-          if (r.lines.some((l) => /не знаю команду/.test(l))) return { ok: false, message: 'Perimeter v2 на сервере старее 2.0.0-pre.9 — нажмите «Обновить до новейшего» и повторите' };
+          // установщик на сервере старый (команды account ещё нет: shim «не знаю команду» или установщик печатает подсказку) — обновить и повторить
+          if (r.lines.some((l) => /не знаю команду|perimeter-v2-server\.sh status/.test(l))) return { ok: false, message: 'Perimeter v2 на сервере старее 2.0.0-pre.9 — нажмите «Обновить до новейшего» и повторите' };
           return { ok, message: resultMessage(r.lines, ok) };
         } finally {
           if (envFile) await sshExec(c, `rm -f ${shq(envFile)}`).catch(() => undefined);

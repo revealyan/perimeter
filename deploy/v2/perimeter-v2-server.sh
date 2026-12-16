@@ -522,9 +522,10 @@ cmd=\${1:-status}
 [ \$# -gt 0 ] && shift
 case \$cmd in
   pair | link | devices | revoke) exec "\$BASE/current/node/bin/node" "\$BASE/current/pair.mjs" "\$cmd" "\$@" ;;
-  status | update | rollback | account | uninstall-plan | uninstall | autoupdate) exec sh "\$BASE/current/perimeter-v2-server.sh" "\$cmd" "\$@" ;;
   help | --help) sed -n '2,10p' "\$0"; exit 0 ;;
-  *) echo "Perimeter v2: не знаю команду «\$cmd» — perimeter-v2 help"; exit 2 ;;
+  # всё остальное — установщику текущей версии (он сам знает свои команды и печатает подсказку): обновление
+  # запускает прежний установщик, и «белый список» команд в shim'е отставал бы на версию
+  *) exec sh "\$BASE/current/perimeter-v2-server.sh" "\$cmd" "\$@" ;;
 esac
 EOF
   chmod 755 "$BASE/bin/perimeter-v2"
