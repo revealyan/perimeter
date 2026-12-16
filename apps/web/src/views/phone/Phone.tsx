@@ -105,8 +105,8 @@ function PComposer({ mode, onSent }: { mode: 'session' | 'draft'; onSent: () => 
             ? (c.active && <span className="dim" style={{ fontSize: 12.5 }}>{c.active.model}</span>)
             : (c.source?.models.length ?? 0) > 0 && (
               <select className="pick live-model" aria-label="Модель новой сессии" value={c.liveModel ?? ''} onChange={(e) => c.setLiveModel(e.target.value || null)}>
-                <option value="">По умолчанию{c.source?.defaultModel ? ` · ${c.source.models.find((m) => m.id === c.source?.defaultModel)?.label ?? c.source.defaultModel}` : ''}</option>
-                {(c.source?.models ?? []).map((m) => <option key={m.id} value={m.id}>{m.label ?? m.id}</option>)}
+                <option value="">По умолчанию</option>
+                {(c.source?.models ?? []).map((m) => <option key={m.id} value={m.id}>{m.label ?? m.id}{m.id === c.source?.defaultModel ? ' · по умолчанию' : ''}</option>)}
               </select>
             )) : (<>
             <button type="button" className="plus" aria-label="Прикрепить"><Icon n="plus" /></button>
@@ -328,7 +328,10 @@ export function Phone({ chrome }: { chrome: boolean }) {
       {tab === 'f' && !draft && row && data && (
         <>
           <PHeader title={row.name} back={() => setTab('s')} sub={c.live ? `${row.model} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}` : `${row.project ?? ''} · ${row.env === 'vps' ? 'VPS' : 'здесь'} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}`}
-            right={c.live ? undefined : <span className="btn ghost" style={{ padding: '0 8px' }}><Icon n="spark" s />{MODE[c.mode] ?? 'Normal'} <Icon n="d" s /></span>} />
+            right={c.live
+              ? <button type="button" className="gbtn ic" style={{ width: 34, height: 34 }} title="Удалить сессию" aria-label="Удалить сессию" data-live="delete-session"
+                  onClick={() => { if (window.confirm(`Удалить сессию «${row.name}»? Переписка и журнал уйдут с сервера.`)) c.deleteSession(row.id); }}><Icon n="trash" s /></button>
+              : <span className="btn ghost" style={{ padding: '0 8px' }}><Icon n="spark" s />{MODE[c.mode] ?? 'Normal'} <Icon n="d" s /></span>} />
           <div className="pbody">
             <div className="pfeed" ref={pfeedRef}>
               {(data.feed.length ? data.feed : [{ kind: 'you' as const, paragraphs: [['Напиши агенту — лента пустая']] }]).map((item, i) => (

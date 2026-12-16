@@ -63,6 +63,8 @@ export interface Console extends State, Picks {
   /** завести новую сессию с репликой — в выбранном проекте и среде (композер «новая сессия», в том числе на телефоне) */
   startSession: (text: string) => void;
   resolvePermission: (item: FeedPermission, answer: 'allow' | 'deny' | 'always') => void;
+  /** живой режим: удалить сессию на сервере (работающая не удалится — хаб откажет, покажу тост) */
+  deleteSession: (sessionId: string) => void;
   toggleCards: () => void;
   setColumnEdit: (on: boolean) => void;
   removeCard: (cardId: string) => void;
@@ -240,7 +242,9 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
       for (const x of sessions) data[x.id] = data[x.id] ?? { feed: [], cards: [] };
       for (const id of Object.keys(data)) if (live.isOpen(id)) data[id] = { ...data[id]!, feed: live.feed(id) };
       const cur = s.view.kind === 'session' ? s.view.id : null;
-      const lost = cur !== null && !sessions.some((x) => x.id === cur);
+      // «экран исчез» — только когда список от хаба уже получен: при загрузке по ссылке на сессию первый синк раньше списка
+      // принимал её за пропавшую и уводил на «новую сессию» (закладка/обновление страницы)
+      const lost = live.loaded && cur !== null && !sessions.some((x) => x.id === cur);
       const view = lost ? (sessions[0] ? { kind: 'session' as const, id: sessions[0].id } : { kind: 'new' as const }) : s.view;
       return { sessions, data, ...(view !== s.view ? { view, lastSessionId: view.kind === 'session' ? view.id : s.lastSessionId } : {}) };
     });
@@ -273,6 +277,10 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     }
   }, [state.view, patchFeed, runTurn, startSession, live, patch, go]);
 
+  const deleteSession = useCallback((sessionId: string) => {
+    if (!live) return;
+    void live.deleteSession(sessionId).catch((e: unknown) => patch(() => ({ toast: { id: Date.now(), text: `Не удалилась: ${String((e as Error)?.message ?? e).replace(/^[A-Z_]+: /, '').slice(0, 120)}` } })));
+  }, [live, patch]);
   const resolvePermission = useCallback((item: FeedPermission, answer: 'allow' | 'deny' | 'always') => {
     if (state.view.kind !== 'session') return;
     // живой режим: ответ уходит хабу по id запроса, карточку снимет сам сервер (permission.result)
@@ -296,7 +304,7 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     go,
     setFilter: (f) => patch(() => ({ filter: f })),
     setPopover: (p) => patch(() => ({ popover: p })),
-    send, startSession, resolvePermission, showToast,
+    send, startSession, resolvePermission, deleteSession, showToast,
     closeToast: () => patch(() => ({ toast: null })),
     toggleCards: () => patch((s) => (s.view.kind === 'session' ? { cardsOn: { ...s.cardsOn, [s.view.id]: !s.cardsOn[s.view.id] } } : null)),
     setColumnEdit: (on) => patch(() => ({ columnEdit: on })),

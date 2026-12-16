@@ -127,6 +127,7 @@ export class LiveSource {
   private readonly listeners = new Set<() => void>();
   private readonly opened = new Set<string>();
   private notifyQueued = false;
+  private loadedFlag = false;
 
   constructor(private readonly client: Transport, o: { env?: Env; keyed?: boolean } = {}) {
     this.env = o.env ?? 'vps';
@@ -136,6 +137,8 @@ export class LiveSource {
   }
 
   get sessions(): SessionRow[] { return [...this.rows.values()]; }
+  /** Список сессий получен от хаба хоть раз: до этого пустой список — не «сессии нет», а «ещё не знаем». */
+  get loaded(): boolean { return this.loadedFlag; }
   isOpen(sessionId: string): boolean { return this.opened.has(sessionId); }
 
   /* ─── вход: как соединились и что можно ─── */
@@ -182,6 +185,7 @@ export class LiveSource {
   async start(): Promise<void> {
     const r = await this.client.cmd({ type: 'cmd:session.list' });
     for (const s of ((r['data'] as { sessions?: SessionSummaryV2[] } | undefined)?.sessions ?? [])) this.rows.set(s.id, rowOf(s, this.env));
+    this.loadedFlag = true;
     this.notify();
   }
 
@@ -313,6 +317,8 @@ export class LiveSource {
   }
   interrupt(sessionId: string): Promise<ClientFrame> { return this.client.cmd({ type: 'cmd:interrupt', sessionId }); }
   wake(sessionId: string): Promise<ClientFrame> { return this.client.cmd({ type: 'cmd:session.wake', sessionId }); }
+  /** Удалить сессию (работающая не удаляется — отказ SESSION_BUSY); хаб разошлёт session.deleted, строка уйдёт из списка. */
+  deleteSession(sessionId: string): Promise<ClientFrame> { return this.client.cmd({ type: 'cmd:session.delete', sessionId }); }
   stop(sessionId: string): Promise<ClientFrame> { return this.client.cmd({ type: 'cmd:session.stop', sessionId }); }
 
   /** Новая сессия: завести, открыть, первая реплика уходит ей. */

@@ -16,12 +16,13 @@ export function SessionHeader() {
   const mode = MODES.find(([id]) => id === c.mode)?.[1] ?? 'Normal';
   const project = PROJECTS.find((p) => p.id === c.active?.project)?.name;
   const cardsOn = c.view.kind === 'session' ? c.cardsOn[c.view.id] : false;
+  const active = c.active;
   return (
     <header className="mhead">
-      <span className="ttl">{c.active?.name ?? 'Новая сессия'}</span>
+      <span className="ttl">{active?.name ?? 'Новая сессия'}</span>
       {project && <button type="button" className="pick">{project} <Icon n="d" s /></button>}
-      {c.active?.state === 'run' && <span className="st"><i className="dot"></i>работает</span>}
-      {c.active?.state === 'wait' && <span className="st w"><i className="dot"></i>ждёт разрешения</span>}
+      {active?.state === 'run' && <span className="st"><i className="dot"></i>работает</span>}
+      {active?.state === 'wait' && <span className="st w"><i className="dot"></i>ждёт разрешения</span>}
       <span className="sp"></span>
       {/* живой режим: режим доступа хаб не переключает, колонки карточек (данные хаб не отдаёт) нет — кнопок не показываем */}
       {!c.live && <button ref={ref} type="button" className="gbtn lite" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>{mode} <Icon n="d" /></button>}
@@ -38,6 +39,11 @@ export function SessionHeader() {
       {!c.live && <button type="button" className={cx('gbtn ic', cardsOn && 'on')} title="Колонка карточек" aria-label="Колонка карточек" aria-pressed={cardsOn} onClick={c.toggleCards}>
         <Icon n="panel" />
       </button>}
+      {/* живой режим: сессию на сервере можно удалить (работающую хаб не отдаст — откажет) */}
+      {c.live && active && (
+        <button type="button" className="gbtn ic" title="Удалить сессию" aria-label="Удалить сессию" data-live="delete-session"
+          onClick={() => { if (window.confirm(`Удалить сессию «${active.name}»? Переписка и журнал уйдут с сервера.`)) c.deleteSession(active.id); }}><Icon n="trash" /></button>
+      )}
       <button type="button" className="gbtn ic" title="Развернуть" aria-label="Развернуть"><Icon n="max" /></button>
     </header>
   );

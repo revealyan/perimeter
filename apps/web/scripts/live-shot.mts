@@ -133,6 +133,7 @@ try {
     await p.wait(() => document.querySelectorAll('.agent').length >= 1, 'ответ агента в ленте');
     await new Promise((r) => setTimeout(r, 1500));
     await p.shot('live-3-ответ');
+    const sid = await p.ev(() => new URLSearchParams(location.search).get('id')) as string;
     const text = await p.ev(() => document.querySelector('.agent')?.textContent ?? '');
     check('«Разрешить» ушло хабу: карточку снял сервер, ход дошёл до ответа', /ответ \d+ на «поправь файл и расскажи»/.test(text), text.slice(0, 80));
     check('ошибок в консоли страницы нет', errors.length === 0, errors.join(' | ').slice(0, 300));
@@ -170,6 +171,14 @@ try {
     await ph.wait(() => document.querySelector('[data-live="general"]') !== null, '«Общие» на телефоне');
     await new Promise((r) => setTimeout(r, 500));
     await ph.shot('live-6-телефон-общие');
+    // удалить сессию из шапки (живой режим): подтверждение — «ок», хаб удалил, строка ушла из сайдбара, экран — «новая сессия»
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:5174/?live=${encodeURIComponent(`ws://127.0.0.1:${hubPort}`)}&view=session&id=${sid}` }, sessionId);
+    await p.wait(() => document.querySelector('.mhead button[aria-label="Удалить сессию"]') !== null, `кнопка «Удалить сессию» в шапке (sid=${sid}; ${(await p.ev(() => `${location.search} | шапка: ${document.querySelector('.mhead')?.textContent ?? 'нет'}`)).slice(0, 160)})`, 20000);
+    await p.ev(() => { (window as unknown as { confirm: (m: string) => boolean }).confirm = () => true; return true; });
+    await p.click('.mhead button[aria-label="Удалить сессию"]');
+    await p.wait(() => document.querySelector('.mhead button[aria-label="Удалить сессию"]') === null && document.querySelector('.side .srow:not([data-live="no-sessions"])') === null && document.querySelector('[data-live="server"]') !== null, 'сессия удалена: строки нет, экран «новая сессия»', 20000);
+    check('«Удалить сессию» из шапки: хаб удалил, строка ушла из сайдбара, экран — «новая сессия»', true);
+    await p.shot('live-7-после-удаления');
     await cdp.send('Target.closeTarget', { targetId });
     await cdp.send('Target.closeTarget', { targetId: phoneTarget.targetId });
     cdp.close();

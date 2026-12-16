@@ -94,7 +94,8 @@ export function Composer({ mode }: { mode: 'session' | 'draft' }) {
     const models = c.source?.models ?? [];
     const def = c.source?.defaultModel;
     const labelOf = (id: string): string => models.find((m) => m.id === id)?.label ?? id;
-    const defLabel = `По умолчанию${def ? ` · ${labelOf(def)}` : ''}`;
+    const defLabel = 'По умолчанию';
+    const optionOf = (m: { id: string; label?: string }): [string, string] => [m.id, `${m.label ?? m.id}${m.id === def ? ' · по умолчанию' : ''}`];
     return (
       <div className="comp" data-live="composer">
         <div className="cbox">
@@ -103,7 +104,7 @@ export function Composer({ mode }: { mode: 'session' | 'draft' }) {
           <div className="cbar">
             {mode === 'session' && c.active && <span className="dim" style={{ fontSize: 13, padding: '0 4px' }}>{c.active.model}</span>}
             {mode === 'draft' && models.length > 0 && (
-              <Picker id="model" icon="spark" label={c.liveModel ? labelOf(c.liveModel) : defLabel} head="Модель новой сессии — из аккаунта сервера" options={[['', defLabel] as [string, string], ...models.map((m): [string, string] => [m.id, m.label ?? m.id])]} current={c.liveModel ?? ''}
+              <Picker id="model" icon="spark" label={c.liveModel ? labelOf(c.liveModel) : defLabel} head="Модель новой сессии — из аккаунта сервера" options={[['', defLabel] as [string, string], ...models.map(optionOf)]} current={c.liveModel ?? ''}
                 open={c.popover === 'model'} toggle={() => toggle('model')} anchor={modelRef} onPick={(k) => { c.setLiveModel(k || null); close(); }} />
             )}
             <span className="sp"></span>

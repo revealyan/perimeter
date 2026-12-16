@@ -47,7 +47,12 @@ describe('композер в живом режиме', () => {
     } as never, { keyed: false });
     const html = renderToString(<ConsoleProvider live={withModels}><Composer mode="draft" /></ConsoleProvider>);
     expect(html).toContain('data-pick="model"');
-    expect(html).toContain('По умолчанию · GLM-5.4');
+    // короткая подпись у закрытого пикера; какая модель по умолчанию — видно в списке
+    expect(html).toContain('По умолчанию');
+    expect(html).not.toContain('По умолчанию · GLM');
+    // список открывается только по клику — подпись «· по умолчанию» у модели проверяем по исходнику
+    expect((await import('node:fs')).readFileSync(new URL('../components/Composer.tsx', import.meta.url), 'utf8')).toContain("' · по умолчанию'");
+    expect((await import('node:fs')).readFileSync(new URL('./phone/Phone.tsx', import.meta.url), 'utf8')).toContain("? ' · по умолчанию' : ''}");
     // в сессии — не выбор, а модель сессии; без моделей сервера — и в новой сессии выбора нет
     expect(renderToString(<ConsoleProvider live={withModels}><Composer mode="session" /></ConsoleProvider>)).not.toContain('data-pick="model"');
     const noModels = new LiveSource({ cmd: async () => ({}), subscribe: async () => ({}), unsubscribe: async () => ({}), lastSeq: () => -1, state: { ready: true, generation: 1, blocked: null }, models: [] } as never, { keyed: false });
