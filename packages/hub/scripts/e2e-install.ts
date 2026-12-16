@@ -289,7 +289,7 @@ pairChild = pair;
 
   // ─── обновление с релизного канала ───
   check('новее нет, пока на сервере один релиз', /новее нет/.test((await runAsync(SHIM, ['update'], { env: { PERIMETER_RELEASE_API: `${api}/releases` } })).text));
-  await publish('2.0.0-pre.2');
+  const secondStage = await publish('2.0.0-pre.2');
   r = await runAsync(SHIM, ['update', '--yes'], { env: { PERIMETER_RELEASE_API: `${api}/releases` } });
   const webDir = join(BASE, 'app/2.0.0-pre.2/web');
   const upd = { code: r.code, current: readlink(join(BASE, 'current')), previous: readlink(join(BASE, 'previous')), ver: unit('perimeter-v2-hub')?.env['PERIMETER_VERSION'], claude: existsSync(join(BASE, 'app/2.0.0-pre.2/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude')), web: existsSync(join(webDir, 'index.html')), webFiles: existsSync(webDir) ? readdirSync(webDir).slice(0, 4).join(',') : '-', stage: existsSync(join(BASE, '.update')) };
@@ -299,6 +299,10 @@ pairChild = pair;
   await until('хаб pre.2', async () => (await hello())?.version === '2.0.0-pre.2', 40_000);
   check('после обновления хост и хаб из новых юнитов отвечают новой версией', (await hello())?.version === '2.0.0-pre.2');
   check('реестр устройств пережил обновление (в том же data/)', kv(run(SHIM, ['devices', '--json']).text).get('devices.count') === '1');
+  // та же версия заново (приложение переподключилось и «обновило» повторно): прежняя версия для отката остаётся —
+  // иначе повторный install сжигал путь отката (pre.7 в CI: rollback — «откатывать не на что»)
+  r = run('sh', [join(secondStage, 'perimeter-v2-server.sh'), 'install', secondStage, '-', '-', account]);
+  check('install той же версии заново: current и прежняя версия для отката на месте', r.code === 0 && readlink(join(BASE, 'current')) === 'app/2.0.0-pre.2' && readlink(join(BASE, 'previous')) === 'app/2.0.0-pre.1', `${readlink(join(BASE, 'current'))} / ${readlink(join(BASE, 'previous'))}; ${r.text.trim().split('\n').slice(-1).join('')}`.slice(0, 200));
 
   // идёт ход — обновление откладывается; --yes — всё равно
   await publish('2.0.0-pre.3');

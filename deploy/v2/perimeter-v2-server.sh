@@ -555,7 +555,13 @@ cmd_install() {
       cmd_prepare "$stage"
     fi
   fi
-  if [ -n "$was" ] && [ "$was" != "$VERSION" ]; then link_to "$VERSION" "$was"; else link_to "$VERSION" ""; fi
+  # прежняя версия (для отката): до обновления — та, что стояла; та же версия заново (приложение переподключилось и
+  # «обновило» повторно) — прежняя не трогается, иначе повторный install той же версии сжигал путь отката
+  prev=""
+  if [ -n "$was" ] && [ "$was" != "$VERSION" ]; then prev=$was
+  elif [ "$was" = "$VERSION" ]; then prev=$(readlink "$BASE/previous" 2>/dev/null || true); prev=${prev#app/}
+  fi
+  link_to "$VERSION" "$prev"
   # домен убрали (-): проксирующую службу гасим, прежний домен оставляем, если новый не задан
   cur_domain=$(domain_current)
   if [ "$domain" = - ] && [ -n "$cur_domain" ]; then domain=$cur_domain; fi
