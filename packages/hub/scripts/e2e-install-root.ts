@@ -191,6 +191,9 @@ try {
   r = installer(second, DOMAIN, account);
   check('install новой версии: current → pre.2, previous → pre.1, юниты переписаны, пульт на месте', r.code === 0 && link(`${BASE}/current`) === 'app/2.0.0-pre.2' && link(`${BASE}/previous`) === 'app/2.0.0-pre.1' && unitEnv(unit(U.hub), 'PERIMETER_VERSION') === '2.0.0-pre.2' && there('-f', `${BASE}/app/2.0.0-pre.2/web/index.html`), tail(r.text, 2));
   check('после обновления хаб отвечает новой версией, прокси работает, реестр устройств на месте', hello()?.version === '2.0.0-pre.2' && active(U.proxy) === 'active' && kv(shim('devices', '--json').text).get('devices.count') === '1');
+  // приложение может попросить другого пользователя службы — на сервере, где v2 уже стоит, продолжаем под прежним
+  r = sudo(['sh', join(second, 'perimeter-v2-server.sh'), 'install', second, 'pv2other', DOMAIN, '-'], { PERIMETER_CADDY_TGZ: CADDY_TGZ });
+  check('install с другим пользователем службы не заводит вторую установку: продолжает под прежним, нового пользователя нет', r.code === 0 && /уже стоит под пользователем pv2e2e/.test(r.text) && /^User=pv2e2e$/m.test(unit(U.host) ?? '') && spawnSync('id', ['pv2other']).status !== 0, tail(r.text, 2));
   r = shim('rollback');
   check('rollback: current → pre.1, previous → pre.2, юниты переписаны, домен и прокси на месте', r.code === 0 && link(`${BASE}/current`) === 'app/2.0.0-pre.1' && link(`${BASE}/previous`) === 'app/2.0.0-pre.2' && unitEnv(unit(U.hub), 'PERIMETER_VERSION') === '2.0.0-pre.1' && unitEnv(unit(U.hub), 'PERIMETER_PUBLIC_ORIGIN') === `https://${DOMAIN}` && unit(U.proxy) !== null, tail(r.text, 1));
   check('после отката хаб отвечает прежней версией, все три службы активны', hello()?.version === '2.0.0-pre.1' && [U.host, U.hub, U.proxy].every((u) => active(u) === 'active'), [U.host, U.hub, U.proxy].map(active).join(' '));

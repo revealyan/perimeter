@@ -158,10 +158,11 @@ export class V2ServerInstaller {
     if (this.busy.has(conn.id)) return { ok: false, message: 'установка на этот сервер уже идёт' };
     this.busy.add(conn.id);
     try {
-      const svc = this.svcOf(conn);
       const st = await this.status(conn);
       if (!st.ok) return st;
       const access = st.access;
+      // на сервере уже стоит v2 — под тем же пользователем службы, что и там (иначе рядом завелась бы вторая установка)
+      const svc = st.installed && st.serviceUser ? st.serviceUser : this.svcOf(conn);
       const d = cleanDomain(domain);
       if (d && access === 'user') return { ok: false, message: 'без root порты 80/443 не открыть: войдите под root или дайте пользователю sudo — или пользуйтесь ssh-туннелем' };
       // флаги установщика — как есть, значения — в кавычках sh (домен, пользователь службы)

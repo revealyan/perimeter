@@ -114,6 +114,13 @@ describe('V2ServerInstaller на поддельном ssh', () => {
     await is.install({ ...conn, user: 'dev', serviceUser: 'pv2' }, { domain: 'b.example.com' });
     expect(inner(cs.execs.find((x) => x.includes('install.sh')))).toBe(`sudo -n sh -c 'curl -fsSL ${INSTALL_URL} | sh -s -- --auto-update --domain 'b.example.com' --user 'pv2''`);
   });
+  it('на сервере, где v2 уже стоит под другим пользователем службы, установщик зовётся с ним, а не с запрошенным', async () => {
+    const c = fakeClient([{ match: /status/, out: STATUS_ROOT }, { match: /install\.sh/, out: 'готово\n' }]);
+    const inst = new V2ServerInstaller({ connect: async () => c });
+    const r = await inst.install({ ...conn, serviceUser: 'other' }, {});
+    expect(r.ok).toBe(true);
+    expect(inner(c.execs.find((x) => x.includes('install.sh')))).toContain(`--user 'perimeter'`);
+  });
   it('окружение аккаунта — файлом 0600 через stdin, установщику --env-file, после — убран', async () => {
     const rules = [{ match: /perimeter-v2/, out: STATUS_ROOT }, { match: /mktemp \/tmp\/perimeter-account/, out: '/tmp/perimeter-account.Ab12Cd\n' }, { match: /install\.sh/, out: 'готово\n' }, { match: /rm -f/, out: '' }];
     const c = fakeClient(rules);

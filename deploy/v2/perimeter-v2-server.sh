@@ -51,6 +51,12 @@ setup() {
       SVC=$(sed -n 's/^User=//p' "$UNIT_DIR/$U_HOST.service" 2>/dev/null | head -n 1 || true)
     fi
     if [ -z "$SVC" ]; then fail "под root нужно имя пользователя службы: install <папка> <пользователь> … (root службой не бывает)"; fi
+    # на сервере уже стоит Perimeter v2 (юнит с User=) — продолжаем под его пользователем, какое бы имя ни передали:
+    # иначе рядом с первой установкой завелась бы вторая (16.12: приложение попросило perimeter, а стоял perimeterv2)
+    if [ -f "$UNIT_DIR/$U_HOST.service" ]; then
+      cur=$(sed -n 's/^User=//p' "$UNIT_DIR/$U_HOST.service" 2>/dev/null | head -n 1 || true)
+      if [ -n "$cur" ] && [ "$cur" != "$SVC" ]; then log "Perimeter v2 здесь уже стоит под пользователем $cur — продолжаю под ним"; SVC=$cur; fi
+    fi
     if ! getent passwd "$SVC" >/dev/null 2>&1; then
       useradd -m -s /bin/bash "$SVC" || fail "пользователя $SVC нет и создать не вышло"
       log "создан пользователь службы $SVC"
