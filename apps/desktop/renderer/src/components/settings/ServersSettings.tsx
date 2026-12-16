@@ -43,7 +43,7 @@ const V2_STEPS: Array<{ id: 'key' | 'install' | 'public' | 'pair'; title: string
   { id: 'pair', title: 'Телефон по QR', detail: 'в настройках сервера: QR и код сверки здесь, подтверждение кнопкой' },
 ];
 
-export function NewServer({ onDone, onCancel, onAccounts }: { onDone: (id: EnvId) => void; onCancel: () => void; onAccounts: (id: EnvId) => void }) {
+export function NewServer({ onDone, onCancel, onAccounts, onOpenConsole }: { onDone: (id: EnvId) => void; onCancel: () => void; onAccounts: (id: EnvId) => void; /** v2: «Готово — к серверу» сразу открывает пульт v2 в рабочей области */ onOpenConsole?: (id: EnvId) => void }) {
   const ipcM = window.perimeterIPC;
   const managed = connections.managed;
   const [f, setF] = useState({ host: '', port: '', user: 'root', name: '' });
@@ -181,7 +181,7 @@ export function NewServer({ onDone, onCancel, onAccounts }: { onDone: (id: EnvId
           <span className={`ui-pill ${v2steps.install === 'done' ? 'ok' : 'run'}`}><span className={`dot ${v2steps.install === 'done' ? 'dot-green' : 'dot-amber'}`} />{v2steps.install === 'done' ? 'установлено' : busy === 'install' ? 'ставится…' : 'ожидание'}</span>
           <span className="spacer" />
           <Button onClick={onCancel}>К списку</Button>
-          <Button variant="primary" disabled={busy !== ''} onClick={() => onDone(connId)}>Готово — к серверу</Button>
+          <Button variant="primary" disabled={busy !== ''} onClick={() => (onOpenConsole ? onOpenConsole(connId) : onDone(connId))}>Готово — к серверу</Button>
         </div>
       </div>
     );
@@ -497,9 +497,11 @@ function ServerDetail({ conn, client, st, onRefresh, onMigrate, onAccounts, onRe
 
 // ─── страница: список серверов + выбранный ─────────────────────────────────
 
-export function ServersSettings({ clients, conns, selected, onSelect, onMigrate, onAccounts }: {
+export function ServersSettings({ clients, conns, selected, onSelect, onMigrate, onAccounts, onOpenConsole }: {
   clients: ClientSet;
   conns: Conn[];
+  /** сервер v2: показать его пульт в рабочей области (настройки закрываются) */
+  onOpenConsole?: (id: EnvId) => void;
   /** выбранный сервер или 'new' — новый сервер */
   selected: EnvId | 'new';
   onSelect: (id: EnvId | 'new') => void;
@@ -526,7 +528,7 @@ export function ServersSettings({ clients, conns, selected, onSelect, onMigrate,
 
   if (selected === 'new' || !sel) {
     const back = list[0]?.id;
-    return <NewServer onDone={(id) => { void refresh(id); onSelect(id); }} onCancel={() => back && onSelect(back)} onAccounts={onAccounts} />;
+    return <NewServer onDone={(id) => { void refresh(id); onSelect(id); }} onCancel={() => back && onSelect(back)} onAccounts={onAccounts} {...(onOpenConsole ? { onOpenConsole } : {})} />;
   }
   return (
     <div className="spage-lead">
@@ -567,7 +569,7 @@ export function ServersSettings({ clients, conns, selected, onSelect, onMigrate,
           <button type="button" className="sv-card sv-card-add" onClick={() => onSelect('new')}><Icon name="plus" size={16} /> Подключить сервер</button>
         </div>
         {sel.product === 'v2'
-          ? <ServerDetailV2 key={sel.id} conn={sel} onRefresh={() => void refresh(sel.id)} onRemoved={() => onSelect(nextServerAfterRemove(list.filter((c) => c.id !== sel.id)))} />
+          ? <ServerDetailV2 key={sel.id} conn={sel} onRefresh={() => void refresh(sel.id)} onRemoved={() => onSelect(nextServerAfterRemove(list.filter((c) => c.id !== sel.id)))} onOpenConsole={onOpenConsole} />
           : <ServerDetail key={sel.id} conn={sel} client={clients.get(sel.id)} st={sts[sel.id] ?? null} onRefresh={() => void refresh(sel.id)} onMigrate={() => onMigrate(sel.id)} onAccounts={() => onAccounts(sel.id)} onRemoved={() => onSelect(nextServerAfterRemove(list.filter((c) => c.id !== sel.id)))} />}
       </div>
     </div>

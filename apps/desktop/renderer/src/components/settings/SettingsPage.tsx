@@ -27,7 +27,9 @@ const TABS: Array<{ id: Tab; label: string; icon: IconName }> = [
   { id: 'general', label: 'Общие', icon: 'settings' },
 ];
 
-export function SettingsPage({ clients, initial, composerStyle, onComposerStyle, onClose }: {
+export function SettingsPage({ clients, initial, composerStyle, onComposerStyle, onClose, onOpenConsole }: {
+  /** сервер v2: закрыть настройки и показать пульт v2 этого сервера в рабочей области */
+  onOpenConsole?: (id: EnvId) => void;
   clients: ClientSet;
   /** открыть сразу: вкладка настроек, сервер или «Новый сервер» */
   initial?: EnvId | 'add' | SettingsTab;
@@ -89,6 +91,7 @@ export function SettingsPage({ clients, initial, composerStyle, onComposerStyle,
             onSelect={setEnv}
             onMigrate={(e) => { setEnv(e); setTab('migrate'); }}
             onAccounts={(e) => { setEnv(e); setTab('accounts'); }}
+            {...(onOpenConsole ? { onOpenConsole } : {})}
           />
         )}
         {tab === 'accounts' && selConn && <AccountsSettings clients={clients} envs={[selConn.id]} initialEnv={selConn.id} />}

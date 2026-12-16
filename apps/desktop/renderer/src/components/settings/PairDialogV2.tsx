@@ -32,6 +32,7 @@ export function PairDialogV2({ conn, onClose, onPaired }: { conn: Conn; onClose:
   const [ticket, setTicket] = useState<{ url: string; code: string }>({ url: '', code: '' });
   const [joined, setJoined] = useState<{ name: string; platform: string }>({ name: '', platform: '' });
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [copied, setCopied] = useState(false);
   const [name] = useState('Телефон');
   /** спаривание закончилось (подтверждено, отменено, истекло) — при закрытии окна уже нечего отменять */
   const finished = useRef(false);
@@ -72,7 +73,10 @@ export function PairDialogV2({ conn, onClose, onPaired }: { conn: Conn; onClose:
         {phase === 'starting' && <div className="dim" role="status">Запускаю спаривание на сервере…</div>}
         {(phase === 'waiting' || phase === 'joined') && ticket.url && (
           <div className="pairv2-body">
-            <div className="pairv2-qr"><QrSvg text={ticket.url} size={196} /></div>
+            <div className="pairv2-qr">
+              <QrSvg text={ticket.url} size={196} />
+              <Button className="pairv2-copy" disabled={!ticket.url} onClick={() => void navigator.clipboard?.writeText(ticket.url).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => undefined)} data-tip="Для приложения с экрана «Домой» на iPhone: у него своё хранилище — ссылку вставляют на его экране входа"><Icon name="clip" size={14} /> {copied ? 'Скопировано' : 'Скопировать ссылку'}</Button>
+            </div>
             <div className="pairv2-side">
               <p>Отсканируйте камерой телефона — откроется ссылка пульта.</p>
               <p className="dim">Телефон покажет шестизначный код. Сверьте его с этим:</p>

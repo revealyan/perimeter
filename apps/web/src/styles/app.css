@@ -179,3 +179,6 @@ html[data-wall="flat"] .win{background:var(--wall)}
 /* живой режим: папка новой сессии */
 .live-cwd{display:flex;flex-direction:column;gap:6px;align-items:center;margin:0 0 8px}
 .live-cwd input{width:min(440px,80vw);padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--fg);font-size:13px}
+.gate .pairlink{display:flex;gap:8px;margin:14px auto 0;max-width:520px}
+.gate .pairlink input{flex:1;min-width:0;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--fg);font-size:13px}
+.gate .err{color:var(--bad,#e5484d);font-size:13px;margin:8px 0 0}

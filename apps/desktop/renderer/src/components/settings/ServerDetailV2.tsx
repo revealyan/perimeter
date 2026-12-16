@@ -22,7 +22,7 @@ const ago = (ts?: number): string => {
   return `${Math.round(m / (60 * 24))} дн назад`;
 };
 
-export function ServerDetailV2({ conn, onRefresh, onRemoved }: { conn: Conn; onRefresh: () => void; onRemoved: () => void }) {
+export function ServerDetailV2({ conn, onRefresh, onRemoved, onOpenConsole }: { conn: Conn; onRefresh: () => void; onRemoved: () => void; /** закрыть настройки и показать пульт v2 этого сервера */ onOpenConsole?: (id: string) => void }) {
   const ipcM = typeof window === 'undefined' ? undefined : window.perimeterIPC;
   const [st, setSt] = useState<Status | null>(null);
   const [busy, setBusy] = useState<'' | 'install' | 'domain' | 'sslip' | 'uninstall' | 'revoke'>('');
@@ -87,6 +87,7 @@ export function ServerDetailV2({ conn, onRefresh, onRemoved }: { conn: Conn; onR
             {installed && st?.previous && <span className="dim">прежняя {st.previous.replace(/^app\//, '')}</span>}
             <Button variant="ghost" className="icon-only" disabled={busy !== ''} onClick={() => void load()} aria-label="Проверить" data-tip="Проверить, что стоит на сервере"><Icon name="refresh" size={14} /></Button>
             <Button variant="primary" disabled={busy !== '' || st?.installing === true || !st?.ok} onClick={() => void install()}>{busy === 'install' ? 'Ставлю…' : installed ? 'Обновить до новейшего' : 'Установить'}</Button>
+            {installed && onOpenConsole && <Button variant="primary" onClick={() => onOpenConsole(conn.id)} data-tip="Пульт v2 этого сервера — в рабочей области; сюда — кнопкой «Сервер» в строке сверху"><Icon name="appWindow" size={14} /> Открыть пульт</Button>}
           </div>
           {!st && <div className="dim acct-note">смотрю, что стоит на сервере…</div>}
           {st && !st.ok && <div className="err-text acct-note" role="alert">{st.message}</div>}

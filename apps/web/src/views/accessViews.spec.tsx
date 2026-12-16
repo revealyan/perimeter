@@ -1,6 +1,6 @@
 // Экран входа и страница спаривания: слова и действия на месте в каждом состоянии (рендер в строку — без браузера).
 import { renderToString } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AccessGate } from './AccessGate';
 import { PairPage } from './PairPage';
 
@@ -12,6 +12,19 @@ describe('экран входа', () => {
     expect(html).toMatch(/<button[^>]*>Повторить<\/button>/);
     expect(html).not.toContain('Забыть ключ');
     expect(html).toContain('role="alert"');
+    // приложение с экрана «Домой» на iPhone хранит данные отдельно от Safari: ему — вставить ссылку спаривания
+    expect(html).toContain('Спарить по ссылке');
+    expect(html).toContain('aria-label="Ссылка для спаривания"');
+  });
+  it('ссылка спаривания — только этого сервера, путь /pair, билет и секрет во фрагменте', async () => {
+    vi.stubGlobal('location', { origin: 'https://perimeter.test', href: 'https://perimeter.test/' });
+    const { isPairLink } = await import('./AccessGate');
+    expect(isPairLink(`${location.origin}/pair#p=abc&s=def`)).toBe(true);
+    expect(isPairLink(`${location.origin}/pair#s=def&p=abc`)).toBe(true);
+    expect(isPairLink('https://other.example/pair#p=abc&s=def')).toBe(false);
+    expect(isPairLink(`${location.origin}/#p=abc&s=def`)).toBe(false);
+    expect(isPairLink(`${location.origin}/pair#p=abc`)).toBe(false);
+    expect(isPairLink('не ссылка')).toBe(false);
   });
   it('ключ не принят и устройство отозвано: повторить или забыть ключ', () => {
     for (const [access, title] of [['unauthorized', 'Ключ не принят'], ['revoked', 'Устройство отозвано']] as const) {

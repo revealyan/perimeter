@@ -505,7 +505,7 @@ export default function App() {
         </div>
       ) : showSettings !== false ? (
         <div className="work settings">
-          <SettingsPage clients={clients} {...(typeof showSettings === 'string' ? { initial: showSettings } : {})} composerStyle={composerStyle} onComposerStyle={setComposerStyle} onClose={() => setShowSettings(false)} />
+          <SettingsPage clients={clients} {...(typeof showSettings === 'string' ? { initial: showSettings } : {})} composerStyle={composerStyle} onComposerStyle={setComposerStyle} onClose={() => setShowSettings(false)} onOpenConsole={(id) => { setActiveEnv(id); setShowSettings(false); }} />
           {statusBar}
         </div>
       ) : v2Conn ? (

@@ -1800,3 +1800,5 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .pairv2-code { font-size: 28px; letter-spacing: 0.12em; font-weight: 700; padding: 6px 10px; border: 1px dashed var(--line-strong); border-radius: 8px; text-align: center; }
 .pairv2-joined { display: flex; align-items: center; gap: 6px; }
 .pairv2 .modal-title { display: flex; align-items: center; gap: 8px; }
+
+.pairv2-copy { margin-top: 8px; font-size: var(--fs-xs); justify-content: center; }
