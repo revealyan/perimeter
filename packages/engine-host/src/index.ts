@@ -5,3 +5,4 @@ export { SessionDriver, startEngineHost, type SessionDriverOptions, type Session
 export { FileSeedStore, normalizeSeed, type SeedStore } from './registry.js';
 export { pickForEviction, evictUntilFree, type WarmthOptions, type WarmthCandidate } from './warmth.js';
 export { rssOfPid, pidOfSession, sessionWeight, freeBytes } from './weight.js';
+export { ProfileEnvs, parseEnvFile } from './profiles.js';

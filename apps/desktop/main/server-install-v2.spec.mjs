@@ -2,7 +2,7 @@
 // (что уходит на сервер под root / sudo / пользователем), спаривание — события и подтверждение через stdin.
 import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import { INSTALL_URL, MODEL_VARS, V2ServerInstaller, accountEnvText, accountModelsJson, cleanDomain, localProfiles, parseDevices, parseStatusV2, parseUninstallPlanV2, probeScript, shimScript, sslipDomain } from './server-install-v2.mjs';
+import { INSTALL_URL, MODEL_VARS, V2ServerInstaller, accountEnvText, accountModelsJson, cleanDomain, localProfiles, parseAccountList, parseDevices, parseStatusV2, parseUninstallPlanV2, probeScript, shimScript, sslipDomain } from './server-install-v2.mjs';
 
 /** Поддельный ssh2-клиент: exec по правилам (match → out/code), stdin — строкой, write — в журнал; скрипт ответа на запись. */
 function fakeClient(rules, { onWrite } = {}) {
@@ -195,6 +195,35 @@ describe('V2ServerInstaller на поддельном ssh', () => {
     const co = fakeClient([{ match: /status/, out: out('') }, { match: /mktemp \/tmp\/perimeter-account/, out: '/tmp/perimeter-account.Xy1234\n' }, { match: /'account'/, out: 'Perimeter v2: не знаю команду «account» — perimeter-v2 help\n', code: 2 }, { match: /rm -f/, out: '' }]);
     expect(await new V2ServerInstaller({ connect: async () => co }).account(conn, { envText: 'A=b\n' })).toMatchObject({ ok: false, message: expect.stringContaining('Обновить до новейшего') });
     expect(co.execs.some((x) => x.includes("rm -f '/tmp/perimeter-account.Xy1234'"))).toBe(true);
+  });
+  it('профили на сервере: add — `account add <имя> <env> <модели> <описание>` с двумя файлами 0600, remove, list — разбор строк', async () => {
+    const out = (extra) => `uid=0\nsudo=no\n${STATUS_ROOT.slice(STATUS_ROOT.indexOf('mode='))}${extra}`;
+    const rules = [
+      { match: /status/, out: out('account=yes\nprofiles=1\n') },
+      { match: /mktemp \/tmp\/perimeter-account/, out: '/tmp/perimeter-account.A1\n' },
+      { match: /mktemp \/tmp\/perimeter-models/, out: '/tmp/perimeter-models.M1\n' },
+      { match: /'account' 'add'/, out: 'готово: профиль «zai2» на сервере — сессии с ним заведутся\n' },
+      { match: /rm -f/, out: '' },
+    ];
+    const c = fakeClient(rules);
+    const inst = new V2ServerInstaller({ connect: async () => c });
+    const r = await inst.account(conn, { action: 'add', name: 'zai2', envText: 'ANTHROPIC_AUTH_TOKEN=x\n', modelsJson: '{"default":"m","models":[{"id":"m"}]}', description: 'второй ключ' });
+    expect(r).toEqual({ ok: true, message: 'готово: профиль «zai2» на сервере — сессии с ним заведутся' });
+    expect(c.stdins.some((x) => x.includes("'account' 'add' 'zai2' '/tmp/perimeter-account.A1' '/tmp/perimeter-models.M1' 'второй ключ'"))).toBe(true);
+    expect(c.execs.some((x) => x.includes("rm -f '/tmp/perimeter-account.A1'"))).toBe(true);
+    expect(c.execs.some((x) => x.includes("rm -f '/tmp/perimeter-models.M1'"))).toBe(true);
+    // плохое имя — отказ без ssh-команды; remove — `account remove <имя>` без файлов
+    const bad = fakeClient([{ match: /status/, out: out('') }]);
+    expect(await new V2ServerInstaller({ connect: async () => bad }).account(conn, { action: 'add', name: 'Bad Name', envText: 'A=b' })).toMatchObject({ ok: false, message: expect.stringContaining('латиница') });
+    expect(bad.stdins.some((x) => x.includes("'account' 'add'"))).toBe(false);
+    const cr = fakeClient([{ match: /status/, out: out('') }, { match: /'account' 'remove' 'zai2'/, out: 'готово: профиль «zai2» убран с сервера\n' }]);
+    expect(await new V2ServerInstaller({ connect: async () => cr }).account(conn, { action: 'remove', name: 'zai2' })).toEqual({ ok: true, message: 'готово: профиль «zai2» убран с сервера' });
+    expect(await new V2ServerInstaller({ connect: async () => cr }).account(conn, { action: 'remove', name: '' })).toMatchObject({ ok: false });
+    // list: аккаунт по умолчанию и профили по табам
+    const cl = fakeClient([{ match: /status/, out: out('') }, { match: /'account' 'list'/, out: 'default=аккаунт по умолчанию\nprofile=zai2\tdescription=z.ai второй\tmodel=glm-5.4\tmodels=13\nprofile=bare\tdescription=\tmodel=\tmodels=0\n' }]);
+    expect(await new V2ServerInstaller({ connect: async () => cl }).accountList(conn)).toEqual({ ok: true, defaultAccount: true, profiles: [{ name: 'zai2', description: 'z.ai второй', model: 'glm-5.4', models: 13 }, { name: 'bare', description: '', model: '', models: 0 }] });
+    expect(parseAccountList('default=нет\n')).toEqual({ defaultAccount: false, profiles: [] });
+    expect(parseStatusV2(`${STATUS_ROOT}profiles=2\n`).profiles).toBe(2);
   });
   it('shim-команды: status/devices/uninstall идут perimeter-v2; под sudo — через sudo -n', async () => {
     const rules = [{ match: /status/, out: 'uid=0\nsudo=no\n' }, { match: /'devices'/, out: 'devices.count=1\ndevice={"id":"ab","name":"Т","rights":[]}\n' }];

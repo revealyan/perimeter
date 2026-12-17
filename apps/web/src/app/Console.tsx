@@ -7,7 +7,7 @@ import { TASK_COLUMNS } from '../data/mock';
 import { loadSettings, saveSettings } from '../lib/settings';
 import { parseView, viewParams, type View } from '../lib/url';
 import { usePrefs, type Prefs } from '../lib/theme';
-import { liveUrlParams } from '../lib/liveUi';
+import { liveUrlParams, parsePick } from '../lib/liveUi';
 import { permissionTurn, turn, youItem, type Beat } from '../lib/scripted';
 import type { LiveSource, PendingPermission } from '../data/live';
 
@@ -38,8 +38,8 @@ interface State {
   lastSessionId: string;
   /** живой режим: папка на сервере для новой сессии (пусто — хаб решит сам) */
   draftCwd: string;
-  /** живой режим: модель для новой сессии (id из моделей аккаунта сервера); null — по умолчанию */
-  liveModel: string | null;
+  /** живой режим: выбор для новой сессии — ключ «профиль::модель» (models/profiles аккаунта сервера); null — по умолчанию */
+  livePick: string | null;
   /** доска задач */
   tasks: TaskColumn[];
   /** предложение агента — черновик раздела базы знаний */
@@ -79,8 +79,8 @@ export interface Console extends State, Picks {
   setDraft: (patch: Partial<Draft>) => void;
   /** живой режим: папка на сервере, где заведётся новая сессия */
   setDraftCwd: (cwd: string) => void;
-  /** живой режим: выбрать модель новой сессии (null — по умолчанию) */
-  setLiveModel: (model: string | null) => void;
+  /** живой режим: выбрать профиль/модель новой сессии (ключ «профиль::модель»; null — по умолчанию) */
+  setLivePick: (pick: string | null) => void;
   /** задача ушла агенту: завелась сессия с вводной, агент в ней начинает ход */
   assignTask: (taskId: string, agent: string, color: 'a' | 'b' | 'c', intro: string) => void;
   resolveKbDraft: (r: 'accepted' | 'declined') => void;
@@ -165,7 +165,7 @@ function initialState(live: boolean): State {
     kbDraft: 'open',
     stash: {},
     draftCwd: '',
-    liveModel: null,
+    livePick: null,
   };
   // стенд: ?moved=1 — состояние «после переезда» (кадр 4b)
   if (q.get('moved') === '1' && view.kind === 'session') {
@@ -265,7 +265,7 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
       // живой режим: реплика уходит хабу и вернётся в ленту записью самого сервера
       const fail = (e: unknown) => patch(() => ({ toast: { id: Date.now(), text: `Не отправилось: ${String((e as Error)?.message ?? e).slice(0, 160)}` } }));
       // название — из первых слов реплики, как у подставной (иначе у сессии хаба останется «сессия-<id>»)
-      if (state.view.kind === 'new') { void live.create(text, { name: titleFrom(text), ...(state.draftCwd.trim() ? { cwd: state.draftCwd.trim() } : {}), ...(state.liveModel ? { model: state.liveModel } : {}) }).then((r) => go({ kind: 'session', id: r.sessionId }), fail); return; }
+      if (state.view.kind === 'new') { void live.create(text, { name: titleFrom(text), ...(state.draftCwd.trim() ? { cwd: state.draftCwd.trim() } : {}), ...(state.livePick ? parsePick(state.livePick) : {}) }).then((r) => go({ kind: 'session', id: r.sessionId }), fail); return; }
       if (state.view.kind === 'session') void live.send(state.view.id, text).catch(fail);
       return;
     }
@@ -350,7 +350,7 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     resolveKbDraft: (r) => patch(() => ({ kbDraft: r })),
     setDraft: (p) => patch((s) => ({ draft: { ...s.draft, ...p } })),
     setDraftCwd: (cwd) => patch(() => ({ draftCwd: cwd })),
-    setLiveModel: (model) => patch(() => ({ liveModel: model })),
+    setLivePick: (pick) => patch(() => ({ livePick: pick })),
   };
   // выбранная сессия и её данные — производные
   const openId = state.view.kind === 'session' ? state.view.id : null;

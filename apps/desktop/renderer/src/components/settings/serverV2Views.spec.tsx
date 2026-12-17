@@ -89,7 +89,11 @@ describe('страница сервера v2', () => {
     expect(src).toContain("ipcM!.v2Account!(conn.id, null)");
     expect(src).toContain("st.account ? 'Заменить на сервере' : 'Передать на сервер'");
     const preload = fs.readFileSync(new URL('../../../../main/preload.mjs', import.meta.url), 'utf8');
-    expect(preload).toContain("invoke('perimeter:v2-account', { id: connId, profile })");
+    expect(preload).toContain("invoke('perimeter:v2-account', { id: connId, ...(typeof arg === 'string' || arg === null ? { profile: arg } : arg) })");
+    expect(preload).toContain("invoke('perimeter:v2-account-list', connId)");
+    expect(src).toContain("ipcM!.v2Account!(conn.id, { action: 'add', profile: addProfile })");
+    expect(src).toContain("ipcM!.v2Account!(conn.id, { action: 'remove', name })");
+    expect(src).toContain('Профили на сервере');
     const main = fs.readFileSync(new URL('../../../../main/index.mjs', import.meta.url), 'utf8');
     expect(main).toContain("ipcMain.handle('perimeter:v2-profiles'");
     expect(main).toContain('envKeys: Object.keys(p.env).sort()');

@@ -127,6 +127,8 @@ try {
     catch (e) { console.log('пропуск', label, String(e instanceof Error ? e.message : e).slice(0, 80)); }
   };
   await tap('03-new', 'Новая');
+  // что предлагает выбор модели/аккаунта на телефоне (модели и профили аккаунта сервера)
+  console.log('выбор модели:', await phone.ev(() => [...document.querySelectorAll('select.live-model option')].map((o) => o.textContent ?? '').join(' | ')) || '(нет — у аккаунта сервера нет моделей)');
   await tap('04-tasks', 'Задачи');
   await tap('05-more', 'Ещё');
   await tap('06-settings', 'Настройки');

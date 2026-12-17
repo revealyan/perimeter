@@ -187,9 +187,12 @@ contextBridge.exposeInMainWorld('perimeterIPC', {
   v2Profiles() {
     return ipcRenderer.invoke('perimeter:v2-profiles');
   },
-  /** аккаунт для сессий на сервере: профиль по имени; null — убрать */
-  v2Account(connId, profile) {
-    return ipcRenderer.invoke('perimeter:v2-account', { id: connId, profile });
+  /** аккаунты для сессий на сервере: default (профиль по имени → аккаунт по умолчанию; null — убрать), add (профиль → профиль на сервере <name>), remove (name) */
+  v2Account(connId, arg) {
+    return ipcRenderer.invoke('perimeter:v2-account', { id: connId, ...(typeof arg === 'string' || arg === null ? { profile: arg } : arg) });
+  },
+  v2AccountList(connId) {
+    return ipcRenderer.invoke('perimeter:v2-account-list', connId);
   },
   v2UninstallPlan(connId) {
     return ipcRenderer.invoke('perimeter:v2-uninstall-plan', connId);

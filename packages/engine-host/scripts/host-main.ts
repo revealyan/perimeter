@@ -7,12 +7,13 @@
 //   PERIMETER_WARM_IDLE_MS    N: после какого простоя сессию можно погасить при нехватке памяти (по умолчанию 600000)
 //   PERIMETER_WARM_MIN_FREE_MB гасить, пока свободно меньше этого (по умолчанию 300)
 //   PERIMETER_WARM_HEAVY_MB   M: легче этого — не кандидат, когда вес известен (по умолчанию 0 — вес не смотрим)
-// Аккаунт — окружение самого процесса (как у службы беты); выбор аккаунта на сессию — с профилями в хосте.
+//   PERIMETER_PROFILES_FILE    реестр профилей аккаунта (data/profiles.json); PERIMETER_PROFILES_DIR — их env (data/profiles)
+// Аккаунт — окружение самого процесса (как у службы беты); профиль сессии подменяет его своим env (z.ai и т. п.).
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ensureHostToken } from '@perimeter/engine';
 import { scanTakenMessages, sdkFactory, transcriptPath, type SdkSessionOptions, type TakenMessage } from '@perimeter/engine';
-import { FileSeedStore, freeBytes, sessionWeight, startEngineHost, type SessionDriver, type SessionSeed } from '../src/index.js';
+import { FileSeedStore, ProfileEnvs, freeBytes, sessionWeight, startEngineHost, type SessionDriver, type SessionSeed } from '../src/index.js';
 
 const env = process.env;
 const dataDir = env['PERIMETER_DATA'] ?? join(homedir(), '.perimeter-v2');
@@ -20,6 +21,8 @@ const port = Number(env['PERIMETER_HOST_PORT'] ?? 8791);
 const token = ensureHostToken(env['PERIMETER_HOST_TOKEN_FILE'] ?? join(dataDir, 'host-token'));
 const accountEnv: Record<string, string> = {};
 for (const [k, v] of Object.entries(env)) if (v !== undefined) accountEnv[k] = v;
+const profiles = new ProfileEnvs({ registryFile: env['PERIMETER_PROFILES_FILE'], dir: env['PERIMETER_PROFILES_DIR'], log: (l) => console.log(l) });
+const envOf = (seed: SessionSeed): Record<string, string> => ({ ...accountEnv, ...profiles.envFor(seed.profile) });
 
 /** Как поднять Claude Code сессии: параметры сессии + окружение процесса (аккаунт); resume — по claudeSessionId. */
 const launch = (seed: SessionSeed, resume: boolean): SdkSessionOptions => ({
@@ -29,7 +32,7 @@ const launch = (seed: SessionSeed, resume: boolean): SdkSessionOptions => ({
   ...(seed.effort !== undefined ? { effort: seed.effort } : {}),
   ...(seed.compactWindow !== undefined ? { window: seed.compactWindow } : {}),
   ...(resume && seed.claudeSessionId !== undefined ? { resume: seed.claudeSessionId } : {}),
-  env: accountEnv,
+  env: envOf(seed),
 });
 
 /** Очередь реплик сверяется с транскриптом Claude Code (как в бете): файл — по папке сессии и её claudeSessionId. */
@@ -38,7 +41,7 @@ const scanned = new Map<string, number>(); // по пути файла — ск�
 const queueTakenProbe = (sessionId: string, fromTs: number, full = false): TakenMessage[] => {
   const seed = driverRef?.seeds().find((x) => x.id === sessionId);
   if (!seed?.claudeSessionId) return [];
-  const file = transcriptPath(env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude'), seed.cwd ?? process.cwd(), seed.claudeSessionId);
+  const file = transcriptPath(profiles.envFor(seed.profile)?.['CLAUDE_CONFIG_DIR'] ?? env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude'), seed.cwd ?? process.cwd(), seed.claudeSessionId);
   // перед повтором ждущих реплик — весь файл: взята могла быть час назад, за пределами хвоста
   if (full) return scanTakenMessages(file, fromTs, 0, 1024 * 1024 * 1024).items;
   const r = scanTakenMessages(file, fromTs, scanned.get(file) ?? 0);

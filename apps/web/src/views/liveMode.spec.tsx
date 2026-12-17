@@ -50,15 +50,20 @@ describe('композер в живом режиме', () => {
     // короткая подпись у закрытого пикера; какая модель по умолчанию — видно в списке
     expect(html).toContain('По умолчанию');
     expect(html).not.toContain('По умолчанию · GLM');
-    // список открывается только по клику — подпись «· по умолчанию» у модели проверяем по исходнику
-    expect((await import('node:fs')).readFileSync(new URL('../components/Composer.tsx', import.meta.url), 'utf8')).toContain("' · по умолчанию'");
-    expect((await import('node:fs')).readFileSync(new URL('./phone/Phone.tsx', import.meta.url), 'utf8')).toContain("? ' · по умолчанию' : ''}");
+    // список открывается только по клику — подписи вариантов проверяет modelChoices ниже
     // в сессии — не выбор, а модель сессии; без моделей сервера — и в новой сессии выбора нет
     expect(renderToString(<ConsoleProvider live={withModels}><Composer mode="session" /></ConsoleProvider>)).not.toContain('data-pick="model"');
     const noModels = new LiveSource({ cmd: async () => ({}), subscribe: async () => ({}), unsubscribe: async () => ({}), lastSeq: () => -1, state: { ready: true, generation: 1, blocked: null }, models: [] } as never, { keyed: false });
     expect(renderToString(<ConsoleProvider live={noModels}><Composer mode="draft" /></ConsoleProvider>)).not.toContain('data-pick="model"');
     const src = (await import('node:fs')).readFileSync(new URL('../app/Console.tsx', import.meta.url), 'utf8');
-    expect(src).toContain("...(state.liveModel ? { model: state.liveModel } : {})");
+    expect(src).toContain("...(state.livePick ? parsePick(state.livePick) : {})");
+    // профили сервера: варианты «модель · профиль», ключ «профиль::модель», аккаунт по умолчанию — без суффикса
+    const { modelChoices, parsePick, pickKey } = await import('../lib/liveUi');
+    const choices = modelChoices({ models: [{ id: 'glm-5.4', label: 'GLM-5.4' }], defaultModel: 'glm-5.4', profiles: [{ name: 'zai2', displayName: 'z.ai 2', model: 'glm-4.6', models: [{ id: 'glm-4.6' }] }, { name: 'bare', model: 'm1' }] });
+    expect(choices.map((x) => x.label)).toEqual(['GLM-5.4 · по умолчанию', 'glm-4.6 · z.ai 2 · по умолчанию', 'm1 · bare · по умолчанию']);
+    expect(parsePick(pickKey('zai2', 'glm-4.6'))).toEqual({ profile: 'zai2', model: 'glm-4.6' });
+    expect(parsePick(pickKey('', 'glm-5.4'))).toEqual({ model: 'glm-5.4' });
+    expect(modelChoices({ models: [], profiles: [] })).toEqual([]);
   });
   it('в подставном режиме пикеры на месте', () => {
     const html = render(false, <Composer mode="draft" />);

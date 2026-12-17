@@ -199,6 +199,18 @@ try {
   r = run('sh', [join(first, 'perimeter-v2-server.sh'), 'account', account, modelsFile]);
   check('account <файл> <модели>: data/models.json на месте, хабу — PERIMETER_MODELS_FILE, статус models=yes', r.code === 0 && existsSync(join(BASE, 'data/models.json')) && unit('perimeter-v2-hub')?.env['PERIMETER_MODELS_FILE'] === join(BASE, 'data/models.json') && kv(run(SHIM, ['status']).text).get('models') === 'yes', r.text.trim().split('\n').slice(-2).join(' | ').slice(0, 200));
 
+  // профиль аккаунта (второй ключ): account add → data/profiles/<имя>.env 0600, реестр profiles.json, переменные юнитов
+  const profEnv = join(T, 'zai2.env');
+  writeFileSync(profEnv, [`ANTHROPIC_BASE_URL=${gw!.url}`, 'ANTHROPIC_AUTH_TOKEN=profile-key', ''].join('\n'));
+  r = run('sh', [join(first, 'perimeter-v2-server.sh'), 'account', 'add', 'zai2', profEnv, modelsFile, 'второй ключ']);
+  const profReg = JSON.parse(readFileSync(join(BASE, 'data/profiles.json'), 'utf8')) as { profiles?: Array<{ name: string; displayName?: string; model?: string; models?: unknown[] }> };
+  check('account add: profiles/<имя>.env 0600, реестр profiles.json (описание, модель, модели), юнитам — PERIMETER_PROFILES_FILE, статус profiles=1',
+    r.code === 0 && existsSync(join(BASE, 'data/profiles/zai2.env')) && spawnSync('stat', ['-c', '%a', join(BASE, 'data/profiles/zai2.env')], { encoding: 'utf8' }).stdout.trim() === '600' &&
+    profReg.profiles?.[0]?.name === 'zai2' && profReg.profiles[0]?.displayName === 'второй ключ' && profReg.profiles[0]?.model === 'glm-5.4' && profReg.profiles[0]?.models?.length === 2 &&
+    unit('perimeter-v2-host')?.env['PERIMETER_PROFILES_FILE'] === join(BASE, 'data/profiles.json') && unit('perimeter-v2-hub')?.env['PERIMETER_PROFILES_FILE'] === join(BASE, 'data/profiles.json') && kv(run(SHIM, ['status']).text).get('profiles') === '1',
+    JSON.stringify({ reg: profReg.profiles?.[0], host: unit('perimeter-v2-host')?.env['PERIMETER_PROFILES_FILE'], hub: unit('perimeter-v2-hub')?.env['PERIMETER_PROFILES_FILE'], st: kv(run(SHIM, ['status']).text).get('profiles'), tail: r.text.trim().split('\n').slice(-1) }).slice(0, 400));
+  r = run(SHIM, ['account', 'list']);
+  check('account list: аккаунт по умолчанию и профиль с описанием, моделью и числом моделей', r.code === 0 && /default=/.test(r.text) && /profile=zai2\tdescription=второй ключ\tmodel=glm-5.4\tmodels=2/.test(r.text), JSON.stringify(r.text).slice(0, 300));
   up('perimeter-v2-host');
   up('perimeter-v2-hub');
   await until('хаб отвечен', async () => (await hello())?.version === '2.0.0-pre.1', 40_000);
@@ -240,6 +252,31 @@ try {
   })();
   if (!sid) throw new Error('хост не вернул id новой сессии');
   check('в установленном хосте настоящий Claude Code: реплика → ответ', true);
+  // сессия с профилем: движок получает env профиля (шлюз видит ключ профиля, а не аккаунта по умолчанию), в списке — profile
+  {
+    const ws2 = new WebSocket(`ws://127.0.0.1:${HUB_PORT}`);
+    await new Promise<void>((res, rej) => { ws2.once('open', () => res()); ws2.once('error', rej); });
+    const call2 = (f: Record<string, unknown>) => new Promise<Record<string, unknown>>((res) => { const id = `c${Math.random()}`; ws2.on('message', (d) => { const m = JSON.parse(String(d)); if (m.id === id) res(m); }); ws2.send(JSON.stringify({ v: 1, ts: Date.now(), id, ...f })); });
+    const hello = await call2({ type: 'cmd:hello', proto: 2, lastSeq: {} }) as { data?: { profiles?: Array<{ name: string }> } };
+    const createdP = await call2({ type: 'cmd:session.new', cwd: proj, name: 'С профилем', profile: 'zai2', model: 'glm-4.6' });
+    const sidP = String((createdP['data'] as { sessionId?: string })?.sessionId ?? '');
+    await call2({ type: 'cmd:session.subscribe', sessionId: sidP });
+    await call2({ type: 'cmd:message.send', sessionId: sidP, text: 'привет из профиля' });
+    let gotP = false;
+    for (let i = 0; i < 250 && !gotP; i++) {
+      await sleep(400);
+      const snap = await call2({ type: 'cmd:snapshot.get', sessionId: sidP });
+      gotP = ((snap['data'] as { items?: Array<{ kind: string; data: { text?: string } }> } | undefined)?.items ?? []).some((it) => it.kind === 'text' && /ответ #\d/.test(it.data.text ?? ''));
+    }
+    const listP = await call2({ type: 'cmd:session.list' });
+    const summary = ((listP['data'] as { sessions?: Array<{ id: string; profile?: string; model?: string }> } | undefined)?.sessions ?? []).find((x) => x.id === sidP);
+    const withProfileKey = gw!.requests.filter((q) => (q.auth ?? '').includes('profile-key')).length;
+    const withDefaultKey = gw!.requests.filter((q) => (q.auth ?? '').includes('fake') && !(q.auth ?? '').includes('profile-key')).length;
+    ws2.close();
+    check('профиль: hello отдаёт profiles, session.new { profile, model } — движок с env профиля (ключ профиля у шлюза), в списке профиль и модель',
+      createdP['ok'] === true && gotP && hello.data?.profiles?.some((p) => p.name === 'zai2') === true && summary?.profile === 'zai2' && summary?.model === 'glm-4.6' && withProfileKey > 0 && withDefaultKey > 0,
+      `got=${gotP} profiles=${JSON.stringify(hello.data?.profiles)} summary=${JSON.stringify(summary)} ключей профиля у шлюза ${withProfileKey}, аккаунта ${withDefaultKey}`);
+  }
 
   // ─── домен: прокси с TLS и вход снаружи — та же версия, установленная ещё раз с --domain (данные на месте) ───
   r = run('sh', [join(BASE, 'current', 'perimeter-v2-server.sh'), 'install', join(BASE, 'app', readlink(join(BASE, 'current')).slice(4)), '-', DOMAIN, '-']);

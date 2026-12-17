@@ -12,6 +12,7 @@ type Status = PerimeterV2Status;
 type Device = PerimeterV2Device;
 type Plan = { base?: string; size?: string; sessions?: boolean; devices?: boolean; always?: string; optional?: string };
 type Profile = { name: string; description: string; model: string; envKeys: string[]; transferable: boolean };
+type ServerAccount = { name: string; description: string; model: string; models: number };
 
 const ACCESS_TEXT: Record<string, string> = { root: 'вход под root — системные службы', sudo: 'вход с sudo — системные службы', user: 'без root — службы пользователя, порты 80/443 недоступны' };
 const ago = (ts?: number): string => {
@@ -37,6 +38,9 @@ export function ServerDetailV2({ conn, onRefresh, onRemoved, onOpenConsole }: { 
   const [edit, setEdit] = useState(false);
   const [profiles, setProfiles] = useState<Profile[] | null>(null);
   const [profile, setProfile] = useState('');
+  const [addProfile, setAddProfile] = useState('');
+  /** аккаунты на сервере: по умолчанию и профили (perimeter-v2 account list) */
+  const [serverAccounts, setServerAccounts] = useState<{ defaultAccount: boolean; profiles: ServerAccount[] } | null>(null);
   const logRef = useRef<HTMLPreElement>(null);
   useEffect(() => { logRef.current?.scrollTo(0, logRef.current?.scrollHeight); }, [log]);
   useEffect(() => ipcM?.onServerLog?.((m) => { if (m.connId === conn.id) setLog((l) => [...l.slice(-300), m.line]); }), [conn.id, ipcM]);
@@ -50,6 +54,7 @@ export function ServerDetailV2({ conn, onRefresh, onRemoved, onOpenConsole }: { 
       if (!sslip && ipcM.v2SslipDomain) setSslip((await ipcM.v2SslipDomain(conn.id).catch(() => ({ domain: '' }))).domain);
       // профили аккаунтов этого компьютера — для «Аккаунт для сессий» (один раз; значения env не приходят)
       if (profiles === null && ipcM.v2Profiles) setProfiles((await ipcM.v2Profiles().catch(() => null))?.profiles ?? []);
+      if (s.installed && ipcM.v2AccountList) { const a = await ipcM.v2AccountList(conn.id).catch(() => null); setServerAccounts(a?.ok ? { defaultAccount: a.defaultAccount === true, profiles: a.profiles ?? [] } : null); }
     } catch (e) {
       setSt({ ok: false, message: ipcError(e) });
     }
@@ -74,6 +79,8 @@ export function ServerDetailV2({ conn, onRefresh, onRemoved, onOpenConsole }: { 
   const revoke = (id: string) => run('revoke', () => ipcM!.v2Revoke!(conn.id, id));
   const sendAccount = () => run('account', () => ipcM!.v2Account!(conn.id, profile));
   const removeAccount = () => run('account', () => ipcM!.v2Account!(conn.id, null));
+  const addServerProfile = () => run('account', () => ipcM!.v2Account!(conn.id, { action: 'add', profile: addProfile }));
+  const removeServerProfile = (name: string) => run('account', () => ipcM!.v2Account!(conn.id, { action: 'remove', name }));
 
   const installed = st?.installed === true;
   const url = st?.url || (conn.publicDomain ? `https://${conn.publicDomain}` : '');
@@ -145,6 +152,26 @@ export function ServerDetailV2({ conn, onRefresh, onRemoved, onOpenConsole }: { 
                       {st.account && <Button variant="ghost" disabled={busy !== ''} onClick={() => void removeAccount()} data-tip="Убрать файл окружения аккаунта с сервера">Убрать</Button>}
                     </div>
                   )}
+                {/* профили на сервере: несколько аккаунтов — сессия выбирает «модель · профиль»; добавляются профилем этого приложения */}
+                <div className="ui-h" style={{ marginTop: 14 }}><span>Профили на сервере</span><span className="dim">{serverAccounts?.profiles.length ?? 0}</span></div>
+                <p className="dim">Несколько аккаунтов рядом: каждый профиль — свой ключ, в пульте новая сессия выбирает «модель · профиль».</p>
+                {serverAccounts?.profiles.length === 0 && <div className="dim">Профилей нет — сессии ходят с аккаунтом по умолчанию.</div>}
+                {serverAccounts?.profiles.map((p) => (
+                  <div key={p.name} className="sv2-device" data-server-profile={p.name}>
+                    <Icon name="lock" size={14} />
+                    <span className="sv2-device-body"><b>{p.name}</b>{p.description ? <span className="dim"> · {p.description}</span> : null}<span className="dim"> · по умолчанию {p.model || '—'} · моделей: {p.models}</span></span>
+                    <Button variant="ghost" className="icon-only" disabled={busy !== ''} onClick={() => void removeServerProfile(p.name)} aria-label={`Убрать профиль ${p.name}`} data-tip="Убрать ключ профиля с сервера (сессии с ним больше не заведутся)"><Icon name="trash" size={14} /></Button>
+                  </div>
+                ))}
+                {profiles && profiles.length > 0 && (
+                  <div className="conn-form-actions" style={{ marginTop: 8 }}>
+                    <select className="sv2-domain" value={addProfile} onChange={(e) => setAddProfile(e.target.value)} aria-label="Профиль этого приложения для сервера" disabled={busy !== ''}>
+                      <option value="">добавить на сервер профиль этого приложения…</option>
+                      {profiles.filter((p) => p.transferable).map((p) => <option key={p.name} value={p.name}>{p.name}{p.description ? ` · ${p.description}` : ''}{p.model ? ` · ${p.model}` : ''}</option>)}
+                    </select>
+                    <Button disabled={busy !== '' || !addProfile} onClick={() => void addServerProfile()} data-tip="Профиль уйдёт на сервер отдельным ключом (data/profiles/<имя>.env, 0600); в пульте появится выбор «модель · профиль»">{busy === 'account' ? 'Передаю…' : 'Добавить на сервер'}</Button>
+                  </div>
+                )}
               </div>
 
               <div className="sv2-card ui-card">

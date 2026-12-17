@@ -226,7 +226,7 @@ export async function startHub(o: HubWithHostOptions): Promise<HubWithHost> {
   let link: HostLink;
   const hub: Hub = new Hub({
     feedsDir: o.feedsDir, version: o.version, registry, features: o.features, now: o.now, log: o.log,
-    devices: o.devices, pairing, models: o.models,
+    devices: o.devices, pairing, models: o.models, account: o.account,
     onSeq: (sessionId, seq) => { registry.seqs.set(sessionId, seq); },
     dispatch: (frame, client): Promise<ReplyData> | ReplyData => link.dispatch(frame, client),
   });

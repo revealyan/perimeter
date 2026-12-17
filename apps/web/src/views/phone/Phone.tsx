@@ -6,7 +6,7 @@ import type { FeedItem } from '../../data/types';
 import { SEARCH_DOCS, SECTIONS, kbPagesAfter, type SectionId } from '../../data/mock';
 import { PROJECTS, timeLabel } from '../../data/sessions';
 import { byEnv, envCounts, sidebarGroups, urgentSessions } from '../../lib/sessions';
-import { LIVE_EMPTY, LIVE_SECTIONS, accessText, serverLabel } from '../../lib/liveUi';
+import { LIVE_EMPTY, LIVE_SECTIONS, accessText, modelChoices, serverLabel } from '../../lib/liveUi';
 import { rightsLabel } from '../../lib/access';
 import { LiveEmpty } from '../../components/LiveEmpty';
 import { searchDocs } from '../../lib/search';
@@ -103,10 +103,10 @@ function PComposer({ mode, onSent }: { mode: 'session' | 'draft'; onSent: () => 
               в сессии — её «аккаунт · модель», в новой — выбор из моделей аккаунта сервера */}
           {c.live ? (mode === 'session'
             ? (c.active && <span className="dim" style={{ fontSize: 12.5 }}>{c.active.model}</span>)
-            : (c.source?.models.length ?? 0) > 0 && (
-              <select className="pick live-model" aria-label="Модель новой сессии" value={c.liveModel ?? ''} onChange={(e) => c.setLiveModel(e.target.value || null)}>
+            : modelChoices({ models: c.source?.models ?? [], defaultModel: c.source?.defaultModel, profiles: c.source?.profiles ?? [] }).length > 0 && (
+              <select className="pick live-model" aria-label="Модель и аккаунт новой сессии" value={c.livePick ?? ''} onChange={(e) => c.setLivePick(e.target.value || null)}>
                 <option value="">По умолчанию</option>
-                {(c.source?.models ?? []).map((m) => <option key={m.id} value={m.id}>{m.label ?? m.id}{m.id === c.source?.defaultModel ? ' · по умолчанию' : ''}</option>)}
+                {modelChoices({ models: c.source?.models ?? [], defaultModel: c.source?.defaultModel, profiles: c.source?.profiles ?? [] }).map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
               </select>
             )) : (<>
             <button type="button" className="plus" aria-label="Прикрепить"><Icon n="plus" /></button>

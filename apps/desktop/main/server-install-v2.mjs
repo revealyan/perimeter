@@ -47,6 +47,8 @@ export function parseStatusV2(text) {
     autoupdate: kv.autoupdate === 'on',
     /** аккаунт для сессий на сервере передан (data/account.env) */
     account: kv.account === 'yes',
+    /** сколько профилей аккаунтов добавлено (`perimeter-v2 account add`) */
+    profiles: Number(kv.profiles) || 0,
     running: kv.running ?? '',
     busy: Number(kv.busy) || 0,
   };
@@ -150,6 +152,18 @@ export function accountEnvText(profile) {
   const model = typeof profile?.model === 'string' ? profile.model.trim() : '';
   if (model) for (const k of MODEL_VARS) if (!env[k]) env[k] = model;
   return Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\n');
+}
+
+/** `perimeter-v2 account list` → аккаунт по умолчанию и профили сервера (имя, описание, модель, число моделей). */
+export function parseAccountList(text) {
+  const out = { defaultAccount: false, profiles: [] };
+  for (const line of String(text).split(/\r?\n/)) {
+    if (line.startsWith('default=')) { const v = line.slice(8).trim(); out.defaultAccount = v !== '' && v !== 'нет'; }
+    if (!line.startsWith('profile=')) continue;
+    const [name = '', description = '', model = '', models = ''] = line.slice(8).split('\t');
+    out.profiles.push({ name: name.trim(), description: description.replace(/^description=/, '').trim(), model: model.replace(/^model=/, '').trim(), models: Number(models.replace(/^models=/, '')) || 0 });
+  }
+  return out;
 }
 
 /** Сценарий: выполнить команду shim'а perimeter-v2 (под root — из домашней папки пользователя службы, иначе — свою). */
@@ -346,14 +360,17 @@ export class V2ServerInstaller {
   }
 
   /**
-   * Аккаунт для сессий на сервере: `perimeter-v2 account` — envText → data/account.env (0600, пользователь службы),
-   * null — убрать; modelsJson — файл моделей (data/models.json: { default?, models }), '' — убрать. Перезапускает на сервере
-   * host и хаб; при идущих ходах установщик откажет. → { ok, message }
+   * Аккаунты для сессий на сервере — команды `perimeter-v2 account`:
+   *   default: envText → data/account.env (0600, пользователь службы), null — убрать; modelsJson — файл моделей;
+   *   add: профиль <name> (слог) с envText/modelsJson и описанием — несколько аккаунтов на сервере;
+   *   remove: убрать профиль <name>. Перезапускают host и хаб; при идущих ходах установщик откажет. → { ok, message }
    */
-  async account(conn, { envText = null, modelsJson = '' } = {}, onLine) {
+  async account(conn, { action = 'default', name = '', envText = null, modelsJson = '', description = '' } = {}, onLine) {
     try {
       const st = await this.status(conn);
       if (!st.ok || !st.installed) return { ok: false, message: st.message ?? 'Perimeter v2 на сервере не установлен' };
+      if (action === 'add' && !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(name)) return { ok: false, message: 'имя профиля на сервере — латиница, цифры, - и _ (до 40 знаков)' };
+      if (action === 'remove' && !name) return { ok: false, message: 'не сказано, какой профиль убрать' };
       return await this.withSsh(conn, async (c) => {
         let envFile = '';
         let modelsFile = '';
@@ -366,7 +383,12 @@ export class V2ServerInstaller {
           };
           if (typeof envText === 'string' && envText.trim() !== '') envFile = await put(envText, '/tmp/perimeter-account');
           if (typeof modelsJson === 'string' && modelsJson.trim() !== '') modelsFile = await put(modelsJson, '/tmp/perimeter-models');
-          const r = await runScript(c, this.shimCommand(st.access, st.serviceUser || this.svcOf(conn), ['account', envFile || '-', modelsFile || '-']), [], { onLine });
+          const svc = st.serviceUser || this.svcOf(conn);
+          const args = action === 'add'
+            ? ['account', 'add', name, envFile || '-', modelsFile || '-', ...(description.trim() ? [description.trim()] : [])]
+            : action === 'remove' ? ['account', 'remove', name]
+              : ['account', envFile || '-', modelsFile || '-'];
+          const r = await runScript(c, this.shimCommand(st.access, svc, args), [], { onLine });
           const ok = r.code === 0;
           // установщик на сервере старый (команды account ещё нет: shim «не знаю команду» или установщик печатает подсказку) — обновить и повторить
           if (r.lines.some((l) => /не знаю команду|perimeter-v2-server\.sh status/.test(l))) return { ok: false, message: 'Perimeter v2 на сервере старее 2.0.0-pre.9 — нажмите «Обновить до новейшего» и повторите' };
@@ -376,6 +398,19 @@ export class V2ServerInstaller {
           if (modelsFile) await sshExec(c, `rm -f ${shq(modelsFile)}`).catch(() => undefined);
         }
       });
+    } catch (e) {
+      return { ok: false, message: String(e?.message ?? e) };
+    }
+  }
+
+  /** Аккаунт по умолчанию и профили на сервере (`perimeter-v2 account list`). → { ok, defaultAccount, profiles } */
+  async accountList(conn) {
+    try {
+      const st = await this.status(conn);
+      if (!st.ok || !st.installed) return { ok: false, message: st.message ?? 'Perimeter v2 на сервере не установлен' };
+      const r = await this.withSsh(conn, (c) => runScript(c, this.shimCommand(st.access, st.serviceUser || this.svcOf(conn), ['account', 'list']), []));
+      if (r.code !== 0) return { ok: false, message: resultMessage(r.lines, false) };
+      return { ok: true, ...parseAccountList(r.lines.join('\n')) };
     } catch (e) {
       return { ok: false, message: String(e?.message ?? e) };
     }

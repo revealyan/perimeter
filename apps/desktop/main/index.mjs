@@ -420,21 +420,36 @@ ipcMain.handle('perimeter:v2-profiles', async () => {
     return { ok: true, profiles: localProfiles().map((p) => ({ name: p.name, description: p.description, model: p.model, envKeys: Object.keys(p.env).sort(), transferable: Object.keys(p.env).length > 0, models: p.models.map((m) => m.id) })) };
   } catch (e) { return { ok: false, message: e.message }; }
 });
-/** Аккаунт для сессий на сервере: профиль этого компьютера (env берётся по имени внутри main-процесса) или null — убрать. */
+/**
+ * Аккаунты для сессий на сервере: action=default — профиль этого компьютера → аккаунт по умолчанию (profile null — убрать);
+ * add — профиль этого компьютера → профиль на сервере <name> (по умолчанию — имя профиля); remove — убрать профиль <name>.
+ * env и модели берутся по имени профиля внутри main-процесса (в окне только имена).
+ */
 ipcMain.handle('perimeter:v2-account', async (_e, arg) => {
   const id = String(arg?.id ?? '');
   try {
+    const action = arg?.action === 'add' || arg?.action === 'remove' ? arg.action : 'default';
+    const name = typeof arg?.name === 'string' ? arg.name.trim() : '';
+    if (action === 'remove') return await installer2.account(connOf(id), { action, name }, logTo(id));
     let envText = null;
     let modelsJson = '';
+    let profileName = '';
+    let description = '';
     if (typeof arg?.profile === 'string' && arg.profile !== '') {
       const p = localProfiles().find((x) => x.name === arg.profile);
       if (!p) return { ok: false, message: `профиля «${arg.profile}» нет в ~/.perimeter/profiles.json` };
       envText = accountEnvText(p);
       if (!envText) return { ok: false, message: 'у этого профиля нет env (аккаунт по входу в браузере) — файлом на сервер не передаётся' };
       modelsJson = accountModelsJson(p);
-    }
-    return await installer2.account(connOf(id), { envText, modelsJson }, logTo(id));
+      profileName = p.name;
+      description = p.description;
+    } else if (action === 'add') return { ok: false, message: 'не выбран профиль этого приложения' };
+    return await installer2.account(connOf(id), { action, name: action === 'add' ? (name || profileName) : '', envText, modelsJson, description }, logTo(id));
   } catch (e) { return { ok: false, message: e.message }; }
+});
+/** Что за аккаунты на сервере: аккаунт по умолчанию и профили (perimeter-v2 account list). */
+ipcMain.handle('perimeter:v2-account-list', async (_e, id) => {
+  try { return await installer2.accountList(connOf(String(id ?? ''))); } catch (e) { return { ok: false, message: e.message }; }
 });
 ipcMain.handle('perimeter:v2-uninstall-plan', async (_e, id) => {
   try { return await installer2.uninstallPlan(connOf(id)); } catch (e) { return { ok: false, message: e.message }; }

@@ -12,7 +12,7 @@
 import { z } from 'zod';
 // Имена своих экспортов не пересекаются с frames.ts: index.ts перепродаёт оба файла через `export *`.
 import {
-  PROTOCOL_VERSION, eventHello, eventPermissionRequest, eventSessionCreated, modelInfoSchema, projectInfoSchema, sanitizeLastSeq, type ModelInfoFrame,
+  PROTOCOL_VERSION, eventHello, eventPermissionRequest, eventSessionCreated, modelInfoSchema, profileInfo, projectInfoSchema, sanitizeLastSeq, type ModelInfoFrame,
 } from './frames.js';
 
 // ─── Уровень протокола ─────────────────────────────────────────────────────
@@ -353,6 +353,7 @@ export const SERVER_FEATURES = [
   'journal',        // журнал на диске: догон без дельт переживает рестарт
   'device.auth',    // ключ устройства в рукопожатии, реестр устройств
   'models',         // ack на hello отдаёт модели аккаунта сервера (models, defaultModel)
+  'profiles',       // ack на hello отдаёт профили аккаунтов сервера (profiles), cmd:profile.list — тоже
   'panels',         // терминал, файлы, git, порты (кадры v1)
   'rb',             // удалённый браузер (кадры v1)
 ] as const;
@@ -393,16 +394,21 @@ export const helloAckDataSchema = z.object({
   models: z.array(modelInfoSchema).max(200).optional(),
   /** модель новой сессии, если клиент не выбрал (id из models) */
   defaultModel: z.string().min(1).optional(),
+  /** профили аккаунтов сервера (реестр установщика): выбор для новой сессии — cmd:session.new { profile, model }; нет — аккаунт один */
+  profiles: z.array(profileInfo).max(50).optional(),
 });
 export type HelloAckData = z.infer<typeof helloAckDataSchema>;
+/** Профиль аккаунта сервера в рукопожатии (та же форма, что profileInfo уровня 1). */
+export type ProfileInfo = z.infer<typeof profileInfo>;
 
 /** Данные ack на hello: пустой или битый ack — старый сервер (возможностей нет, уровень 1). */
-export function helloAck(data: unknown): { level: number; features: string[]; device?: HelloDevice; models?: ModelInfoFrame[]; defaultModel?: string } {
+export function helloAck(data: unknown): { level: number; features: string[]; device?: HelloDevice; models?: ModelInfoFrame[]; defaultModel?: string; profiles?: ProfileInfo[] } {
   const parsed = helloAckDataSchema.safeParse(data);
   if (!parsed.success) return { level: MIN_PROTOCOL_LEVEL, features: [] };
   return {
     level: negotiateLevel(parsed.data.proto), features: parsed.data.features ?? [], ...(parsed.data.device ? { device: parsed.data.device } : {}),
     ...(parsed.data.models && parsed.data.models.length ? { models: parsed.data.models } : {}), ...(parsed.data.defaultModel ? { defaultModel: parsed.data.defaultModel } : {}),
+    ...(parsed.data.profiles && parsed.data.profiles.length ? { profiles: parsed.data.profiles } : {}),
   };
 }
 

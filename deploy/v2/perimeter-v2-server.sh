@@ -6,6 +6,7 @@
 #   sh perimeter-v2-server.sh update [--yes] [--tag <тег>]  — новейший релиз канала (v2.0.0-pre…) → install
 #   sh perimeter-v2-server.sh rollback                      — прежняя версия (previous)
 #   sh perimeter-v2-server.sh account <файл окружения|-> [файл моделей|->] — аккаунт для сессий (data/account.env, 0600; «-» — убрать) и модели (data/models.json); перезапускает host и хаб
+#   sh perimeter-v2-server.sh account add <имя> <файл окружения> [файл моделей|->] [описание] · account remove <имя> · account list — профили аккаунтов (несколько на сервере)
 #   sh perimeter-v2-server.sh uninstall-plan                — что уйдёт и сколько весит (только читает)
 #   sh perimeter-v2-server.sh uninstall <данные 0|1> <сухой 0|1>
 #   sh perimeter-v2-server.sh autoupdate on|off             — таймер: раз в час `update` (новее есть и ходы не идут — ставит)
@@ -319,6 +320,7 @@ Environment=PERIMETER_HOST_URL=ws://127.0.0.1:$HOST_PORT
 Environment=PERIMETER_HOST_TOKEN_FILE=$BASE/data/host-token
 Environment=PERIMETER_DEVICES_FILE=$BASE/data/devices.json
 Environment=PERIMETER_MODELS_FILE=$BASE/data/models.json
+Environment=PERIMETER_PROFILES_FILE=$BASE/data/profiles.json
 Environment=PERIMETER_VERSION=$ver
 $(with_path "$(keep_env "$U_HUB")")"
   if [ -n "$domain" ] && [ "$domain" != - ]; then
@@ -330,6 +332,8 @@ $hub_common"
   write_unit "$U_HOST" "Perimeter v2 engine host (движки сессий, реестр)" "network-online.target" \
     "$BASE/current/node/bin/node $BASE/current/host.mjs" \
     "Environment=PERIMETER_DATA=$BASE/data
+Environment=PERIMETER_PROFILES_FILE=$BASE/data/profiles.json
+Environment=PERIMETER_PROFILES_DIR=$BASE/data/profiles
 Environment=PERIMETER_HOST_PORT=$HOST_PORT
 Environment=PERIMETER_HOST_TOKEN_FILE=$BASE/data/host-token
 Environment=PERIMETER_VERSION=$ver
@@ -423,6 +427,7 @@ cmd_status() {
   log "domain=$(domain_current)"
   if [ -f "$BASE/data/account.env" ]; then log "account=yes"; else log "account=no"; fi
   if [ -f "$BASE/data/models.json" ]; then log "models=yes"; else log "models=no"; fi
+  log "profiles=$("$(any_node || true)" -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(Array.isArray(r.profiles)?r.profiles.length:0)}catch{console.log(0)}' "$BASE/data/profiles.json" 2>/dev/null || echo 0)"
   if [ -f "$UNIT_DIR/$U_UPDATE.timer" ]; then log "autoupdate=on"; else log "autoupdate=off"; fi
   if [ "$MODE" = user ]; then log "linger=$(loginctl show-user "$SVC" -p Linger --value 2>/dev/null || echo unknown)"; fi
   out=$(hello "$(any_node || true)" "$HUB_PORT" || true)
@@ -517,6 +522,8 @@ write_shim() {
 #   perimeter-v2 update                     новейший релиз канала (v2.0.0-pre…)
 #   perimeter-v2 rollback                   прежняя версия
 #   perimeter-v2 account <файл|-> [модели|->] аккаунт для сессий (файл окружения, 0600) и модели ({ default?, models }) или убрать («-»)
+#   perimeter-v2 account add <имя> <файл> [модели|->] [описание]   профиль аккаунта (несколько аккаунтов на сервере)
+#   perimeter-v2 account remove <имя> | account list
 #   perimeter-v2 autoupdate on|off          таймер: раз в час проверять релизы и ставить, когда свободно
 #   perimeter-v2 uninstall-plan | uninstall что уйдёт с сервера | убрать Perimeter v2
 BASE=\$(cd "\$(dirname "\$0")/.." && pwd)
@@ -680,10 +687,114 @@ cmd_autoupdate() {
   esac
 }
 
-# аккаунт для сессий (приложение передаёт профиль своего аккаунта; руками — файл окружения): data/account.env (0600,
-# пользователь службы) + drop-in юнита хоста; «-» — убрать. Второй аргумент — файл моделей ({ default?, models: [{id, …}] })
-# → data/models.json (хаб отдаёт список в рукопожатии; «-» — убрать). Перезапускает host и хаб — при идущих ходах отказывает.
+# аккаунт для сессий: по умолчанию — data/account.env (0600, пользователь службы) + drop-in юнита хоста и файл моделей
+# (→ data/models.json, хаб отдаёт список в рукопожатии); «-» — убрать. Профили (несколько аккаунтов на сервере):
+#   account add <имя> <файл окружения> [файл моделей|-] [описание] — реестр data/profiles.json (без секретов: имя,
+#   описание, модели), env → data/profiles/<имя>.env (0600) — читает хост при запуске сессии с профилем;
+#   account remove <имя> · account list. Меняют юниты/файлы — перезапускают host и хаб; при идущих ходах отказывают.
 cmd_account() {
+  case "${1:-}" in
+    add) shift; account_add "$@" ;;
+    remove) shift; account_remove "$@" ;;
+    list) shift; account_list "$@" ;;
+    *) account_default "$@" ;;
+  esac
+}
+
+# файл — JSON (иначе — не 0)
+json_ok() { "$(any_node || true)" -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$1" 2>/dev/null; }
+
+# сменить аккаунт/профили при идущих ходах нельзя: host перезапустится и остановит движки
+account_busy_guard() {
+  busy=$(hello "$(any_node || true)" "$HUB_PORT" | sed -n 2p || true)
+  if [ "${busy:-0}" != 0 ]; then fail "в сессиях идут ходы ($busy) — аккаунт сменю, когда они закончатся"; fi
+}
+
+# юниты/файлы аккаунта переписаны — host и хаб перезапуск (модели и профили читают при старте; телефоны переподключаются сами)
+account_restart() {
+  if [ -n "$NO_SYSTEMD" ]; then log "аккаунт записан, юниты не перезапущены (PERIMETER_V2_NO_SYSTEMD)"; return 0; fi
+  sysd daemon-reload
+  sysd restart "$U_HOST"
+  sysd restart "$U_HUB"
+  sleep 1
+  log "host=$(sysd is-active "$U_HOST" 2>/dev/null || true) hub=$(sysd is-active "$U_HUB" 2>/dev/null || true)"
+}
+
+account_add() {
+  name=${1:-}; envfile=${2:-}; modelfile=${3:--}; desc=${4:-}
+  setup "${5:-}"
+  ver=$(readlink "$BASE/current" 2>/dev/null || true); ver=${ver#app/}
+  [ -n "$ver" ] || fail "Perimeter v2 здесь не установлен — сначала install"
+  echo "$name" | grep -Eq '^[a-z0-9][a-z0-9_-]{0,39}$' || fail "имя профиля — слаг из латиницы, цифр, - и _ (до 40 знаков): $name"
+  [ -f "$envfile" ] || fail "файла окружения аккаунта нет: $envfile"
+  if [ "$modelfile" != - ]; then [ -f "$modelfile" ] || fail "файла моделей нет: $modelfile"; json_ok "$modelfile" || fail "файл моделей — не JSON: $modelfile"; fi
+  account_busy_guard
+  lock
+  mkdir -p "$BASE/data/profiles"; chmod 700 "$BASE/data/profiles"
+  install -m 600 "$envfile" "$BASE/data/profiles/$name.env"
+  if [ "$modelfile" != - ]; then install -m 644 "$modelfile" "$BASE/data/profiles/$name.models.json"; else rm -f "$BASE/data/profiles/$name.models.json"; fi
+  chown -R "$SVC:" "$BASE/data/profiles" 2>/dev/null || true
+  # реестр — без секретов: имя, описание, модель по умолчанию и модели (из файла моделей)
+  "$(any_node || true)" - "$BASE/data/profiles.json" "$name" "$desc" "$BASE/data/profiles/$name.models.json" <<'NODE' || fail "не получилось записать реестр профилей"
+const [,, file, name, desc, modelsFile] = process.argv;
+const fs = require('fs');
+let reg = { profiles: [] };
+try { reg = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* реестра ещё нет */ }
+if (!reg || !Array.isArray(reg.profiles)) reg = { profiles: [] };
+const entry = { name, ...(desc ? { displayName: desc.slice(0, 60), description: desc.slice(0, 200) } : {}), models: [] };
+if (fs.existsSync(modelsFile)) {
+  const m = JSON.parse(fs.readFileSync(modelsFile, 'utf8'));
+  if (Array.isArray(m.models)) {
+    const seen = new Set();
+    entry.models = m.models.filter((x) => x && typeof x.id === 'string' && !seen.has(x.id) && seen.add(x.id)).map((x) => ({ id: x.id, ...(typeof x.label === 'string' ? { label: x.label } : {}), ...(typeof x.description === 'string' ? { description: String(x.description).slice(0, 200) } : {}) }));
+  }
+  if (typeof m.default === 'string') entry.model = m.default;
+}
+reg.profiles = [...reg.profiles.filter((p) => p && p.name !== name), entry];
+fs.writeFileSync(file + '.new', JSON.stringify(reg, null, 2) + '\n', { mode: 0o644 });
+fs.renameSync(file + '.new', file);
+NODE
+  account_restart
+  log "готово: профиль «$name» на сервере — сессии с ним заведутся"
+}
+
+account_remove() {
+  name=${1:-}
+  setup "${2:-}"
+  [ -n "$name" ] || fail "account remove <имя профиля>"
+  account_busy_guard
+  lock
+  rm -f "$BASE/data/profiles/$name.env" "$BASE/data/profiles/$name.models.json"
+  if [ -f "$BASE/data/profiles.json" ]; then
+    "$(any_node || true)" - "$BASE/data/profiles.json" "$name" <<'NODE' || fail "не получилось поправить реестр профилей"
+const [,, file, name] = process.argv;
+const fs = require('fs');
+const reg = JSON.parse(fs.readFileSync(file, 'utf8'));
+reg.profiles = (Array.isArray(reg.profiles) ? reg.profiles : []).filter((p) => p && p.name !== name);
+fs.writeFileSync(file + '.new', JSON.stringify(reg, null, 2) + '\n', { mode: 0o644 });
+fs.renameSync(file + '.new', file);
+NODE
+  fi
+  account_restart
+  log "готово: профиль «$name» убран с сервера (сессии с ним больше не заводятся)"
+}
+
+account_list() {
+  setup "${1:-}"
+  if [ -f "$BASE/data/account.env" ]; then log "default=аккаунт по умолчанию"; else log "default=нет"; fi
+  if [ -f "$BASE/data/profiles.json" ]; then
+    "$(any_node || true)" - "$BASE/data/profiles.json" <<'NODE'
+const reg = JSON.parse(require('fs').readFileSync(process.argv[2], 'utf8'));
+for (const p of reg.profiles ?? []) console.log(`profile=${p.name}\tdescription=${p.displayName ?? ''}\tmodel=${p.model ?? ''}\tmodels=${Array.isArray(p.models) ? p.models.length : 0}`);
+NODE
+  fi
+  return 0
+}
+
+# аккаунт по умолчанию (без профиля): data/account.env (0600, пользователь службы) + drop-in юнита хоста; «-» — убрать.
+# Второй аргумент — файл моделей ({ default?, models: [{id, …}] }) → data/models.json (хаб отдаёт список в рукопожатии;
+# «-» — убрать). Перезапускает host и хаб — при идущих ходах отказывает.
+account_default() {
   envfile=${1:--}
   modelfile=${2:--}
   setup "${3:-}"
@@ -691,11 +802,8 @@ cmd_account() {
   [ -n "$ver" ] || fail "Perimeter v2 здесь не установлен — сначала install"
   if [ "$envfile" != - ] && [ ! -f "$envfile" ]; then fail "файла окружения аккаунта нет: $envfile"; fi
   if [ "$modelfile" != - ] && [ ! -f "$modelfile" ]; then fail "файла моделей нет: $modelfile"; fi
-  if [ "$modelfile" != - ]; then
-    "$(any_node || true)" -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$modelfile" 2>/dev/null || fail "файл моделей — не JSON: $modelfile"
-  fi
-  busy=$(hello "$(any_node || true)" "$HUB_PORT" | sed -n 2p || true)
-  if [ "${busy:-0}" != 0 ]; then fail "в сессиях идут ходы ($busy) — аккаунт сменю, когда они закончатся"; fi
+  if [ "$modelfile" != - ]; then json_ok "$modelfile" || fail "файл моделей — не JSON: $modelfile"; fi
+  account_busy_guard
   lock
   if [ "$envfile" = - ]; then
     rm -f "$BASE/data/account.env" "$UNIT_DIR/$U_HOST.service.d/90-account.conf"
@@ -712,13 +820,7 @@ cmd_account() {
   fi
   domain=$(domain_current); domain=${domain:--}
   write_units "$ver" "$domain" "$envfile"
-  if [ -n "$NO_SYSTEMD" ]; then log "аккаунт записан, юниты не перезапущены (PERIMETER_V2_NO_SYSTEMD)"; return 0; fi
-  sysd daemon-reload
-  sysd restart "$U_HOST"
-  # модели читает хаб при старте — перезапускаем и его (телефоны переподключаются сами)
-  sysd restart "$U_HUB"
-  sleep 1
-  log "host=$(sysd is-active "$U_HOST" 2>/dev/null || true) hub=$(sysd is-active "$U_HUB" 2>/dev/null || true)"
+  account_restart
   if [ -f "$BASE/data/account.env" ]; then log "готово: аккаунт на сервере — сессии заведутся"; else log "готово: аккаунта на сервере нет"; fi
 }
 
@@ -731,6 +833,7 @@ cmd_uninstall_plan() {
     log "feeds=$([ -d "$BASE/data/feeds" ] && ls "$BASE/data/feeds" 2>/dev/null | wc -l || printf 0)"
     log "devices=$([ -f "$BASE/data/devices.json" ] && printf 1 || printf 0)"
     log "account=$([ -f "$BASE/data/account.env" ] && printf 1 || printf 0)"
+    log "profiles=$([ -f "$BASE/data/profiles.json" ] && printf 1 || printf 0)"
   fi
   for u in $U_HOST $U_HUB $U_PROXY; do log "unit_$u=$([ -f "$UNIT_DIR/$u.service" ] && echo yes || echo no)"; done
   out=$(hello "$(any_node || true)" "$HUB_PORT" || true)

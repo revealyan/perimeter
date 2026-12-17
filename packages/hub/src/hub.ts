@@ -9,7 +9,7 @@ import {
 import { SessionStream, type Draft, type EmitResult, type HubClient } from './stream.js';
 import type { Effect } from './projector.js';
 import type { DeviceRecord, DeviceRegistry, Pairing } from './devices.js';
-import type { AccountModels } from './models.js';
+import type { AccountModels, AccountStore } from './models.js';
 import type { OriginKind } from './wss.js';
 
 /** Вызов рукопожатия внешнего соединения (§3.2): выдаёт транспорт при открытии сокета, один раз и AUTH_NONCE_TTL_MS. */
@@ -61,6 +61,8 @@ export interface HubOptions {
   pairing?: Pairing;
   /** модели аккаунта сервера (файл моделей установщика): с ним хаб объявляет `models` и отдаёт список в ack на hello */
   models?: AccountModels;
+  /** аккаунт сервера целиком (модели по умолчанию + профили из реестра установщика; перечитывается по mtime) — с ним объявляются `models` и `profiles` */
+  account?: AccountStore;
   /** отказы входа и отзывы — в журнал: внешние соединения видно по логу */
   log?: (line: string) => void;
   now?: () => number;
@@ -116,7 +118,7 @@ export class Hub {
     this.now = o.now ?? Date.now;
     this.log = o.log ?? (() => {});
     this.startedAt = this.now();
-    this.own = SERVER_FEATURES.filter((f) => f !== 'panels' && f !== 'rb' && (f !== 'device.auth' || o.devices !== undefined) && (f !== 'models' || o.models !== undefined));
+    this.own = SERVER_FEATURES.filter((f) => f !== 'panels' && f !== 'rb' && (f !== 'device.auth' || o.devices !== undefined) && (f !== 'models' || o.models !== undefined || o.account !== undefined) && (f !== 'profiles' || o.account !== undefined));
     // реестр изменился — соединения отозванных режутся сразу (инвариант 19); спаривание — событием пульту
     o.devices?.onChange(() => this.cutRevoked());
     o.pairing?.listen((e) => this.broadcastAdmin(e));
@@ -311,7 +313,7 @@ export class Hub {
         return this.ok(client, id, { sessions: this.summaries(client.level) });
       case 'cmd:profile.list':
         if (client.level === 1) return this.no(client, id, type);
-        return this.ok(client, id, { profiles: this.o.registry.profiles?.() ?? [] });
+        return this.ok(client, id, { profiles: this.o.account?.read().profiles ?? this.o.registry.profiles?.() ?? [] });
       case 'cmd:session.subscribe':
       case 'cmd:session.unsubscribe':
       case 'cmd:snapshot.get':
@@ -417,7 +419,9 @@ export class Hub {
     for (const s of this.streams.values()) s.attach(client);
     const server = { version: this.o.version, uptimeMs: Math.max(0, ts - this.startedAt) };
     const sessions = this.summaries(level);
-    const profiles = this.o.registry.profiles?.();
+    // профили аккаунта сервера (реестр установщика) — старому окну как в v1; нет реестра — что держит реестр сессий
+    const acc1 = this.o.account?.read().profiles;
+    const profiles = acc1?.length ? acc1 : this.o.registry.profiles?.();
     client.send(level === 1
       ? { v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:hello', server, sessions, ...(profiles?.length ? { profiles } : {}) }
       : { v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:hello', server });
@@ -426,8 +430,11 @@ export class Hub {
       for (const s of this.streams.values()) s.reissueCards();
     }
     const me = device ? { device: { id: device.id, name: device.name, rights: device.rights } } : {};
-    const models = this.o.models && this.o.models.models.length ? { models: this.o.models.models, ...(this.o.models.defaultModel ? { defaultModel: this.o.models.defaultModel } : {}) } : {};
-    client.send(level === 2 ? ack(ts, cmd.id, { proto: level, features: this.features(), ...me, ...models }) : ack(ts, cmd.id, { features: [...HELLO_FEATURES] }));
+    const acc = this.o.account?.read();
+    const am = acc?.models ?? this.o.models;
+    const models = am && am.models.length ? { models: am.models, ...(am.defaultModel ? { defaultModel: am.defaultModel } : {}) } : {};
+    const accProfiles = acc?.profiles.length ? { profiles: acc.profiles } : {};
+    client.send(level === 2 ? ack(ts, cmd.id, { proto: level, features: this.features(), ...me, ...models, ...accProfiles }) : ack(ts, cmd.id, { features: [...HELLO_FEATURES] }));
   }
 
   /** Список сессий в форме уровня: уровню 1 — с очередью, как в v1 (окно 0.3.x читает очередь из списка). */

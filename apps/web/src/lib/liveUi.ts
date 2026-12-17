@@ -1,6 +1,7 @@
 // Живой режим (данные хаба, не подставные): что показывать честно, чего в хабе ещё нет.
 import type { SectionId } from '../data/mock';
 import type { AccessState } from '../data/live';
+import type { ModelInfo, ProfileInfo } from '../lib/client';
 
 /** Разделы настроек с настоящими данными (остальные пока подставные — в живом режиме скрыты). */
 export const LIVE_SECTIONS: readonly SectionId[] = ['general', 'appearance', 'access'];
@@ -45,3 +46,34 @@ export const LIVE_EMPTY = {
   sessions: 'Сессий пока нет — «Новая» заведёт первую на сервере, и она появится здесь.',
   notify: 'Уведомлений пока нет — запросы разрешения приходят в ленту сессии, а отдельной ленты уведомлений хаб ещё не отдаёт.',
 };
+
+/** Выбор модели/аккаунта для новой сессии в живом режиме: ключ пикера — «профиль::модель» (пустой профиль — аккаунт по умолчанию). */
+export function pickKey(profile: string, model: string): string { return `${profile}::${model}`; }
+export function parsePick(key: string): { profile?: string; model?: string } {
+  const i = key.indexOf('::');
+  const profile = key.slice(0, i);
+  const model = key.slice(i + 2);
+  return { ...(profile ? { profile } : {}), ...(model ? { model } : {}) };
+}
+export interface ModelChoice { key: string; label: string }
+/**
+ * Что предложить для новой сессии: модели аккаунта по умолчанию (просто модель; модель по умолчанию помечена), затем
+ * модели каждого профиля («модель · профиль»). Нет ни моделей, ни профилей — выбора нет.
+ */
+export function modelChoices(o: { models?: readonly ModelInfo[]; defaultModel?: string; profiles?: readonly ProfileInfo[] }): ModelChoice[] {
+  const out: ModelChoice[] = [];
+  const seen = new Set<string>();
+  const push = (profile: string, m: ModelInfo, isDefault: boolean, suffix: string): void => {
+    const key = pickKey(profile, m.id);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ key, label: `${m.label ?? m.id}${suffix}${isDefault ? ' · по умолчанию' : ''}` });
+  };
+  for (const m of o.models ?? []) push('', m, m.id === o.defaultModel, '');
+  for (const p of o.profiles ?? []) {
+    const own = p.models ?? [];
+    const list = own.length ? own : (p.model ? [{ id: p.model }] : []);
+    for (const m of list) push(p.name, m, m.id === p.model, ` · ${p.displayName ?? p.name}`);
+  }
+  return out;
+}

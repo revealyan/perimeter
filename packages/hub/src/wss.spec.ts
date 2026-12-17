@@ -13,7 +13,8 @@ import {
   type FeedItem, type QueuedMessage, type SessionSummaryV2, type Snapshot,
 } from '@perimeter/protocol';
 import { queueFor, type Dispatch, type ReplyData, type SessionRegistry } from './hub.js';
-import { parseModels } from './models.js';
+import { AccountStore, parseModels } from './models.js';
+import { mkdtempSync as mkTmp, writeFileSync as wf } from 'node:fs';
 import type { Draft } from './stream.js';
 import type { HubConn } from './hub.js';
 import { Conn, startHubServer, tickConn, type HubServer, type HubServerOptions, type Wire } from './wss.js';
@@ -239,6 +240,34 @@ describe('транспорт хаба: рукопожатие и уровни', 
     expect(parseModels({ default: 'a', models: [{ id: 'a' }, { id: 'a' }, { id: '' }, 'junk'] })).toEqual({ models: [{ id: 'a' }], defaultModel: 'a' });
     expect(parseModels({ models: [{ id: 'x' }], default: 'nope' })).toEqual({ models: [{ id: 'x' }] });
     expect(parseModels([])).toBeUndefined();
+  });
+  it('хранилище аккаунта: профили из реестра — в ack на hello и в cmd:profile.list, без перезапуска хаба после account add; модели по умолчанию — рядом', async () => {
+    const dir = mkTmp(join(tmpdir(), 'hub-account-'));
+    const modelsFile = join(dir, 'models.json');
+    const profilesFile = join(dir, 'profiles.json');
+    wf(modelsFile, JSON.stringify({ default: 'glm-5.4', models: [{ id: 'glm-5.4' }] }));
+    const account = new AccountStore({ modelsFile, profilesFile });
+    const st = await stand({ account });
+    const p = await peer(st);
+    const first = await p.hello({ proto: 2 });
+    expect(first['data']).toMatchObject({ models: [{ id: 'glm-5.4' }], defaultModel: 'glm-5.4' });
+    expect((first['data'] as Record<string, unknown>)['profiles']).toBeUndefined();
+    expect((first['data'] as { features: string[] }).features).toContain('profiles');
+    // установщик дописал профиль (файл реестра изменился) — следующий hello уже с ним
+    wf(profilesFile, JSON.stringify({ profiles: [{ name: 'zai', displayName: 'z.ai GLM', model: 'glm-5.4', models: [{ id: 'glm-5.4' }, { bad: 1 }] }, { name: 'Bad Name!' }, { name: 'zai' }] }));
+    const second = await peer(st);
+    const ack = await second.hello({ proto: 2 });
+    expect((ack['data'] as { profiles?: unknown[] }).profiles).toEqual([{ name: 'zai', displayName: 'z.ai GLM', model: 'glm-5.4', models: [{ id: 'glm-5.4' }] }]);
+    expect(await second.cmd({ type: 'cmd:profile.list' })).toMatchObject({ ok: true, data: { profiles: [{ name: 'zai' }] } });
+    // уровень 1 — профили в event:hello, как в v1
+    const old = await peer(st);
+    await old.hello();
+    const oldHello = old.frames.find((f) => f.type === 'event:hello');
+    expect(old.frames.find((f) => f.type === 'event:hello')).toMatchObject({ type: 'event:hello', profiles: [{ name: 'zai' }] });
+    // mtime не изменился — перечитывания нет; битый реестр — пусто
+    expect(account.read().profiles.map((x) => x.name)).toEqual(['zai']);
+    wf(profilesFile, '{ не json');
+    expect(account.read().profiles).toEqual([]);
   });
 
   it('старый клиент на новом сервере: уровень 1 — hello со списками, полный поток с дельтами, ни одного кадра v2 (инвариант 20)', async () => {
