@@ -473,10 +473,13 @@ pre.6…pre.16 — живой режим без подставных, модел
   (`resolveClaudeCli`: `PERIMETER_CLI_PATH` → `PERIMETER_CLAUDE_BIN` → платформенный пакет рядом с SDK → `claude` из PATH →
   `~/.local/bin`; нет — внятная ошибка старта сессии). Не проверено: packaged-сборка (CI), Windows, Homebrew в PATH окна
   mac (Э2-2: main обогащает PATH).
-- [ ] **Э2-2. `V2Local` в main.** `apps/desktop/main/v2-local.mjs`: хост и хаб дочерними процессами
-  (`ELECTRON_RUN_AS_NODE=1`), данные `<userData>/perimeter-v2`, порты 8791/8792 (заняты — свободные),
-  `PERIMETER_PROFILES_FILE/DIR`, `PERIMETER_MODELS_FILE` в данных; профили `~/.perimeter/profiles.json` →
-  `data/profiles.json` + `data/profiles/<имя>.env` (0600); порядок хост → хаб, перезапуск после падения; IPC статуса.
+- [x] **Э2-2. `V2Local` в main — сделан 18.12 (журнал).** `apps/desktop/main/v2-local.mjs`: хост и хаб дочерними
+  процессами (`process.execPath` + `ELECTRON_RUN_AS_NODE=1`; packaged — `<resources>/v2`, dev — tsx из исходников), данные
+  `<userData>/perimeter-v2`, порты 8791/8792 (заняты — свободные 8791–8799), PATH + Homebrew/`~/.local/bin`; порядок хост →
+  пароль канала и порт → хаб; перезапуск после падения 1→30 с (хост и хаб независимо); профили этого компьютера → данные v2
+  зеркалом установщика (`profiles/<имя>.env` 0600, реестр без значений, `models.json`); IPC `v2-local-status` /
+  `start-v2-local` / `stop-v2-local` + мосты preload; живой прогон `apps/desktop/scripts/v2-local-check.mts`. Настоящим
+  Electron не гонялось — Э2-3 (окно под Xvfb).
 - [ ] **Э2-3. Окно: «Этот компьютер» на v2.** Соединение `local-v2` (`product: 'v2'`, `wsUrl` на хаб), настройка
   «Этот компьютер: бета / v2» (по умолчанию бета), пульт v2 в рабочей области (`V2Console`), снимки под Xvfb.
 - [ ] **Э2-4. Проекты в v2 — сервер.** Проекты в хабе (`data/projects.json`), `cmd:project.*`, `event:projects`,
