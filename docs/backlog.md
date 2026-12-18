@@ -467,10 +467,12 @@ pre.6…pre.16 — живой режим без подставных, модел
 `@perimeter/*` — копии воркера (иначе tsx и живые прогоны тянули бы хаб и движок основного дерева; tsc и vitest и так
 смотрят на свои — paths и alias).
 Очередь (сделанное переносится в журнал, здесь остаётся статус):
-- [ ] **Э2-1. Бандл v2 в приложение + CLI из PATH.** `prepare-pack.mjs` собирает `resources/v2` через `buildV2`
-  (`hub.mjs`, `host.mjs`, `package.json`, lock) и `npm ci --omit=dev --omit=optional` — только JS Agent SDK, без
-  платформенного CLI; `packages/engine` (`sdkFactory`): `pathToClaudeCodeExecutable` — `PERIMETER_CLI_PATH` →
-  `PERIMETER_CLAUDE_BIN` → `claude` в PATH; `electron-builder.yml` везёт `resources/v2`.
+- [x] **Э2-1. Бандл v2 в приложение + CLI из PATH — сделан 18.12 (журнал).** `buildV2App` (`deploy/v2/build.mjs --app`):
+  `hub.mjs`, `host.mjs`, lock только с JS Agent SDK (без платформенного CLI и пиров), `manifest.json`; `prepare-pack`
+  кладёт в `resources/v2` и делает `npm ci --omit=dev --omit=optional` (7,1 МБ); `packages/engine/src/session/claude-cli.ts`
+  (`resolveClaudeCli`: `PERIMETER_CLI_PATH` → `PERIMETER_CLAUDE_BIN` → платформенный пакет рядом с SDK → `claude` из PATH →
+  `~/.local/bin`; нет — внятная ошибка старта сессии). Не проверено: packaged-сборка (CI), Windows, Homebrew в PATH окна
+  mac (Э2-2: main обогащает PATH).
 - [ ] **Э2-2. `V2Local` в main.** `apps/desktop/main/v2-local.mjs`: хост и хаб дочерними процессами
   (`ELECTRON_RUN_AS_NODE=1`), данные `<userData>/perimeter-v2`, порты 8791/8792 (заняты — свободные),
   `PERIMETER_PROFILES_FILE/DIR`, `PERIMETER_MODELS_FILE` в данных; профили `~/.perimeter/profiles.json` →
