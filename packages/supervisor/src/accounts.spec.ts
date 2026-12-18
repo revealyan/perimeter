@@ -9,8 +9,7 @@ import WebSocket from 'ws';
 import { PROTOCOL_VERSION, type Frame } from '@perimeter/protocol';
 import {
   LoginManager, checkKey, checkToken, extractCallbackCode, findLoginUrl, findOAuthToken, parseAuthStatus, prepareAccountDir,
-  removeAccountDirIfUnused, splitCmd, stripAnsi, type LoginEvent,
-} from './accounts.js';
+  removeAccountDirIfUnused, splitCmd, stripAnsi, type LoginEvent, loginEnv } from './accounts.js';
 import { ProfileRegistry, gatewayModels, keyHint, keyVar, profileFromTemplate, slugify, usesKey, usesSubToken } from './profiles.js';
 import type { RbSubscriber } from './panels/rbrowser.js';
 import { SessionManager } from './session/manager.js';
@@ -50,6 +49,15 @@ describe('токен из вывода setup-token', () => {
   it('перенос строки терминала внутри токена склеивается; хвост перерисовки отрезается', () => {
     expect(findOAuthToken(OUT.replace(TOK, `${TOK.slice(0, 40)}\r\n${TOK.slice(40)}`))).toBe(TOK);
     expect(findOAuthToken(OUT.replace(`${TOK}\x1b[39m`, `${TOK}\x1b[39m\x1b[12;1H\x1b(B   ~~~`))).toBe(TOK);
+  });
+});
+
+describe('окружение входа', () => {
+  it('браузер Claude Code не открывает ни на сервере, ни на своём компьютере: BROWSER — пустая команда, ссылку открывает пульт кнопкой', () => {
+    const env = loginEnv('/tmp/acct', { PATH: '/usr/bin', BROWSER: '/usr/bin/firefox', ANTHROPIC_AUTH_TOKEN: 'x' });
+    expect(env['BROWSER']).toBe(process.platform === 'win32' ? 'cmd /c rem' : 'true');
+    expect(env['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
+    expect(env['CLAUDE_CONFIG_DIR']).toBe('/tmp/acct');
   });
 });
 

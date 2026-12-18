@@ -181,8 +181,10 @@ export function loginEnv(configDir: string | undefined, base: NodeJS.ProcessEnv 
   for (const k of ACCOUNT_CRED_ENV) delete env[k];
   if (configDir) env['CLAUDE_CONFIG_DIR'] = configDir;
   else delete env['CLAUDE_CONFIG_DIR'];
-  // браузер Claude Code не открывает: страница входа откроется во вкладке браузера на сервере
-  if (process.platform !== 'win32') env['BROWSER'] = 'true';
+  // браузер Claude Code сам не открывает: страницу входа открывает пульт — вкладкой браузера на сервере или кнопкой
+  // «Открыть страницу входа» на своём компьютере (владелец 18.12: «сразу открывается ссылка — только по выбору»);
+  // BROWSER — пустая команда: на Windows «cmd /c rem <ссылка>» — комментарий, ничего не открывает
+  env['BROWSER'] = process.platform === 'win32' ? 'cmd /c rem' : 'true';
   env['TERM'] = 'xterm-256color';
   return env;
 }
@@ -233,7 +235,7 @@ export interface LoginStartOptions {
    * результат отдаёт take() один раз. Тогда check/onDone не зовутся.
    */
   capture?: (out: string) => string | null;
-  /** страницу входа открывает сам Claude Code в браузере этой машины (у локального supervisor'а — браузер владельца), без вкладки */
+  /** на своём компьютере: без вкладки браузера на сервере; ссылку входа пульт открывает кнопкой (Claude Code браузер не открывает) */
   ownBrowser?: boolean;
   /** уборка после входа (временная папка) */
   cleanup?: () => void;
@@ -309,7 +311,7 @@ export class LoginManager {
       };
       spawnProcAuto(this.deps.backend ?? 'auto', {
         file: this.bin[0]!, args: [...this.bin.slice(1), ...(opts.args ?? ['auth', 'login', '--claudeai'])],
-        cwd: homedir(), cols: 4000, rows: 50, env: opts.ownBrowser ? ownBrowserEnv(opts.configDir) : loginEnv(opts.configDir),
+        cwd: homedir(), cols: 4000, rows: 50, env: loginEnv(opts.configDir),
       }, onData, onExit).then((p) => { l.proc = p; }, (err) => {
         l.out += `\n${String((err as Error).message ?? err)}`;
         if (!done) { done = true; resolve(null); }
@@ -328,7 +330,7 @@ export class LoginManager {
     l.timer.unref?.();
     let rbError: string | undefined;
     if (opts.ownBrowser) {
-      // браузер открыл сам Claude Code; ссылка — для «не открылся? открыть самому»
+      // на своём компьютере: ссылку откроет пульт кнопкой «Открыть страницу входа»
     } else if (this.deps.openTab) {
       try {
         const { rbId } = await this.deps.openTab({ url, width: opts.width, height: opts.height, subscriber: this.watcher(l) });
@@ -426,14 +428,6 @@ export class LoginManager {
   private emit(l: Login, state: LoginState, extra: Partial<LoginEvent> = {}): void {
     try { this.deps.emit({ loginId: l.id, state, ...extra }); } catch { /* адресат умер */ }
   }
-}
-
-/** Окружение входа, где браузер открывает сам Claude Code (не глушим BROWSER, как для сервера). */
-function ownBrowserEnv(configDir: string | undefined): Record<string, string> {
-  const env = loginEnv(configDir);
-  if (process.env['BROWSER'] !== undefined) env['BROWSER'] = process.env['BROWSER'];
-  else delete env['BROWSER'];
-  return env;
 }
 
 /** Хвост вывода процесса входа для текста ошибки (без кодов терминала). */

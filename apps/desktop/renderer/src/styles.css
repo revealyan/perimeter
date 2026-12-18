@@ -1337,6 +1337,7 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .aa-status { display: flex; align-items: center; gap: 8px; font-size: 13px; min-height: 24px; }
 .aa-link { align-self: flex-start; font-size: var(--fs-sm); }
 .aa-fallback { display: flex; flex-direction: column; gap: 12px; }
+.aa-open { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .aa-banner { padding: 12px 16px; border-radius: var(--radius); font-size: 13px; }
 .aa-banner.warn { background: var(--warn-soft); color: var(--fg); }
 .aa-step { display: flex; align-items: center; gap: 12px; font-size: 13px; }

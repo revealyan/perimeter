@@ -1158,7 +1158,7 @@ export class WssServer {
             cleanup: () => rmSync(dir, { recursive: true, force: true }),
             onDone: () => '',
           });
-          console.log('[profile] выпуск токена подписки: вход в браузере этой машины');
+          console.log('[profile] выпуск токена подписки: ссылку входа откроет окно кнопкой');
           this.sendReply(ws, this.ack(f.id, { loginId: r.loginId, ...(r.url ? { url: r.url } : {}) }));
         } catch (err) {
           rmSync(dir, { recursive: true, force: true });

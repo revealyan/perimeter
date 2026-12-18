@@ -1,6 +1,8 @@
 // Окно «Добавить аккаунт» (эталон 003-accounts-add): подписка Claude — вход на стороне сервера, страница Anthropic
 // открыта во вкладке браузера на сервере, код со страницы-ответа supervisor забирает сам; запасной путь — открыть
-// страницу у себя и вставить код. Ключ API — шаблоны Anthropic / z.ai / свой адрес, ключ только уходит на сервер.
+// страницу у себя (кнопкой) и вставить код. На своём компьютере браузер сам не открывается — только по кнопке
+// «Открыть страницу входа» (владелец 18.12: «сразу открывается ссылка — только по выбору»). Ключ API — шаблоны
+// Anthropic / z.ai / свой адрес, ключ только уходит на сервер.
 // Пароль от Claude вводится только на сайте Anthropic; токены остаются в папке аккаунта на сервере.
 // Токен подписки можно выпустить, не выходя из приложения: «Получить токен» — локальный supervisor запускает
 // `claude setup-token`, вход идёт в браузере владельца (Cloudflare не мешает), токен сам встаёт в форму.
@@ -157,8 +159,12 @@ export function SubscriptionLogin({ client, profile, mcp, onDone, setBusy, setDo
     return (
       <>
         <div className="aa-fallback">
-          <div className="aa-banner" role="status">Открыли страницу входа в вашем браузере: войдите на claude.ai (если ещё не вошли) и нажмите «Разрешить» — вход здесь завершится сам. Это вход Claude Code этого компьютера — заодно войдёт и <span className="mono">claude</span> в терминале.</div>
-          <div className="aa-step"><span className="aa-num">?</span><span>Браузер не открылся</span><span className="spacer" /><button className="btn sm" disabled={!ev?.url} onClick={() => ev?.url && openExternal(ev.url)}><Icon name="externalLink" size={12} /> Открыть самому</button></div>
+          <div className="aa-banner" role="status">Страница входа откроется, когда нажмёте кнопку: войдите на claude.ai (если ещё не вошли) и нажмите «Разрешить» — вход здесь завершится сам. Это вход Claude Code этого компьютера — заодно войдёт и <span className="mono">claude</span> в терминале.</div>
+          <div className="aa-open">
+            <button type="button" className="btn primary" disabled={!ev?.url} onClick={() => ev?.url && openExternal(ev.url)} data-testid="open-login"><Icon name="externalLink" size={12} /> Открыть страницу входа</button>
+            {ev?.url && <button type="button" className="btn sm" onClick={() => void navigator.clipboard?.writeText(ev.url!)}>Скопировать ссылку</button>}
+            {!ev?.url && state !== 'failed' && <span className="dim">получаем ссылку входа…</span>}
+          </div>
           <details className="aa-own-code">
             <summary className="dim">Страница показала код — вставить вручную</summary>
             <form className="aa-code" onSubmit={(e) => { e.preventDefault(); void sendCode(); }}>
@@ -219,7 +225,7 @@ export function SubscriptionLogin({ client, profile, mcp, onDone, setBusy, setDo
       </div>
       {!fallback && cfStuck && (
         <div className="aa-banner warn aa-cf" role="status">
-          <span>{mcp ? 'Сайт не пускает браузер на сервере дальше проверки — войдите у себя и вставьте адрес возврата.' : <>Cloudflare не пускает браузер на сервере дальше проверки. Надёжнее войти токеном подписки — «Войти токеном», там кнопка «Получить токен» откроет вход в вашем браузере — или кодом.</>}</span>
+          <span>{mcp ? 'Сайт не пускает браузер на сервере дальше проверки — войдите у себя и вставьте адрес возврата.' : <>Cloudflare не пускает браузер на сервере дальше проверки. Надёжнее войти токеном подписки — «Войти токеном», там «Получить токен» покажет ссылку входа (откроете сами) — или кодом.</>}</span>
           <span className="aa-cf-actions">
             {onUseToken && <button className="btn sm primary" onClick={onUseToken}>Войти токеном</button>}
             <button className="btn sm" onClick={() => setFallback(true)}>{mcp ? 'Войти у себя' : 'Ввести код'}</button>
@@ -233,9 +239,9 @@ export function SubscriptionLogin({ client, profile, mcp, onDone, setBusy, setDo
 }
 
 /**
- * Выпуск токена подписки на этом компьютере: локальный supervisor запускает `claude setup-token`, Claude Code
- * открывает страницу Anthropic в вашем браузере; войдёте — токен придёт сюда сам (забирается один раз).
- * Браузер не открылся — ссылка «открыть самому» и код со страницы.
+ * Выпуск токена подписки на этом компьютере: локальный supervisor запускает `claude setup-token` и ловит ссылку
+ * входа; страница Anthropic откроется по кнопке (сама — никогда: владелец 18.12 «только по выбору»); войдёте — токен
+ * придёт сюда сам (забирается один раз). Не открывается — код со страницы.
  */
 function LocalToken({ local, onToken }: { local: SupervisorClient; onToken: (token: string) => void }) {
   const [loginId, setLoginId] = useState<string | null>(null);
@@ -292,9 +298,9 @@ function LocalToken({ local, onToken }: { local: SupervisorClient; onToken: (tok
     return (
       <div className="aa-token">
         <button type="button" className="btn primary" onClick={() => void start()}>
-          <Icon name="externalLink" size={12} /> Получить токен — вход в вашем браузере
+          <Icon name="externalLink" size={12} /> Получить токен
         </button>
-        <span className="dim aa-hint">Откроется страница Anthropic в вашем браузере; войдёте — токен встанет сюда сам. Приложение запускает «claude setup-token» на этом компьютере.</span>
+        <span className="dim aa-hint">Приложение запускает «claude setup-token» на этом компьютере и покажет ссылку входа — страницу Anthropic откроете сами, когда удобно; войдёте — токен встанет сюда сам.</span>
         {(err || state === 'failed') && <div className="err-text">{err || ev?.error || 'не получилось'}</div>}
         {state === 'cancelled' && !err && <div className="dim">Выпуск токена прерван</div>}
       </div>
@@ -304,15 +310,17 @@ function LocalToken({ local, onToken }: { local: SupervisorClient; onToken: (tok
     <div className="aa-token">
       <div className="aa-status" role="status">
         <Icon name="loader" size={14} className="spin" />
-        <span>{state === 'verifying' ? 'Проверяем код…' : 'Войдите на странице Anthropic — она открылась в вашем браузере. Токен подставится сам.'}</span>
+        <span>{state === 'verifying' ? 'Проверяем код…' : 'Откройте страницу входа по кнопке, войдите на Anthropic — токен подставится сам.'}</span>
         <span className="spacer" />
         <button type="button" className="btn sm" onClick={() => { if (loginId) local.loginCancel(loginId); }}>Отмена</button>
       </div>
+      <button type="button" className="btn primary" disabled={!link} onClick={() => link && openExternal(link)} data-testid="open-login"><Icon name="externalLink" size={12} /> Открыть страницу входа</button>
+      {link && <button type="button" className="link-btn aa-link" onClick={() => void navigator.clipboard?.writeText(link)}>Скопировать ссылку</button>}
       {!manual
-        ? <button type="button" className="link-btn aa-link" onClick={() => setManual(true)}>Браузер не открылся?</button>
+        ? <button type="button" className="link-btn aa-link" onClick={() => setManual(true)}>Страница показала код — вставить вручную</button>
         : (
           <div className="aa-fallback">
-            <div className="aa-step"><span className="aa-num">1</span><span>Откройте страницу входа сами</span><span className="spacer" /><button type="button" className="btn sm" disabled={!link} onClick={() => link && openExternal(link)}><Icon name="externalLink" size={12} /> Открыть</button></div>
+            <div className="aa-step"><span className="aa-num">1</span><span>Страница входа — по кнопке выше</span></div>
             <div className="aa-step"><span className="aa-num">2</span><span>Войдите в Claude — страница покажет код; вставьте его</span></div>
             <div className="aa-code">
               <input className="mono" value={code} onChange={(e) => setCode(e.target.value)} placeholder="код со страницы Anthropic" aria-label="Код входа" spellCheck={false} autoComplete="off"
