@@ -105,6 +105,8 @@ export function childPath(env, home = homedir(), platform = process.platform) {
  * на Windows переменная зовётся Path). PERIMETER_DEV_ORIGINS — только в dev (окно из исходников грузится с vite :5173, хаб
  * пускает такой Origin только с флагом; в продукте выключено — и наследованное гасим). CLI: cliPath — бинарь докачанной
  * беты (PERIMETER_CLI_PATH); иначе переменную не задаём (и наследованную убираем) — движок ищет claude сам (claude-cli.ts).
+ * Проекты (Э2-4): PERIMETER_PROJECTS_ROOT — хранилище проектов этого компьютера, как у локальной беты (localSupervisorEnv
+ * в local-server.mjs): из окружения приложения, иначе ~/perimeter-projects — общая папка для беты и v2 на одной машине.
  */
 export function v2Env({ baseEnv = process.env, home = homedir(), dataDir, hostPort, hubPort, version, dev = false, cliPath, platform = process.platform }) {
   // PATH — под тем же именем, что в окружении приложения (на Windows — Path), иначе в окружении ребёнка окажутся оба
@@ -126,6 +128,7 @@ export function v2Env({ baseEnv = process.env, home = homedir(), dataDir, hostPo
     PERIMETER_PROFILES_FILE: join(dataDir, 'profiles.json'),
     PERIMETER_PROFILES_DIR: join(dataDir, 'profiles'),
     PERIMETER_MODELS_FILE: join(dataDir, 'models.json'),
+    PERIMETER_PROJECTS_ROOT: baseEnv.PERIMETER_PROJECTS_ROOT ?? join(home, 'perimeter-projects'),
     PERIMETER_VERSION: version,
     ...(dev ? { PERIMETER_DEV_ORIGINS: '1' } : {}),
     ...(cliPath ? { PERIMETER_CLI_PATH: cliPath } : {}),

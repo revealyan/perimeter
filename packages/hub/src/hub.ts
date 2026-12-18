@@ -1,15 +1,19 @@
 // Хаб (срез 1, шаг 2): рукопожатие уровней 1 и 2, маршрутизация команд, подписки, снапшот и страницы —
 // без сокетов (транспорт — wss.ts). Сюда хост движков кладёт кадры потока, сюда клиенты шлют команды.
 // Спецификация — docs/design/v2/protocol-v2.md §3–§4, §7, §9, §12.
+// Проекты (этап 2, Э2-4) хаб исполняет сам — projects.ts: это не команды движка, без хоста они работают;
+// cmd:session.new { projectId } хаб дополняет папкой проекта и его дефолтами до того, как кадр уйдёт хосту.
 import {
   CLOSE_CODES, DEVICE_RIGHTS, ENVELOPE_VERSION, FEED_QUEUE_TEXT_MAX, HELLO_FEATURES, PROTOCOL_LEVEL, SERVER_FEATURES, SUBSCRIPTION_MAX,
   negotiateLevel, parseFrame, parseFrameV2, rightFor, verifyDeviceNonce,
-  type CmdHello, type DeviceRight, type SessionSummaryV2, type SessionSummaryWithQueueV2, type SubscribeMode,
+  type Cmd, type CmdHello, type DeviceRight, type SessionSummaryV2, type SessionSummaryWithQueueV2, type SubscribeMode,
 } from '@perimeter/protocol';
 import { SessionStream, type Draft, type EmitResult, type HubClient } from './stream.js';
 import type { Effect } from './projector.js';
 import type { DeviceRecord, DeviceRegistry, Pairing } from './devices.js';
 import type { AccountModels, AccountStore } from './models.js';
+import type { ProjectStore } from './projects.js';
+import { isDir } from './storage.js';
 import type { OriginKind } from './wss.js';
 
 /** Вызов рукопожатия внешнего соединения (§3.2): выдаёт транспорт при открытии сокета, один раз и AUTH_NONCE_TTL_MS. */
@@ -29,6 +33,9 @@ export interface HubConn extends HubClient {
 }
 
 export type ReplyData = { ok: true; data?: unknown } | { ok: false; code: string; message: string; data?: unknown };
+
+/** Команды проектов и хранилища — кадры уже проверены схемой (parseFrame), здесь — для чтения полей без приведений. */
+type ProjectCmd = Extract<Cmd, { type: 'cmd:project.new' | 'cmd:project.inspect' | 'cmd:project.create' | 'cmd:project.scan' | 'cmd:project.mkdir' | 'cmd:project.rename' | 'cmd:project.delete' | 'cmd:storage.set' }>;
 
 /** Реестр сессий: сводки, очереди и lastSeq знает менеджер сессий (хост), не хаб. */
 export interface SessionRegistry {
@@ -63,6 +70,8 @@ export interface HubOptions {
   models?: AccountModels;
   /** аккаунт сервера целиком (модели по умолчанию + профили из реестра установщика; перечитывается по mtime) — с ним объявляются `models` и `profiles` */
   account?: AccountStore;
+  /** проекты среды (projects.ts): с ним хаб исполняет cmd:project.* и cmd:storage.set (без хоста тоже), рассылает event:projects, а cmd:session.new { projectId } дополняет папкой проекта; нет — project.list пуст, остальное err NOT_CONFIGURED */
+  projects?: ProjectStore;
   /** отказы входа и отзывы — в журнал: внешние соединения видно по логу */
   log?: (line: string) => void;
   now?: () => number;
@@ -122,6 +131,8 @@ export class Hub {
     // реестр изменился — соединения отозванных режутся сразу (инвариант 19); спаривание — событием пульту
     o.devices?.onChange(() => this.cutRevoked());
     o.pairing?.listen((e) => this.broadcastAdmin(e));
+    // список проектов изменился (создан, переименован, удалён) — всем event:projects
+    o.projects?.listen(() => this.broadcastProjects());
   }
 
   features(): string[] { return [...new Set([...this.own, ...(this.o.features ?? [])])]; }
@@ -214,6 +225,15 @@ export class Hub {
   /** Кадр тем, кому положено администрировать (события спаривания). */
   private broadcastAdmin(frame: Record<string, unknown>): void {
     for (const c of this.conns.values()) if (this.ready.has(c.id) && this.rightsOf(c).has('admin')) c.send(frame);
+  }
+
+  /**
+   * Проекты изменились (создан, переименован, удалён) — полный список всем прошедшим рукопожатие, одной формой на
+   * обоих уровнях (projectInfoSchema общая; уровень 1 незнакомый тип отбрасывает — старое окно читает проекты из hello
+   * и ack, уровень 2 — отсюда). Изменение корня хранилища список не меняет — пульт узнает его из cmd:project.scan.
+   */
+  private broadcastProjects(): void {
+    this.broadcast({ v: ENVELOPE_VERSION, ts: this.now(), seq: 0, type: 'event:projects', projects: this.o.projects?.list() ?? [] });
   }
 
   /** Реестр изменился: соединения отозванных устройств закрываются сразу (4402, инвариант 19). */
@@ -340,13 +360,91 @@ export class Hub {
         const chunk = stream.itemPart(String(f['itemId'] ?? ''), f['part'] as 'text', typeof f['offset'] === 'number' ? f['offset'] : 0);
         return chunk ? this.ok(client, id, chunk) : this.fail(client, id, 'NOT_FOUND', 'нет элемента или у него нет такой части');
       }
+      case 'cmd:project.list':
+        // проекты — не команды движка: хаб отдаёт их и без хоста (нет хранилища — пусто, как в бете)
+        return this.ok(client, id, { projects: this.o.projects?.list() ?? [] });
+      case 'cmd:project.new':
+      case 'cmd:project.inspect':
+      case 'cmd:project.create':
+      case 'cmd:project.scan':
+      case 'cmd:project.mkdir':
+      case 'cmd:project.rename':
+      case 'cmd:project.delete':
+      case 'cmd:storage.set':
+        return this.projects(client, id, f as ProjectCmd);
       default: {
         const run = this.o.dispatch;
         if (!run) return this.no(client, id, type);
-        const r = await run(f, client);
+        // проект в cmd:session.new — папка и дефолты проекта, пока кадр не ушёл хосту (хост папки проекта не знает)
+        const framed = type === 'cmd:session.new' ? this.withProject(f) : { ok: true as const, frame: f };
+        if (!framed.ok) return this.fail(client, id, framed.code, framed.message);
+        const r = await run(framed.frame, client);
         client.send(r.ok ? ack(ts, id, r.data) : fail(ts, id, r.code, r.message.slice(0, 2000), r.data));
       }
     }
+  }
+
+  /**
+   * Команды проектов и хранилища (Э2-4): хаб исполняет сам — ответы и коды ошибок как в бете (wss.ts), чтобы старое
+   * окно уровня 1 работало без переделок. Профиль в дефолтах проекта сверяется с аккаунтом сервера (как в бете);
+   * источника профилей нет (хаб без аккаунта) — не с чем сверять.
+   */
+  private async projects(client: HubConn, id: string, c: ProjectCmd): Promise<void> {
+    const ts = this.now();
+    const store = this.o.projects;
+    if (!store) return this.fail(client, id, 'NOT_CONFIGURED', 'хранилище проектов не сконфигурировано');
+    const defaults = (q: { profile?: string; model?: string; permissionMode?: string }) => ({
+      ...(q.profile !== undefined ? { profile: q.profile } : {}),
+      ...(q.model !== undefined ? { model: q.model } : {}),
+      ...(q.permissionMode !== undefined ? { permissionMode: q.permissionMode } : {}),
+    });
+    const profile = c.type === 'cmd:project.new' || c.type === 'cmd:project.create' ? c.profile : undefined;
+    const known = profile !== undefined ? this.profileNames() : null;
+    if (known !== null && profile !== undefined && !known.includes(profile)) return this.fail(client, id, 'UNKNOWN_PROFILE', `профиля «${profile}» нет`);
+    let r: ReplyData;
+    switch (c.type) {
+      case 'cmd:project.new': r = store.newProject({ name: c.name, path: c.path, ...defaults(c) }); break;
+      case 'cmd:project.inspect': r = await store.inspect({ source: c.source, slug: c.slug, path: c.path, gitUrl: c.gitUrl }); break;
+      case 'cmd:project.create': r = await store.create({ name: c.name, source: c.source, slug: c.slug, path: c.path, gitUrl: c.gitUrl, ...defaults(c) }); break;
+      case 'cmd:project.scan': r = { ok: true, data: await store.scan() }; break;
+      case 'cmd:project.mkdir': r = store.mkdir(c.projectId); break;
+      case 'cmd:project.rename':
+        r = store.rename(c.projectId, c.name) ? { ok: true } : { ok: false, code: 'UNKNOWN_PROJECT', message: `проекта ${c.projectId} нет` };
+        break;
+      case 'cmd:project.delete':
+        r = store.remove(c.projectId) ? { ok: true } : { ok: false, code: 'UNKNOWN_PROJECT', message: `проекта ${c.projectId} нет` };
+        break;
+      case 'cmd:storage.set': r = store.setRoot(c.root); break;
+    }
+    client.send(r.ok ? ack(ts, id, r.data) : fail(ts, id, r.code, r.message.slice(0, 2000)));
+  }
+
+  /**
+   * `cmd:session.new { projectId }`: хаб знает, какой папке соответствует проект (хост — нет), — подставляет путь
+   * проекта, если клиент не прислал cwd, и дефолты проекта (аккаунт, модель, режим) к полям, которых клиент не прислал;
+   * projectId остаётся в кадре — хост хранит его в реестре (seed) и сводке сессии. Проекта нет или его папки нет —
+   * отказ до хоста (как в бете: UNKNOWN_PROJECT, CWD_NOT_FOUND). Свой cwd клиент мог указать и не существующий —
+   * это дело хоста и движка, как без проекта.
+   */
+  private withProject(f: Record<string, unknown>): { ok: true; frame: Record<string, unknown> } | { ok: false; code: string; message: string } {
+    const store = this.o.projects;
+    const projectId = f['projectId'];
+    if (!store || typeof projectId !== 'string') return { ok: true, frame: f };
+    const project = store.get(projectId);
+    if (!project) return { ok: false, code: 'UNKNOWN_PROJECT', message: `проекта ${projectId} нет` };
+    const own = typeof f['cwd'] === 'string';
+    const cwd = own ? (f['cwd'] as string) : project.path;
+    if (!own && !isDir(cwd)) return { ok: false, code: 'CWD_NOT_FOUND', message: `папки ${cwd} нет на сервере — сессию не запустить (создайте папку или поменяйте путь проекта)` };
+    const keep = (k: 'profile' | 'model' | 'permissionMode', v: string | undefined): Record<string, unknown> => (typeof f[k] !== 'string' && v !== undefined ? { [k]: v } : {});
+    return { ok: true, frame: { ...f, cwd, ...keep('profile', project.profile), ...keep('model', project.model), ...keep('permissionMode', project.permissionMode) } };
+  }
+
+  /** Имена профилей аккаунта, которые хаб знает: реестр установщика, нет — что держит реестр сессий; null — источника нет. */
+  private profileNames(): string[] | null {
+    const acc = this.o.account?.read().profiles;
+    if (acc) return acc.map((p) => p.name);
+    const reg = this.o.registry.profiles?.();
+    return reg ? reg.map((p) => String((p as { name?: unknown })['name'] ?? '')) : null;
   }
 
   /**
@@ -422,8 +520,12 @@ export class Hub {
     // профили аккаунта сервера (реестр установщика) — старому окну как в v1; нет реестра — что держит реестр сессий
     const acc1 = this.o.account?.read().profiles;
     const profiles = acc1?.length ? acc1 : this.o.registry.profiles?.();
+    // проекты — как в бете: списком, если не пуст; сведения о хранилище — когда хранилище проектов есть. Уровень 2
+    // списков в hello не получает: проекты — cmd:project.list и event:projects
+    const projects = this.o.projects?.list() ?? [];
+    const storage = this.o.projects?.storageInfo();
     client.send(level === 1
-      ? { v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:hello', server, sessions, ...(profiles?.length ? { profiles } : {}) }
+      ? { v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:hello', server, sessions, ...(profiles?.length ? { profiles } : {}), ...(projects.length ? { projects } : {}), ...(storage ? { storage } : {}) }
       : { v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:hello', server });
     if (level === 1) {
       this.catchUp(client, cmd.lastSeq ?? {});

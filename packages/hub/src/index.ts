@@ -1,5 +1,5 @@
 // Хаб — транспорт (WSS), реестр, журнал ленты и проектор (срез 1). Ядро потока — stream.ts, протокол — hub.ts,
-// канал к хосту движков — hostlink.ts.
+// канал к хосту движков — hostlink.ts, проекты среды — projects.ts (git-помощники — storage.ts).
 export { SessionStream, type HubClient, type StreamOptions, type Draft, type EmitResult } from './stream.js';
 export {
   RELEASE_API, RELEASE_REPO, assetName, checksumMatches, compareVersions, parseChecksums, pickRelease, sha256Hex, versionOfTag, versionParts,
@@ -16,3 +16,8 @@ export {
 } from './devices.js';
 export { HostLink, HostRegistry, startHub, type HostLinkOptions, type HubWithHostOptions, type HubWithHost } from './hostlink.js';
 export { AccountStore, loadModelsFile, loadProfilesFile, parseModels, parseProfiles, type AccountModels, type AccountProfile, type AccountView } from './models.js';
+export {
+  ProjectStore, defaultProjectsRoot,
+  type CreateData, type CreateQuery, type InspectData, type InspectQuery, type ProjectAction, type ProjectDefaults, type ProjectInfo, type ProjectResult, type ProjectStoreOptions, type ScanData, type ScannedProject,
+} from './projects.js';
+export { GIT_INFO_TIMEOUT_MS, ensureProjectDir, gitTail, isDir, maskUrl, realGit, type GitInfo, type GitResult, type GitRunner, type Plan, type ProjectSource } from './storage.js';

@@ -91,10 +91,17 @@ describe('v2 локально: что и с чем запускать', () => {
       PERIMETER_PROFILES_FILE: '/data/profiles.json',
       PERIMETER_PROFILES_DIR: '/data/profiles',
       PERIMETER_MODELS_FILE: '/data/models.json',
+      // хранилище проектов этого компьютера — как у локальной беты (~/perimeter-projects)
+      PERIMETER_PROJECTS_ROOT: '/home/u/perimeter-projects',
       PERIMETER_VERSION: '0.3.34',
     });
     expect(env.PERIMETER_DEV_ORIGINS).toBeUndefined();
     expect(env.PERIMETER_CLI_PATH).toBeUndefined();
+  });
+
+  it('PERIMETER_PROJECTS_ROOT из окружения приложения — как есть (общая папка проектов с бетой)', () => {
+    const own = v2Env({ baseEnv: { PATH: '/usr/bin', PERIMETER_PROJECTS_ROOT: '/srv/projects' }, home: '/home/u', dataDir: '/data', hostPort: 1, hubPort: 2, version: 'v' });
+    expect(own.PERIMETER_PROJECTS_ROOT).toBe('/srv/projects');
   });
 
   it('окружение dev: PERIMETER_DEV_ORIGINS=1 (окно с vite :5173); CLI беты — PERIMETER_CLI_PATH', () => {

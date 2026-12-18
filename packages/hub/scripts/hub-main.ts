@@ -10,13 +10,16 @@
 //   PERIMETER_DEVICES_FILE     реестр устройств (по умолчанию <данные>/devices.json, 0600)
 //   PERIMETER_MODELS_FILE      модели аккаунта для новых сессий (по умолчанию <данные>/models.json; нет файла — выбор не предлагается)
 //   PERIMETER_PROFILES_FILE    реестр профилей аккаунта (по умолчанию <данные>/profiles.json; env профилей — в <данные>/profiles/, читает хост)
+//   PERIMETER_PROJECTS_FILE    проекты среды (по умолчанию <данные>/projects.json, 0600; формат — как у беты)
+//   PERIMETER_PROJECTS_ROOT    корень хранилища проектов — куда новые проекты создаются по имени (по умолчанию ~/projects;
+//                         выбранный из пульта через cmd:storage.set переживает рестарт — он в файле проектов)
 //   PERIMETER_DEV_ORIGINS=1    пустить страницу dev-сервера пульта (http://127.0.0.1:5174, http://localhost:5174):
 //                         пульт из исходников через ssh-туннель до своих бандлов и тонкого десктопа; в продукте выключено
 // Хаб не держит движков: его рестарт (и обновление) не обрывает сессий — хост буферует поток и догоняет сам.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readHostToken } from '@perimeter/engine/src/host-token'; // серверный помощник ядра; подпуть — чтобы бандл хаба не тащил Agent SDK
-import { DeviceRegistry, FileDeviceStore } from '../src/index.js';
+import { DeviceRegistry, FileDeviceStore, ProjectStore } from '../src/index.js';
 import { startHub } from '../src/index.js';
 import { AccountStore } from '../src/models.js';
 
@@ -45,8 +48,10 @@ const devOrigins = /^(1|on|true|yes)$/i.test(env['PERIMETER_DEV_ORIGINS'] ?? '')
 
 // слушает только 127.0.0.1: снаружи — обратный прокси
 const account = new AccountStore({ modelsFile: env['PERIMETER_MODELS_FILE'] ?? join(dataDir, 'models.json'), profilesFile: env['PERIMETER_PROFILES_FILE'] ?? join(dataDir, 'profiles.json'), log });
-const hub = await startHub({ port, feedsDir: join(dataDir, 'feeds'), version, engine: { url: hostUrl, token }, devices, account, publicOrigin, devOrigins, log });
-console.log(`[hub] порт ${port} · данные ${dataDir} · хост движков ${hostUrl} · устройств ${known}`);
+// проекты среды: тот же файл, что у беты (миграция — этап 4); корень хранилища — PERIMETER_PROJECTS_ROOT, иначе ~/projects
+const projects = new ProjectStore(env['PERIMETER_PROJECTS_FILE'] ?? join(dataDir, 'projects.json'), { log });
+const hub = await startHub({ port, feedsDir: join(dataDir, 'feeds'), version, engine: { url: hostUrl, token }, devices, account, projects, publicOrigin, devOrigins, log });
+console.log(`[hub] порт ${port} · данные ${dataDir} · хост движков ${hostUrl} · устройств ${known} · проектов ${projects.list().length} (хранилище ${projects.root()})`);
 console.log(publicOrigin ? `[hub] вход снаружи: ${publicOrigin} — по ключу устройства, спаривание по QR открыто` : '[hub] вход снаружи закрыт: не задан PERIMETER_PUBLIC_ORIGIN');
 if (devOrigins) console.log('[hub] страница dev-сервера пульта (127.0.0.1:5174) пущена как локальная — PERIMETER_DEV_ORIGINS');
 

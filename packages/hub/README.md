@@ -4,10 +4,11 @@
 `packages/engine-host`): обновление и падение хаба не убивают сессии (`docs/design/v2/scope-v1.md` §2, срез 1).
 Спецификация — `docs/design/v2/protocol-v2.md`.
 
-**Состояние — срез 1, шаги 1–3 и срез 2 «Доступ»:** сервер уровня 2 на настоящих сокетах — рукопожатие, подписки,
-догон, снапшот, страницы, путь уровня 1 — канал к хосту движков (`packages/engine-host`): реестр-зеркало, применение
-записей по номеру источника, подтверждения; вход снаружи по ключу устройства, права, реестр на диске и спаривание
-по QR (13.12). Без хоста команды движка получает `dispatch`, которого дал владелец хаба.
+**Состояние — срез 1, шаги 1–3, срез 2 «Доступ» и этап 2 «проекты — сервер»:** сервер уровня 2 на настоящих сокетах —
+рукопожатие, подписки, догон, снапшот, страницы, путь уровня 1 — канал к хосту движков (`packages/engine-host`):
+реестр-зеркало, применение записей по номеру источника, подтверждения; вход снаружи по ключу устройства, права,
+реестр на диске и спаривание по QR (13.12); проекты среды — `cmd:project.*`, `event:projects`, `session.new { projectId }`
+(18.12, Э2-4). Без хоста команды движка получает `dispatch`, которого дал владелец хаба.
 
 ## Состав
 
@@ -19,10 +20,19 @@
 - `hunks.ts` — хунки как `structuredPatch` SDK (Edit — дифф, Write — весь файл).
 - `journal.ts` — `<данные>/feeds/<sessionId>.jsonl`: append, записи `e`/`u` с `iv` (id и версия элемента).
 - `hub.ts` — `Hub`: протокол без сокетов. Рукопожатие уровней, маршрутизация команд (`cmd:session.subscribe`,
-  `unsubscribe`, `snapshot.get`, `feed.page`, `feed.item`, `profile.list`, `session.list`, `ping`), текущие факты
-  после ack подписки, догон уровня 1, лимит подписок. Чужое (`cmd:message.send`, карточки, стоп, имя, панели) —
-  `dispatch` хоста; нет хоста — `err UNSUPPORTED`. Реестр сессий (`summary`, `list`, `queue`, `lastSeq`) хабу
-  даёт менеджер сессий, своего у хаба нет.
+  `unsubscribe`, `snapshot.get`, `feed.page`, `feed.item`, `profile.list`, `session.list`, `ping`, `cmd:project.*`,
+  `cmd:storage.set`), текущие факты после ack подписки, догон уровня 1, лимит подписок. Чужое (`cmd:message.send`,
+  карточки, стоп, имя, панели) — `dispatch` хоста; нет хоста — `err UNSUPPORTED`. Реестр сессий (`summary`, `list`,
+  `queue`, `lastSeq`) хабу даёт менеджер сессий, своего у хаба нет.
+- `projects.ts` — `ProjectStore`: проекты среды (этап 2, Э2-4) — файл `<данные>/projects.json` того же формата, что у
+  беты (`{ version: 1, projects: [{ id, name, path, profile?, model?, permissionMode? }], root? }`), 0600, атомарно;
+  механика `cmd:project.*` и `cmd:storage.set` перенесена из беты без изменений (ответы и коды ошибок те же):
+  список, новая запись с готовым путём, превью папки, создание (пустая / клон git / готовая), обзор, mkdir,
+  переименование, удаление; корень хранилища — `PERIMETER_PROJECTS_ROOT`, иначе `~/projects`. git — через
+  внедряемый `GitRunner`. Хаб слушает изменение списка (`listen`) и рассылает `event:projects`.
+- `storage.ts` — git-помощники проектов (из `supervisor/src/storage.ts`): `realGit` (без запросов пароля), маскировка
+  токенов в URL, проверка адреса, сведения о папке, план (create / clone / connect / conflict / missing),
+  `ensureProjectDir`.
 - `wss.ts` — `startHubServer`: WebSocket на `127.0.0.1`, Origin, вызов ключа устройства внешнему соединению,
   лимит кадра, backpressure, пульс.
 - `devices.ts` — `DeviceRegistry` (реестр устройств: `<данные>/devices.json`, 0600, атомарно; отпечаток, публичный
@@ -33,6 +43,7 @@
   команды хосту; `HostRegistry` — реестр-зеркало; `startHub` — хаб целиком. Запись `m` и список `attach` — в
   реестр-зеркало и клиентам (`Hub.sessionChanged`): новая сессия — `session.created`, изменение сведений —
   `session.updated`, очередь — `session.queue`; запись `x` — сессия удалена: реестр, журнал, `session.deleted`.
+  Опция `projects` — хранилище проектов хаба.
 
 ## Как пользоваться
 
@@ -45,6 +56,7 @@ const server = await startHubServer({
   dispatch: (frame, client) => engine(frame), // команды движка — хост; ответ {ok, data} | {ok:false, code, message}
   devOrigins: false,                         // стенд: пускать страницы с vite этой машины
   devices, pairing,                          // реестр устройств и спаривание (devices.ts); без них вход снаружи закрыт
+  projects,                                  // хранилище проектов (ProjectStore, projects.ts); без него project.list пуст
   publicOrigin: 'https://периметр.домен',    // страницы с этого адреса за прокси входят по ключу; ссылка QR — с него
   onSeq: (sessionId, seq) => {},             // реестр запоминает lastSeq
 });
@@ -61,6 +73,22 @@ server.hub.user(sessionId, 'реплика человека', { clientTag });
   команды молча игнорируются; незнакомые — тоже (как сервер v1).
 - **Подписка.** ack → догон (`feed.sync start … feed.item … end`, без дельт) → текущие факты этому клиенту
   (`session.updated`, `session.queue` — картинки числом, висящие карточки с исходным `seq`).
+- **Проекты (Э2-4).** Хаб исполняет сам — это не команды движка, без хоста работает. `cmd:project.list` →
+  `{ projects }` (без хранилища — пусто); `cmd:project.new { name, path, profile?, model?, permissionMode? }` —
+  запись с готовым путём (папки нет — создаётся); `cmd:project.inspect { source, slug? | path?, gitUrl? }` →
+  `{ path, inStorage, exists, isDir, empty, git?, plan, reason? }`; `cmd:project.create { name, source: empty | git |
+  existing, … }` → `{ project, action: created | cloned | connected, path }` (клон — до 10 минут); `cmd:project.scan`
+  → `{ storage, projects, orphans }`; `cmd:project.mkdir { projectId }` → `{ project }`; `cmd:project.rename`,
+  `cmd:project.delete { projectId }` → ack; `cmd:storage.set { root }` → `{ storage }`. Ошибки — как в бете:
+  `UNKNOWN_PROJECT`, `PROJECT_EXISTS`, `PROJECT_PATH`, `STORAGE_PATH`, `GIT_URL`, `GIT_FAILED`, `UNKNOWN_PROFILE`
+  (профиль дефолтов сверяется с аккаунтом сервера), без хранилища — `NOT_CONFIGURED`. Права — по таблице протокола
+  (`list`, `inspect` — `read`; остальное — `write`; `storage.set` — `admin`), обоим уровням. Список изменился —
+  `event:projects` (полный список, `seq: 0`) всем прошедшим рукопожатие; уровню 1 он незнаком (отбрасывает), поэтому
+  старое окно берёт проекты из `event:hello` (`projects`, если не пуст; `storage`) и из ack — как с бетой.
+  `cmd:session.new { projectId }`: хаб подставляет `cwd` проекта, если клиент не прислал, и дефолты проекта
+  (`profile`, `model`, `permissionMode`) к незаданным полям; `projectId` остаётся в кадре — хост хранит его в реестре
+  и сводке (`SessionSummaryV2.projectId`). Проекта нет — `UNKNOWN_PROJECT`, его папки нет — `CWD_NOT_FOUND` (до хоста).
+  В приложении «Этот компьютер» задаёт `PERIMETER_PROJECTS_ROOT` как бета (`~/perimeter-projects`).
 - **Доступ (§3.2–3.4).** Без Origin (`null`, `file://`, `app://`) и без метки прокси — локальный, доверие от
   транспорта, все права. Страница с localhost — только `devOrigins`. С меткой обратного прокси (`X-Perimeter-Via`,
   её ставит Caddy) — внешнее: Origin обязан быть равен `publicOrigin` (иначе `1008` до первой команды; адрес не задан —
@@ -82,7 +110,8 @@ server.hub.user(sessionId, 'реплика человека', { clientTag });
   Серверный пинг 20 с, нет pong 25 с — обрыв.
 
 ```
-npm test packages/hub        # 15 тестов ядра + 16 на настоящих сокетах + 18 доступа (ключ, права, отзыв, спаривание)
+npm test packages/hub        # 15 тестов ядра + 16 на настоящих сокетах + 18 доступа (ключ, права, отзыв, спаривание) + 12 хранилища проектов + 9 проектов в хабе
+npx tsx packages/hub/scripts/e2e-projects.ts  # два процесса из исходников (hub-main, host-main): проекты через ws — 19 проверок
 npx tsx apps/web/scripts/pair-shot.mts   # со стороны пульта: церемония спаривания через настоящий прокси с TLS — 37 проверок
 npx tsx packages/hub/scripts/e2e-pair.ts  # серверный CLI pair: ссылка и код из терминала, подтверждение, отзыв — 17 проверок
 npx tsx packages/hub/scripts/e2e-install.ts  # установщик целиком (релиз, Node, npm ci, Caddy; без systemd) — 30 проверок, ~7 минут

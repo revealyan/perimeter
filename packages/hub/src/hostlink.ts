@@ -9,6 +9,7 @@ import {
 } from '@perimeter/protocol';
 import { Hub, type Dispatch, type ReplyData, type SessionRegistry } from './hub.js';
 import { Pairing, type DeviceRegistry } from './devices.js';
+import type { ProjectStore } from './projects.js';
 import { startHubServer, type HubServer, type HubServerOptions } from './wss.js';
 import type { Draft } from './stream.js';
 
@@ -211,6 +212,8 @@ export interface HubWithHostOptions extends Omit<HubServerOptions, 'registry' | 
   link?: Partial<Omit<HostLinkOptions, 'url' | 'token' | 'version' | 'registry'>>;
   /** реестр устройств: с ним и с publicOrigin хаб пускает снаружи по ключу и спаривает по QR (срез 2 «Доступ») */
   devices?: DeviceRegistry;
+  /** проекты среды (projects.ts): хаб исполняет cmd:project.* сам и дополняет cmd:session.new { projectId } папкой проекта */
+  projects?: ProjectStore;
 }
 
 export interface HubWithHost { server: HubServer; link: HostLink; registry: HostRegistry; pairing: Pairing }
@@ -226,7 +229,7 @@ export async function startHub(o: HubWithHostOptions): Promise<HubWithHost> {
   let link: HostLink;
   const hub: Hub = new Hub({
     feedsDir: o.feedsDir, version: o.version, registry, features: o.features, now: o.now, log: o.log,
-    devices: o.devices, pairing, models: o.models, account: o.account,
+    devices: o.devices, pairing, models: o.models, account: o.account, projects: o.projects,
     onSeq: (sessionId, seq) => { registry.seqs.set(sessionId, seq); },
     dispatch: (frame, client): Promise<ReplyData> | ReplyData => link.dispatch(frame, client),
   });

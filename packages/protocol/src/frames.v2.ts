@@ -1094,6 +1094,14 @@ export const ERROR_CODES_V2 = [
   'UNSUPPORTED',      // сервер не объявил нужную возможность
   'RESYNC_NEEDED',    // догон прерван (event:feed.sync abort) — взять снапшот
   'INTERNAL',
+  // проекты (этап 2, Э2-4; коды — как в бете, их же шлёт старый supervisor)
+  'UNKNOWN_PROJECT',  // проекта с таким id нет (cmd:project.mkdir/rename/delete, cmd:session.new { projectId })
+  'PROJECT_EXISTS',   // проект с таким именем уже есть (cmd:project.create)
+  'PROJECT_PATH',     // путь проекта не абсолютный, занят файлом, другой репозиторий, нет прав создать папку
+  'STORAGE_PATH',     // путь хранилища проектов не годится (cmd:storage.set)
+  'GIT_URL',          // адрес репозитория не похож на адрес или не задан
+  'GIT_FAILED',       // git clone не удался или не уложился в 10 минут
+  'CWD_NOT_FOUND',    // папки сессии (пути проекта) нет на сервере — сессию не запустить
 ] as const;
 export type ErrorCodeV2 = typeof ERROR_CODES_V2[number];
 
