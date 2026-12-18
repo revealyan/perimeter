@@ -4,7 +4,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { EnvId, SessionView, SupervisorClient, ClientSet } from '../supervisor';
 import { envLabel, envShort, isRemote, profileLabel } from '../supervisor';
-import { LOCAL, connections, localTransport } from '../connections';
+import { LOCAL, LOCAL_V2, connections, localEntry, localTransport } from '../connections';
 import { groupOf, projectColor, waitingInfo, type GroupId } from '../lib/sessionGroups';
 import { activityText } from '../lib/activity';
 import { compactingText } from '../lib/compactLine';
@@ -197,7 +197,8 @@ function SessionRow({ s, client, env, showEnv, active, onSelect, onTransfer, gro
 /** Строка «среда без связи»: что случилось и «запустить» / «повторить». */
 function EnvOffline({ env, client, localSup, named, onOpenV2 }: { env: EnvId; client: SupervisorClient; localSup: string; named: boolean; onOpenV2?: (env: EnvId) => void }) {
   const ipc = typeof window !== 'undefined' ? window.perimeterIPC : undefined;
-  const who = named ? `«${envLabel(env)}»: ` : '';
+  // «Этот компьютер · v2» в строке v2 длинно — ломается на «v2» хвостом; там пишем короче
+  const who = env === LOCAL_V2 ? (named ? 'Этот компьютер: ' : '') : named ? `«${envLabel(env)}»: ` : '';
   const text = env === 'local' && localSup && localSup !== 'запущен'
     ? `${who}supervisor: ${localSup}`
     : client.status === 'connecting'
@@ -207,9 +208,9 @@ function EnvOffline({ env, client, localSup, named, onOpenV2 }: { env: EnvId; cl
   // ставится/стартует — кнопки бесполезны (и мигали рядом с ходом установки): видна только строка хода
   const busy = env === 'local' && localSupBusy(localSup);
   const canStart = env === 'local' && ipc !== undefined && localSup !== 'запущен' && !busy;
-  // сервер Perimeter v2 не ходит по протоколу беты — его показывает пульт v2 в рабочей области: тут кнопка «открыть пульт»
-  // (владелец 16.12: «клиента v2 UI не увидел в десктопе и не понял, как подключиться»)
-  if (connections.get(env)?.product === 'v2') return <div className="env-offline" role="status"><span className="dim env-off">Perimeter v2</span><button className="link-btn" onClick={() => onOpenV2?.(env)}>открыть пульт →</button></div>;
+  // сервер Perimeter v2 — и «этот компьютер» на v2 — не ходит по протоколу беты: его показывает пульт v2 в рабочей
+  // области, тут кнопка «открыть пульт» (владелец 16.12: «клиента v2 UI не увидел в десктопе и не понял, как подключиться»)
+  if (connections.get(env)?.product === 'v2') return <div className="env-offline" role="status"><span className="dim env-off" data-tip={text}>{who}Perimeter v2</span><button className="link-btn" onClick={() => onOpenV2?.(env)}>открыть пульт →</button></div>;
   return (
     <div className="env-offline" role="status">
       {/* текст переносится: ход установки длинный («… · 45 из 153 МБ») */}
@@ -449,7 +450,7 @@ export function Sidebar({ clients, envs, activeEnv, localSup, onSelect, onCreate
             <Icon name="chevronRight" size={14} className="dim" />
           </button>
         )}
-        {connections.get(LOCAL)?.enabled === false && (
+        {localEntry()?.enabled === false && (
           <div className="env-head off env-disabled">
             <Icon name="laptop" />
             <span className="env-name">Этот компьютер</span>

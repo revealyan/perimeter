@@ -1,0 +1,134 @@
+// «Этот компьютер» на v2 в окне (Э2-3): пульт v2 в рабочей области для локального хаба (адрес из вида V2Local, свой
+// раздел хранения, статус в шапке вместо ssh), пока хост и хаб не запущены — статус и «Запустить»; сайдбар — строка v2
+// с «открыть пульт →»; настройки — выбор «бета / v2» (только с мостом) и страница локальной v2; окно само запускает v2.
+// Рендер в строку (эффекты не выполняются — webview без is-ready, как в первый кадр).
+import { renderToString } from 'react-dom/server';
+import type { ReactNode } from 'react';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+
+type View = { status: string; wsUrl: string | null; hostPort: number | null; hubPort: number | null; version: string | null };
+const running: View = { status: 'запущен · ws://127.0.0.1:8792', wsUrl: 'ws://127.0.0.1:8792', hostPort: 8791, hubPort: 8792, version: '0.3.34' };
+
+const mem = new Map<string, string>([['perimeter:dev-connections', '[]']]);
+const w = { perimeterIPC: undefined as unknown };
+beforeAll(() => {
+  vi.stubGlobal('window', w);
+  vi.stubGlobal('localStorage', { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => { mem.set(k, v); }, removeItem: (k: string) => { mem.delete(k); } });
+});
+
+const localV2 = { id: 'local-v2', name: 'Этот компьютер · v2', kind: 'local' as const, product: 'v2' as const, enabled: true, wsUrl: 'ws://127.0.0.1:8792', status: 'запущен · ws://127.0.0.1:8792', version: '0.3.34' };
+const vps = { id: 'c-v2', name: 'Полигон', kind: 'vps' as const, enabled: true, host: '185.119.17.62', user: 'root', wsUrl: 'ws://127.0.0.1:8801', product: 'v2' as const, status: 'подключён' };
+const withIpc = <T,>(ipc: unknown, fn: () => T): T => { w.perimeterIPC = ipc; try { return fn(); } finally { w.perimeterIPC = undefined; } };
+const html = (node: ReactNode): string => renderToString(node);
+
+describe('пульт v2 для «этого компьютера»', () => {
+  it('запущен: webview на локальном хабе (server — имя записи), раздел persist:v2-local-v2, в шапке — статус V2Local вместо ssh', async () => {
+    const { V2Console } = await import('./V2Console');
+    const out = withIpc({ startV2Local: async () => running }, () => html(<V2Console conn={localV2 as never} envs={[vps as never, localV2 as never]} onSelectEnv={() => undefined} onSettings={() => undefined} onGeneral={() => undefined} />));
+    const src = `app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8792&server=${encodeURIComponent('Этот компьютер · v2')}`;
+    expect(out).toContain(`src="${src.replace(/&/g, '&amp;')}"`);
+    expect(out).toContain('partition="persist:v2-local-v2"');
+    expect(out).toContain('Perimeter v2 · <!-- -->запущен · ws://127.0.0.1:8792');
+    expect(out).not.toContain('ssh');
+    // селектор сред: у «этого компьютера» имя уже с «· v2» — без второго суффикса; у сервера v2 — «· v2»
+    expect(out).toContain('<option value="local-v2" selected="">Этот компьютер · v2</option>');
+    expect(out).toContain('<option value="c-v2">Полигон · v2</option>');
+    expect(out).not.toContain('v2 · v2');
+    expect(out).not.toContain('Запустить');
+    expect(out).toContain('Открываю пульт');
+    expect(out).not.toContain('В браузере'); // локальному пульту нет публичного адреса
+    expect(out).toContain('Настройки этого компьютера: бета / v2');
+  });
+
+  it('не запущен: без webview — статус и «Запустить»; запускается (адрес уже есть) — адрес и «откроется сам», без webview и кнопки; упал — то же с кнопкой', async () => {
+    const { V2Console } = await import('./V2Console');
+    const ipc = { startV2Local: async () => running };
+    const props = { envs: [localV2 as never], onSelectEnv: () => undefined, onGeneral: () => undefined };
+    const down = withIpc(ipc, () => html(<V2Console conn={{ ...localV2, wsUrl: null, status: 'не запущен: хост не поднялся за 30 с' } as never} onSettings={() => undefined} {...props} />));
+    expect(down).not.toContain('<webview');
+    expect(down).toContain('Perimeter v2 · <!-- -->не запущен: хост не поднялся за 30 с');
+    expect(down).toContain('Хост и хаб на этом компьютере не запущены');
+    expect(down).toMatch(/<button class="btn primary">Запустить<\/button>/);
+    const starting = withIpc(ipc, () => html(<V2Console conn={{ ...localV2, status: 'запускается…' } as never} onSettings={() => undefined} {...props} />));
+    expect(starting).not.toContain('<webview'); // пульт открывается только при «запущен» — иначе его первая попытка соединения пропадёт
+    expect(starting).toContain('Perimeter v2 · <!-- -->запускается…');
+    expect(starting).toContain('<p class="dim mono">ws://127.0.0.1:8792</p>');
+    expect(starting).toContain('Хост и хаб на этом компьютере запускаются — пульт откроется здесь сам.');
+    expect(starting).not.toContain('Запустить');
+    const crashed = withIpc(ipc, () => html(<V2Console conn={{ ...localV2, status: 'упал (код 1): Error: boom' } as never} onSettings={() => undefined} {...props} />));
+    expect(crashed).not.toContain('<webview');
+    expect(crashed).toContain('Perimeter v2 · <!-- -->упал (код 1): Error: boom');
+    expect(crashed).toContain('перезапускаю сам');
+    expect(crashed).toMatch(/<button class="btn primary">Запустить<\/button>/);
+    // остановлен — как «не запущен»: адреса нет
+    const stopped = withIpc(ipc, () => html(<V2Console conn={{ ...localV2, wsUrl: null, status: 'остановлен' } as never} onSettings={() => undefined} {...props} />));
+    expect(stopped).not.toContain('<webview');
+    expect(stopped).toContain('>Запустить</button>');
+    // без моста (стенд): заглушка, кнопки нет
+    const noIpc = html(<V2Console conn={localV2 as never} onSettings={() => undefined} {...props} />);
+    expect(noIpc).toContain('на стенде его нет');
+    expect(noIpc).not.toContain('<webview');
+    expect(noIpc).not.toContain('Запустить');
+  });
+
+  it('сайдбар: строка v2 («Perimeter v2» + «открыть пульт →») — и для локального; «выключен» — по записи локальной среды; окно само запускает v2', async () => {
+    const fs = await import('node:fs');
+    const sidebar = fs.readFileSync(new URL('./Sidebar.tsx', import.meta.url), 'utf8');
+    expect(sidebar).toContain("if (connections.get(env)?.product === 'v2') return");
+    expect(sidebar).toContain('открыть пульт →');
+    expect(sidebar).toContain('localEntry()?.enabled === false');
+    const app = fs.readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+    expect(app).toContain("const localV2On = connections.get(LOCAL_V2)?.enabled === true;");
+    expect(app).toContain('if (localV2On) void window.perimeterIPC?.startV2Local?.().catch(() => undefined);');
+    expect(app).toContain("if (c.enabled && c.product !== 'v2') cl.ensureConnected(); else cl.close();");
+    expect(app).toContain("cl.setUrl(c.wsUrl ?? '')");
+    const conns = fs.readFileSync(new URL('../connections.ts', import.meta.url), 'utf8');
+    expect(conns).toContain("export function isRemote(id: string): boolean {\n  return id !== LOCAL && id !== LOCAL_V2;");
+  });
+});
+
+describe('настройки: «Этот компьютер: бета / v2»', () => {
+  it('переключатель — только с мостом: выбранное по localStorage, бета по умолчанию; без моста — ничего', async () => {
+    const { LocalProductPicker } = await import('./settings/ConnForm');
+    expect(html(<LocalProductPicker />)).toBe('');
+    const beta = withIpc({ startV2Local: async () => running }, () => html(<LocalProductPicker />));
+    expect(beta).toContain('data-local-product="beta"');
+    expect(beta).toMatch(/role="radio"[^>]*aria-checked="true"[^>]*>бета<\/button>/);
+    expect(beta).toMatch(/role="radio"[^>]*aria-checked="false"[^>]*>Perimeter v2<\/button>/);
+    expect(beta).toContain('supervisor беты: панели, проекты, переезд');
+    mem.set('perimeter:local-product', 'v2');
+    const v2 = withIpc({ startV2Local: async () => running }, () => html(<LocalProductPicker />));
+    expect(v2).toContain('data-local-product="v2"');
+    expect(v2).toMatch(/role="radio"[^>]*aria-checked="false"[^>]*>бета<\/button>/);
+    expect(v2).toMatch(/role="radio"[^>]*aria-checked="true"[^>]*>Perimeter v2<\/button>/);
+    expect(v2).toContain('панелей и проектов беты там пока нет');
+    mem.set('perimeter:local-product', 'beta');
+  });
+
+  it('страница локальной v2: включение, статус из main, запуск / перезапуск / остановить, «Открыть пульт»; карточка списка — статус v2', async () => {
+    const { LocalV2Link } = await import('./settings/ConnForm');
+    const fs = await import('node:fs');
+    const on = withIpc({ startV2Local: async () => running, stopV2Local: async () => running }, () => html(<LocalV2Link conn={localV2 as never} onOpenConsole={() => undefined} />));
+    expect(on).toContain('Запускать Perimeter v2 на этом компьютере вместе с приложением');
+    expect(on).toContain('ok-text');
+    expect(on).toContain('запущен · ws://127.0.0.1:8792');
+    expect(on).toContain('версия <!-- -->0.3.34');
+    expect(on).toContain('<span class="mono">ws://127.0.0.1:8792</span>');
+    expect(on).not.toContain('>Запустить</button>');
+    expect(on).toMatch(/<button class="btn sm"[^>]*>Перезапустить<\/button>/);
+    expect(on).toMatch(/<button class="btn sm"[^>]*>Остановить<\/button>/);
+    expect(on).toContain('Открыть пульт');
+    const down = withIpc({ startV2Local: async () => running }, () => html(<LocalV2Link conn={{ ...localV2, wsUrl: null, status: 'не запущен' } as never} />));
+    expect(down).toContain('warn-text');
+    expect(down).toMatch(/<button class="btn sm primary"[^>]*>Запустить<\/button>/);
+    expect(down).toMatch(/<button class="btn sm" disabled=""[^>]*>Перезапустить<\/button>/);
+    expect(down).toMatch(/<button class="btn sm" disabled=""[^>]*>Остановить<\/button>/);
+    expect(down).not.toContain('Открыть пульт');
+    // страница серверов: локальная v2 — своя страница (не серверная с ssh); бета — как раньше с переключателем
+    const page = fs.readFileSync(new URL('./settings/ServersSettings.tsx', import.meta.url), 'utf8');
+    expect(page).toContain("sel.kind === 'local' && sel.product === 'v2'");
+    expect(page).toContain('<LocalV2Detail');
+    expect(page).toContain("`Perimeter v2 · ${c.status ?? 'не запущен'}`");
+    expect(page).toContain(": 'локально · без портов'");
+  });
+});

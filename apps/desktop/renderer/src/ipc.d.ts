@@ -78,6 +78,8 @@ declare global {
     /** http://127.0.0.1:<localPort> */
     url: string;
   }
+  /** Локальная среда v2 (main/v2-local.mjs): статус строкой («не запущен», «запускается…», «запущен · ws://…», «остановлен», «упал (код N): …», «не запущен: …») и адрес хаба (null — не запущен). */
+  type PerimeterV2LocalView = { status: string; wsUrl: string | null; hostPort: number | null; hubPort: number | null; version: string | null };
 
   interface Window {
     perimeterIPC?: {
@@ -91,6 +93,15 @@ declare global {
       stopLocalSupervisor(): Promise<string>;
       /** статус локального supervisor'а (запускается…/запущен/упал…); резолвится текущим */
       onLocalSupervisorStatus(cb: (status: string) => void): Promise<string>;
+      // ─── локальная среда v2 («Этот компьютер» на v2, Э2-2) ───
+      /** текущий вид { status, wsUrl, hostPort, hubPort, version } */
+      v2LocalStatus?(): Promise<PerimeterV2LocalView>;
+      /** запустить хост и хаб (один запуск за раз; промис — до запуска хаба или отказа), статус дальше — событием */
+      startV2Local?(): Promise<PerimeterV2LocalView>;
+      /** остановить оба процесса (и отменить идущий запуск) */
+      stopV2Local?(): Promise<PerimeterV2LocalView>;
+      /** вид при каждом изменении; резолвится текущим */
+      onV2LocalStatus?(cb: (view: PerimeterV2LocalView) => void): Promise<PerimeterV2LocalView>;
       /** нативный выбор папки на этой машине; null — отменили */
       pickFolder(): Promise<string | null>;
       pathExists(p: string): Promise<boolean>;

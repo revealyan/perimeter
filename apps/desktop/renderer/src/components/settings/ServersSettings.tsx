@@ -12,7 +12,7 @@ import { ServerDetailV2 } from './ServerDetailV2';
 import { ServerKeys } from '../ServerKeys';
 import { Button } from '../ds/kit';
 import { Icon, type IconName } from '../Icon';
-import { ConnForm, LocalLink, TransportPicker, ipcError } from './ConnForm';
+import { ConnForm, LocalLink, LocalV2Link, TransportPicker, ipcError } from './ConnForm';
 
 const FEAT_ICON: Record<FeatureId, IconName> = { git: 'gitBranch', terminal: 'terminal', browser: 'globe', docker: 'binary' };
 /** короткая подпись строки возможности (полная — в подсказке) */
@@ -326,6 +326,19 @@ export function NewServer({ onDone, onCancel, onAccounts, onOpenConsole }: { onD
 
 // ─── выбранный сервер: версия, возможности, ключи, действия ────────────────
 
+/** «Этот компьютер» на v2 (Э2-3): не сервер — ни ssh, ни установщика; статус хоста и хаба из main, продукт, «Открыть пульт». */
+function LocalV2Detail({ conn, onOpenConsole }: { conn: Conn; onOpenConsole?: () => void }) {
+  return (
+    <div className="sv-detail sv2" aria-label={conn.name}>
+      <div className="sv-detail-head">
+        <h3>{conn.name} <span className="ui-pill">v2</span></h3>
+        <span className="dim mono sv-addr">{conn.wsUrl ?? 'хаб не запущен'}</span>
+      </div>
+      <LocalV2Link conn={conn} {...(onOpenConsole ? { onOpenConsole } : {})} />
+    </div>
+  );
+}
+
 /**
  * Подключение удалили из настроек: в селекторе и карточках остаётся первый из оставшихся серверов (он же —
  * «Этот компьютер», если VPS был последним), пусто — форма нового.
@@ -403,7 +416,7 @@ function ServerDetail({ conn, client, st, onRefresh, onMigrate, onAccounts, onRe
     return confirm === kind ? `Всё равно: ${text.charAt(0).toLowerCase()}${text.slice(1)}` : text;
   };
   const version = st?.running || st?.current;
-  const addr = conn.kind === 'vps' ? [conn.host, conn.user, 'perimeter.service'].filter(Boolean).join(' · ') : conn.wsUrl;
+  const addr = conn.kind === 'vps' ? [conn.host, conn.user, 'perimeter.service'].filter(Boolean).join(' · ') : conn.wsUrl ?? '';
 
   return (
     <div className="sv-detail" aria-label={conn.name}>
@@ -548,7 +561,9 @@ export function ServersSettings({ clients, conns, selected, onSelect, onMigrate,
               ? c.product === 'v2'
                 ? `${ssh === 'подключён' ? 'ssh ✓' : ssh ? `ssh ${ssh}` : 'ssh'} · Perimeter v2${c.publicDomain ? ` · ${c.publicDomain}` : ''}`
                 : `${ssh === 'подключён' ? 'ssh ✓' : ssh ? `ssh ${ssh}` : 'ssh'} · supervisor ${st?.running ?? st?.current ?? (ipcM?.serverStatus ? '…' : cl.serverVersion ?? '—')}`
-              : `локально · ${portOf(c.wsUrl)}`;
+              : c.product === 'v2'
+                ? `Perimeter v2 · ${c.status ?? 'не запущен'}`
+                : portOf(c.wsUrl ?? '').length > 1 ? `локально · ${portOf(c.wsUrl ?? '')}` : 'локально · без портов';
             return (
               <button key={c.id} type="button" role="option" aria-selected={on} className={`sv-card ${on ? 'on' : ''} ${live ? '' : 'off'}`} onClick={() => onSelect(c.id)}>
                 <span className="sv-card-head">
@@ -568,9 +583,11 @@ export function ServersSettings({ clients, conns, selected, onSelect, onMigrate,
           })}
           <button type="button" className="sv-card sv-card-add" onClick={() => onSelect('new')}><Icon name="plus" size={16} /> Подключить сервер</button>
         </div>
-        {sel.product === 'v2'
-          ? <ServerDetailV2 key={sel.id} conn={sel} onRefresh={() => void refresh(sel.id)} onRemoved={() => onSelect(nextServerAfterRemove(list.filter((c) => c.id !== sel.id)))} onOpenConsole={onOpenConsole} />
-          : <ServerDetail key={sel.id} conn={sel} client={clients.get(sel.id)} st={sts[sel.id] ?? null} onRefresh={() => void refresh(sel.id)} onMigrate={() => onMigrate(sel.id)} onAccounts={() => onAccounts(sel.id)} onRemoved={() => onSelect(nextServerAfterRemove(list.filter((c) => c.id !== sel.id)))} />}
+        {sel.kind === 'local' && sel.product === 'v2'
+          ? <LocalV2Detail key={sel.id} conn={sel} {...(onOpenConsole ? { onOpenConsole: () => onOpenConsole(sel.id) } : {})} />
+          : sel.product === 'v2'
+            ? <ServerDetailV2 key={sel.id} conn={sel} onRefresh={() => void refresh(sel.id)} onRemoved={() => onSelect(nextServerAfterRemove(list.filter((c) => c.id !== sel.id)))} onOpenConsole={onOpenConsole} />
+            : <ServerDetail key={sel.id} conn={sel} client={clients.get(sel.id)} st={sts[sel.id] ?? null} onRefresh={() => void refresh(sel.id)} onMigrate={() => onMigrate(sel.id)} onAccounts={() => onAccounts(sel.id)} onRemoved={() => onSelect(nextServerAfterRemove(list.filter((c) => c.id !== sel.id)))} />}
       </div>
     </div>
   );

@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react';
 import type { ClientSet, EnvId } from '../../supervisor';
 import { envLabel } from '../../supervisor';
-import { connections } from '../../connections';
+import { connections, localEntry } from '../../connections';
 import { Icon, type IconName } from '../Icon';
 import { ServersSettings } from './ServersSettings';
 import { GeneralSettings } from './GeneralSettings';
@@ -43,7 +43,10 @@ export function SettingsPage({ clients, initial, composerStyle, onComposerStyle,
   const list = [...connections.list.filter((c) => c.kind === 'vps'), ...connections.list.filter((c) => c.kind === 'local')];
   const [tab, setTab] = useState<Tab>(() => (typeof initial === 'string' && isTab(initial) ? initial : initial ? 'servers' : 'general'));
   /** сервер в селекторе шапки; «Серверы» — та же выборка, 'new' — новый сервер */
-  const [env, setEnv] = useState<EnvId | 'new'>(initial === 'add' ? 'new' : typeof initial === 'string' && list.some((c) => c.id === initial) ? initial : list[0]?.id ?? 'new');
+  const [envSel, setEnv] = useState<EnvId | 'new'>(initial === 'add' ? 'new' : typeof initial === 'string' && list.some((c) => c.id === initial) ? initial : list[0]?.id ?? 'new');
+  // выбранной записи больше нет («этот компьютер» переключили с v2 на бету — id сменился, local-v2 → local): показываем
+  // локальную запись, а не форму нового сервера
+  const env: EnvId | 'new' = envSel !== 'new' && !list.some((c) => c.id === envSel) ? (localEntry()?.id ?? envSel) : envSel;
   const selConn = list.find((c) => c.id === env);
   // Esc в мастере «Новый сервер» — назад к списку серверов, а не из настроек целиком. Слушаем document: App слушает
   // окно (позже) и по preventDefault видит, что Esc уже разобран

@@ -1,7 +1,7 @@
 // Форма подключения к серверу (ssh) и строка локального компьютера — из настроек (страница «Серверы»).
 import { useState } from 'react';
 import type { EnvId } from '../../supervisor';
-import { connections, ipc, localTransport, type Conn, type ConnInput, type Transport } from '../../connections';
+import { connections, ipc, localProduct, localTransport, type Conn, type ConnInput, type LocalProduct, type Transport } from '../../connections';
 import { Icon } from '../Icon';
 
 /** Ошибка из моста Electron приходит с префиксом «Error invoking remote method …: Error: » — показываем суть. */
@@ -176,6 +176,7 @@ export function LocalLink({ conn }: { conn: Conn }) {
         <input type="checkbox" checked={conn.enabled} onChange={(e) => connections.setLocalEnabled(e.target.checked)} />
         <span>Запускать supervisor на этом компьютере вместе с приложением</span>
       </label>
+      <LocalProductPicker />
       <TransportPicker conn={conn} />
       <div className="dim acct-note">{conn.transport === 'stdio' ? 'Канал' : 'Адрес'}: <span className="mono">{conn.wsUrl}</span>{conn.status ? ` · ${conn.status}` : ''}</div>
       {ipcM && conn.enabled && (
@@ -183,6 +184,83 @@ export function LocalLink({ conn }: { conn: Conn }) {
           <button className="btn sm" onClick={() => void (async () => { await ipcM.stopLocalSupervisor(); await ipcM.startLocalSupervisor(localTransport()); })()}>Перезапустить</button>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * «Этот компьютер»: бета (supervisor — панели, проекты, переезд) или Perimeter v2 (хост движков и хаб — процессы
+ * приложения, сессии — в пульте v2 рабочей области; инструментов беты в пульте пока нет, поэтому по умолчанию бета).
+ * Переключение останавливает одно и запускает другое (connections.setLocalProduct). Только с мостом: на стенде без
+ * Electron и в старом приложении выбора нет.
+ */
+export function LocalProductPicker() {
+  const ipcM = window.perimeterIPC;
+  const [err, setErr] = useState('');
+  if (!ipcM?.startV2Local) return null;
+  const cur = localProduct();
+  const set = (p: LocalProduct) => {
+    setErr('');
+    try { connections.setLocalProduct(p); } catch (e) { setErr(ipcError(e)); }
+  };
+  const hint = cur === 'v2'
+    ? 'хост движков и хаб — процессы этого приложения, сессии — в пульте v2 (рабочая область); панелей и проектов беты там пока нет'
+    : 'supervisor беты: панели, проекты, переезд — как раньше';
+  return (
+    <div className="conn-transport conn-product" data-local-product={cur}>
+      <div className="conn-transport-row">
+        <span className="dim">Этот компьютер</span>
+        <div className="seg env-seg" role="radiogroup" aria-label="Что запустить на этом компьютере">
+          <button type="button" role="radio" aria-checked={cur === 'beta'} className={cur === 'beta' ? 'on' : ''} onClick={() => set('beta')}>бета</button>
+          <button type="button" role="radio" aria-checked={cur === 'v2'} className={cur === 'v2' ? 'on' : ''} onClick={() => set('v2')}>Perimeter v2</button>
+        </div>
+      </div>
+      <div className="dim acct-note">{hint}</div>
+      {err && <div className="err-text acct-note" role="alert">{err}</div>}
+    </div>
+  );
+}
+
+/** «Этот компьютер» на v2 в настройках: включение, продукт, статус хоста и хаба (из main), запуск / остановка / перезапуск, «Открыть пульт». */
+export function LocalV2Link({ conn, onOpenConsole }: { conn: Conn; onOpenConsole?: () => void }) {
+  const ipcM = window.perimeterIPC;
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const status = conn.status ?? 'не запущен';
+  const running = status.startsWith('запущен');
+  const starting = status.startsWith('запускается');
+  const run = async (what: 'start' | 'stop' | 'restart') => {
+    setBusy(true);
+    setErr('');
+    try {
+      if (what === 'start') await ipcM?.startV2Local?.();
+      else if (what === 'stop') await ipcM?.stopV2Local?.();
+      else { await ipcM?.stopV2Local?.(); await ipcM?.startV2Local?.(); }
+    } catch (e) { setErr(ipcError(e)); } finally { setBusy(false); }
+  };
+  return (
+    <div className="conn-form">
+      <label className="acct-row acct-check">
+        <input type="checkbox" checked={conn.enabled} onChange={(e) => connections.setLocalEnabled(e.target.checked)} />
+        <span>Запускать Perimeter v2 на этом компьютере вместе с приложением</span>
+      </label>
+      <LocalProductPicker />
+      <div className={`acct-note ${running ? 'ok-text' : 'warn-text'}`} role="status">Статус: <span className="mono">{status}</span>{conn.version ? <span className="dim"> · версия {conn.version}</span> : null}</div>
+      {conn.wsUrl && <div className="dim acct-note">Хаб: <span className="mono">{conn.wsUrl}</span> — пульт в рабочей области подключается к нему сам</div>}
+      <div className="dim acct-note">
+        Хост движков и хаб — дочерние процессы приложения: данные в папке профиля (<span className="mono">perimeter-v2</span>), порты 8791/8792
+        (заняты — соседние свободные). Аккаунт для сессий — вход <span className="mono">claude</span> этого компьютера и профили «Аккаунты и модели»
+        (передаются в данные v2 при каждом запуске). Упавший процесс перезапускается сам.
+      </div>
+      {ipcM?.startV2Local && conn.enabled && (
+        <div className="conn-form-actions">
+          {!running && !starting && <button className="btn sm primary" disabled={busy} onClick={() => void run('start')}>Запустить</button>}
+          <button className="btn sm" disabled={busy || !running} onClick={() => void run('restart')}>Перезапустить</button>
+          <button className="btn sm" disabled={busy || !(conn.wsUrl || starting)} onClick={() => void run('stop')}>Остановить</button>
+          {onOpenConsole && <><span className="spacer" /><button className="btn sm" onClick={onOpenConsole}><Icon name="appWindow" size={12} /> Открыть пульт</button></>}
+        </div>
+      )}
+      {err && <div className="err-text acct-note" role="alert">{err}</div>}
     </div>
   );
 }

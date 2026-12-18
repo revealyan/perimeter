@@ -18,7 +18,7 @@ import { PendingBar } from './components/Ask';
 import { TooltipLayer } from './components/ui';
 import { ClientSet, envLabel, envShort, loadActiveEnv, type EnvId } from './supervisor';
 import { undoTransfer } from './lib/transferModel';
-import { LOCAL, connections, localTransport } from './connections';
+import { LOCAL, LOCAL_V2, connections, localTransport } from './connections';
 import { AUTO_POLL_MS, ports } from './ports';
 import { answerHotkey, clampRect, normalizePanelState, panelHotkey, toggleTab, type PanelState, type PanelTab } from './lib/panelLayout';
 import { extractPlan, fileChanges } from './lib/feedModel';
@@ -252,8 +252,9 @@ export default function App() {
   useEffect(() => {
     for (const c of connections.list) {
       const cl = clients.get(c.id);
-      cl.setUrl(c.wsUrl);
-      // сервер Perimeter v2 говорит по протоколу v2 — его показывает пульт v2 (V2Console), клиент беты не подключаем
+      // сервер Perimeter v2 и «Этот компьютер» на v2 говорят по протоколу v2 — их показывает пульт v2 (V2Console),
+      // клиент беты не подключаем (адрес хаба локальной v2 может ещё не прийти — null)
+      cl.setUrl(c.wsUrl ?? '');
       if (c.enabled && c.product !== 'v2') cl.ensureConnected(); else cl.close();
     }
     for (const id of clients.ids()) if (!connections.get(id)) clients.drop(id);
@@ -264,6 +265,11 @@ export default function App() {
   useEffect(() => {
     if (localOn) void window.perimeterIPC?.startLocalSupervisor(localTransport()).catch(() => undefined);
   }, [localOn]);
+  // локальная v2 — то же: main при старте ничего не запускает; повторный вызов безопасен (один запуск за раз)
+  const localV2On = connections.get(LOCAL_V2)?.enabled === true;
+  useEffect(() => {
+    if (localV2On) void window.perimeterIPC?.startV2Local?.().catch(() => undefined);
+  }, [localV2On]);
   useEffect(() => () => { for (const c of clients.all()) c.close(); }, [clients]);
 
   useEffect(() => {
@@ -277,7 +283,8 @@ export default function App() {
   }, []);
 
   const active = client.activeId ? client.sessions.get(client.activeId) : undefined;
-  // выбран сервер Perimeter v2: рабочая область — пульт v2 (тот же, что на телефоне) через туннель подключения
+  // выбран сервер Perimeter v2 или «Этот компьютер» на v2 (запись local-v2 в списке, когда выбран продукт «v2»): рабочая
+  // область — пульт v2 (тот же, что на телефоне): сервер — через туннель подключения, свой компьютер — хаб из main
   const v2Conn = showNotes === false && showSettings === false ? connections.list.find((c) => c.id === activeEnv && c.product === 'v2') : undefined;
   const modal = showSettings !== false || syncEnv !== null || newProject !== null;
   useEffect(() => { setSelectedFile(null); }, [active?.id]);
@@ -510,6 +517,7 @@ export default function App() {
           {statusBar}
         </div>
       ) : v2Conn ? (
+        // «Сервер» — настройки этого подключения: для сервера v2 — его страница (ssh), для «этого компьютера» — локальная среда (бета / v2)
         <V2Console key={v2Conn.id} conn={v2Conn} envs={enabled.map((id) => connections.get(id)).filter((c): c is NonNullable<typeof c> => Boolean(c))} onSelectEnv={setActiveEnv} onSettings={() => setShowSettings(v2Conn.id)} onGeneral={() => setShowSettings(true)} />
       ) : (
       <div className={`work ${panel.open && !full && panel.dock !== 'floating' ? `with-${panel.dock}` : ''}`} ref={workRef}>

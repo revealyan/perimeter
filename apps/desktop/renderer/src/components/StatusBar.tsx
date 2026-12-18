@@ -13,6 +13,8 @@ import { updateBadge } from '../lib/updateModel';
 import { useUpdate } from '../lib/useUpdate';
 import { NotificationBell } from './NotificationBell';
 import type { PanelTab } from '../lib/panelLayout';
+import { connections } from '../connections';
+import { v2LocalRunning } from './V2Console';
 import { Icon } from './Icon';
 
 export function StatusBar({ client, session, tunnel, onTab, onSettings, onNotes }: {
@@ -26,6 +28,10 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings, onNotes 
 }) {
   const live = client.status === 'live';
   const env = client.environment;
+  // «этот компьютер» на v2: клиент беты к нему не подключается — «на связи» значит хост и хаб запущены (V2Local)
+  const v2Local = connections.get(env)?.kind === 'local' && connections.get(env)?.product === 'v2' ? connections.get(env) : undefined;
+  const v2On = v2Local !== undefined && v2LocalRunning(v2Local);
+  const onAir = v2Local !== undefined ? v2On : live;
   // проброшенные порты подключения — как «Ports» в строке статуса VS Code
   const [, setPt] = useState(0);
   useEffect(() => { ports.start(); return ports.subscribe(() => setPt((t) => t + 1)); }, []);
@@ -58,8 +64,11 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings, onNotes 
   const ch = session ? changesTotal(fileChanges(session.items)) : null;
   const cost = session ? sessionCost(session) : undefined;
   const ipc = typeof window !== 'undefined' && window.perimeterIPC !== undefined;
-  // канал до supervisor: на VPS — ssh-туннель приложения; без Electron (браузер) — прямой адрес
-  const channel = env === 'local'
+  // канал до supervisor: на VPS — ssh-туннель приложения; без Electron (браузер) — прямой адрес;
+  // «этот компьютер» на v2 — статус хоста и хаба из main (не ssh и не клиент беты)
+  const channel = v2Local !== undefined
+    ? <span className={v2On ? 'ok-text' : 'warn-text'} data-tip="Perimeter v2 на этом компьютере: хост движков и хаб — процессы приложения">{`Perimeter v2 · ${v2Local.status ?? 'не запущен'}`}</span>
+    : env === 'local'
     ? <span className="dim" data-tip={client.url}>локально</span>
     : !ipc
       ? <span className="dim" data-tip={`Прямое подключение без туннеля: ${client.url}`}>напрямую</span>
@@ -71,8 +80,8 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings, onNotes 
     <footer className="statusbar mono" role="status">
       {/* середина сжимается и режется, правая группа (обновление, уведомления, настройки) — видна всегда */}
       <div className="sb-main">
-      <span className={`sb-env ${live ? '' : 'off'}`} data-tip={live ? `Подключено к «${envLabel(env)}»` : client.status === 'connecting' ? 'Подключаемся…' : 'Нет связи — переподключаемся'}>
-        <span className={`dot dot-${live ? 'green' : client.status === 'connecting' ? 'yellow' : 'red'}`} />
+      <span className={`sb-env ${onAir ? '' : 'off'}`} data-tip={v2Local !== undefined ? (v2On ? `Perimeter v2 на этом компьютере запущен · ${v2Local.wsUrl ?? ''}` : `Perimeter v2 на этом компьютере: ${v2Local.status ?? 'не запущен'}`) : live ? `Подключено к «${envLabel(env)}»` : client.status === 'connecting' ? 'Подключаемся…' : 'Нет связи — переподключаемся'}>
+        <span className={`dot dot-${onAir ? 'green' : v2Local !== undefined || client.status === 'connecting' ? 'yellow' : 'red'}`} />
         <b>{envLabel(env)}</b>
       </span>
       {channel}

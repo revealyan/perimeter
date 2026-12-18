@@ -1782,6 +1782,8 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .v2-webview { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; display: none; }
 .v2-webview.is-ready { display: flex; }
 .v2-hint { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; }
+/* статус в шапке: у «этого компьютера» — строка V2Local («упал (код N): …» длинная) — обрезается, целиком в подсказке */
+.v2bar-status { min-width: 0; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sv2-services { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .sv2-service { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: var(--fs-sm); }
 .sv2-card .ui-h { justify-content: flex-start; }
