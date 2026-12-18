@@ -140,6 +140,8 @@ try {
     // настройки в живом режиме: «Общие» — сервер и это устройство из хаба, без строк макета (запуск при входе, обновления…)
     await cdp.send('Page.navigate', { url: `http://127.0.0.1:5174/?live=${encodeURIComponent(`ws://127.0.0.1:${hubPort}`)}&view=settings&section=general` }, sessionId);
     await p.wait(() => document.querySelector('[data-live="general"]') !== null, '«Общие» в живом режиме');
+    // страница перезагружена — сервер («в работе …») придёт с event:hello нового соединения: ждём его, а не первый кадр
+    await p.wait(() => /в работе/.test(document.querySelector('[data-live="general"]')?.textContent ?? ''), 'строка сервера с временем в работе', 10_000);
     await p.ev(async () => { await document.fonts.ready; });
     const general = await p.ev(() => document.querySelector('[data-live="general"]')?.textContent ?? '');
     check('«Общие»: версия сервера, время в работе, адрес и устройство — без «Запускать при входе»', /в работе/.test(general) && /127\.0\.0\.1:5174/.test(general) && !/Запускать при входе|Обновления/.test(general), general.slice(0, 120));

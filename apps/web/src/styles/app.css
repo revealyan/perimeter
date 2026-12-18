@@ -256,3 +256,25 @@ html[data-wall="flat"] .win{background:var(--wall)}
 .pproject .lnk{font-size:13px;text-align:left}
 /* живой режим, сессий нет: подсказка в списке переносится, а не обрезается */
 .srow[data-live="no-sessions"]{white-space:normal;height:auto;line-height:1.35;padding-top:8px;padding-bottom:8px}
+/* перенос сессий (Э2-7): архивная строка внизу списка — тусклая, «→ куда» вместо модели; строка ленты «переехала из …» — как handoff (.hl) */
+.srow.archived .nm{color:var(--dim)}
+.srow.archived .evm,.prow.archived .evm{color:var(--faint)}
+.srow.archived .evm .ic{vertical-align:-2px;color:var(--dim)}
+/* диалог переноса: цели, сверка с целью, полоса прогресса, предупреждения об итогах */
+.tlist{display:flex;flex-direction:column;gap:6px;margin:12px 0 0}
+.tlist .trow{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border-radius:12px;border:1px solid var(--lineS);background:var(--surface);color:var(--fg2);font-size:14px;font-weight:500;text-align:left;cursor:pointer}
+.tlist .trow:hover{background:var(--hover)}
+.tlist .trow.on{border-color:var(--accent);color:var(--fg);background:var(--accent-soft)}
+.tlist .trow .ic{color:var(--dim)}
+.tlist .trow.on .ic{color:var(--accent)}
+.tlist .trow .r{margin-left:auto;font-size:12.5px;font-weight:400;color:var(--faint);white-space:nowrap}
+.tlist .trow:disabled{opacity:.55;cursor:default}
+.tnote{margin:12px 0 0;padding:10px 12px;border-radius:12px;background:var(--code);border:1px solid var(--line);font-size:13.5px;color:var(--fg2);line-height:1.45}
+.tnote.ok{color:var(--fg)}
+.tnote.err{color:var(--err);border-color:rgba(255,69,58,.35)}
+.tbar{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin:12px 0 0}
+.tbar i{display:block;height:100%;background:var(--accent);border-radius:3px;transition:width .15s}
+.twarn{display:flex;gap:8px;align-items:flex-start;margin:8px 0 0;padding:10px 12px;border-radius:12px;background:rgba(255,159,10,.1);border:1px solid rgba(255,159,10,.35);font-size:13.5px;color:var(--fg2);line-height:1.45}
+.twarn>.ic{width:16px;height:16px;flex:none;margin-top:2px;color:var(--warn)}
+.tdone{margin:12px 0 0;padding:12px 14px;border-radius:12px;background:var(--code);border:1px solid var(--line);font-size:14px;color:var(--fg2);line-height:1.5}
+.tdone b{color:var(--fg)}

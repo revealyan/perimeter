@@ -27,6 +27,17 @@ export interface SessionRow {
   /** сессия ждёт человека — первой строкой, вне группы */
   urgent?: boolean;
   handoff?: Handoff;
+  /** живые данные: сессия в архиве — переехала на другой сервер (внизу сайдбара с пометкой movedTo) */
+  archived?: boolean;
+  /** живые данные: метка среды, куда переехала («переехала → Полигон») */
+  movedTo?: string;
+  /** живые данные: метка среды, откуда приехала (строка в ленте «переехала из …») */
+  movedFrom?: string;
+  /** живые данные: id модели и аккаунта сессии как есть (label выше — подпись); для диалога переноса */
+  modelId?: string;
+  profileId?: string;
+  permissionMode?: string;
+  effort?: string;
 }
 
 export interface Project {
@@ -96,7 +107,13 @@ export interface FeedHandoff {
   branch: string;
 }
 
-export type FeedItem = FeedText | FeedSteps | FeedPermission | FeedHandoff;
+/** Живые данные: сессия приехала с другого сервера (movedFrom сводки) — строка в ленте. */
+export interface FeedMoved {
+  kind: 'moved';
+  from: string;
+}
+
+export type FeedItem = FeedText | FeedSteps | FeedPermission | FeedHandoff | FeedMoved;
 
 /** Виды карточек — как в палитре «Добавить карточку». */
 export type CardKind = 'file' | 'diff' | 'term' | 'globe' | 'app' | 'tasks' | 'spark' | 'info';

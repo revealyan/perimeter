@@ -25,7 +25,8 @@ describe('пульт v2 для «этого компьютера»', () => {
   it('запущен: webview на локальном хабе (server — имя записи), раздел persist:v2-local-v2, в шапке — статус V2Local вместо ssh', async () => {
     const { V2Console } = await import('./V2Console');
     const out = withIpc({ startV2Local: async () => running }, () => html(<V2Console conn={localV2 as never} envs={[vps as never, localV2 as never]} onSelectEnv={() => undefined} onSettings={() => undefined} onGeneral={() => undefined} />));
-    const src = `app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8792&server=${encodeURIComponent('Этот компьютер · v2')}`;
+    // envs: сервер v2 «Полигон» — цель переноса (Э2-7): env — метка этой среды, targets — остальные среды v2 с адресом
+    const src = `app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8792&server=${encodeURIComponent('Этот компьютер · v2')}&env=${encodeURIComponent('Этот компьютер · v2')}&targets=${encodeURIComponent(JSON.stringify([{ id: 'c-v2', name: 'Полигон', wsUrl: 'ws://127.0.0.1:8801' }]))}`;
     expect(out).toContain(`src="${src.replace(/&/g, '&amp;')}"`);
     expect(out).toContain('partition="persist:v2-local-v2"');
     expect(out).toContain('Perimeter v2 · <!-- -->запущен · ws://127.0.0.1:8792');

@@ -1,5 +1,7 @@
 // Адрес страницы: ?view=session&id=redesign · new · tasks · search · kb · settings&section=envs. По адресу
 // открывается состояние (стенд, закладки), при переходах адрес обновляется без перезагрузки.
+// Перенос сессий (этап 2, Э2-7): приложение передаёт странице цели — `env` (метка этой среды — подпись «переехала
+// из …» на цели) и `targets` (json [{id, name, wsUrl}] — остальные среды v2, до которых окно дотягивается туннелями).
 import type { Nav } from '../data/types';
 import { SECTIONS, type SectionId } from '../data/mock';
 
@@ -39,4 +41,30 @@ export function viewParams(v: View): Record<string, string> {
 /** Какой раздел сайдбара подсвечен; у сессии и настроек — никакой (в настройках подсвечен раздел). */
 export function navOf(v: View): Nav | null {
   return v.kind === 'session' || v.kind === 'settings' ? null : v.kind;
+}
+
+/** Куда пульт может перенести сессию: среда v2, переданная приложением (параметр targets в адресе страницы). */
+export interface TransferTarget { id: string; name: string; wsUrl: string }
+
+/**
+ * Цели переноса из адреса страницы: `targets` — json-массив [{id, name, wsUrl}] (ws:// или wss://), битое или
+ * чужое — игнорируется; `env` — метка этой среды (для подписи на цели). Без параметров — целей нет (телефон по
+ * ключу, стенд без приложения): пункт переноса не показывается.
+ */
+export function parseTargets(params: URLSearchParams): { env: string | null; targets: TransferTarget[] } {
+  const env = params.get('env')?.trim() || null;
+  const raw = params.get('targets');
+  if (!raw) return { env, targets: [] };
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return { env, targets: [] }; }
+  if (!Array.isArray(parsed)) return { env, targets: [] };
+  const targets: TransferTarget[] = [];
+  for (const t of parsed) {
+    if (!t || typeof t !== 'object') continue;
+    const { id, name, wsUrl } = t as Record<string, unknown>;
+    if (typeof id !== 'string' || id === '' || typeof name !== 'string' || name === '' || typeof wsUrl !== 'string' || !/^wss?:\/\/\S+$/.test(wsUrl)) continue;
+    if (targets.some((x) => x.id === id)) continue;
+    targets.push({ id, name: name.slice(0, 120), wsUrl });
+  }
+  return { env, targets };
 }

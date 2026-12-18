@@ -87,6 +87,16 @@ function HandoffLine({ item }: { item: Extract<FeedItem, { kind: 'handoff' }> })
   );
 }
 
+/** Живые данные: сессия приехала с другого сервера (movedFrom сводки) — подпись источника над лентой. */
+export function MovedLine({ item }: { item: Extract<FeedItem, { kind: 'moved' }> }) {
+  return (
+    <div className="hl" role="note" data-live="moved-from">
+      <Icon n="arrow" />
+      <span>Сессия переехала из «{item.from}» — история и настройки с собой; работа продолжается здесь.</span>
+    </div>
+  );
+}
+
 export function Feed() {
   const c = useConsole();
   const ref = useRef<HTMLDivElement>(null);
@@ -113,6 +123,7 @@ export function Feed() {
           if (item.kind === 'steps') return <StepsCard key={keyOf(item)} item={item} />;
           if (item.kind === 'permission') return <PermissionCard key={keyOf(item)} item={item} />;
           if (item.kind === 'handoff') return <HandoffLine key={keyOf(item)} item={item} />;
+          if (item.kind === 'moved') return <MovedLine key={keyOf(item)} item={item} />;
           if (item.kind === 'think') return <div key={keyOf(item)} className="think"><Icon n="spark" /><Rich parts={item.paragraphs[0] ?? []} /></div>;
           const last = item.paragraphs.length - 1;
           return (

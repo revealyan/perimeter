@@ -39,7 +39,9 @@ describe('пульт v2 в рабочей области', () => {
     w.perimeterIPC = { openExternal: async () => true };
     try {
       const withIpc = renderToString(<V2Console conn={v2 as never} onSettings={() => undefined} {...props} />);
-      expect(withIpc).toContain('src="app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8801&amp;server=ab12cd.185.119.17.62.sslip.io"');
+      // envs = [conn] — других сред v2 нет: цели не передаются, env (метка этой среды) — есть
+      expect(withIpc).toContain(`src="app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8801&amp;server=ab12cd.185.119.17.62.sslip.io&amp;env=${encodeURIComponent('Полигон')}"`);
+      expect(withIpc).not.toContain('targets=');
       expect(withIpc).toContain('partition="persist:v2-c-v2"');
       expect(withIpc).toContain('В браузере');
       expect(withIpc).toContain('Открываю пульт');

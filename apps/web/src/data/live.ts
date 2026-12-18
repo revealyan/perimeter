@@ -7,6 +7,7 @@
 // После обрыва соединения список перечитывается сам: готовность клиента вернулась с новым поколением — снова start().
 import { deviceListDataSchema, devicePairDataSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type ProjectInfoFrame, type SessionSummaryV2 } from '@perimeter/protocol';
 import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, ProfileInfo, ServerInfo } from '../lib/client';
+import type { TransferSide } from '../lib/transfer';
 import type { DiffLine, Env, FeedItem as ConsoleItem, FeedPermission, FeedStep, SessionRow, SessionState as RowState } from './types';
 import { parseProject, parseProjects, parseStorage, type CreateData, type CreateQuery, type InspectData, type InspectQuery, type ScanData, type StorageInfo } from '../lib/projects';
 import { rich } from '../lib/rich';
@@ -122,6 +123,14 @@ function rowOf(s: SessionSummaryV2, env: Env): SessionRow {
     // проект — id из сводки хаба; имя подставляет список проектов (сайдбар), проекта с таким id нет — «Без проекта»/id
     id: s.id, name: s.name, env, model: model || 'по умолчанию', time: '', state, project: s.projectId ?? null,
     ...(state === 'wait' ? { urgent: true } : {}),
+    // переносы (Э2-7): архив с пометкой «переехала → …» на источнике, подпись «из …» на цели; настройки — как есть
+    ...(s.archived === true ? { archived: true } : {}),
+    ...(s.movedTo !== undefined ? { movedTo: s.movedTo } : {}),
+    ...(s.movedFrom !== undefined ? { movedFrom: s.movedFrom } : {}),
+    ...(s.model !== undefined ? { modelId: s.model } : {}),
+    ...(s.profile !== undefined ? { profileId: s.profile } : {}),
+    ...(s.permissionMode !== undefined ? { permissionMode: s.permissionMode } : {}),
+    ...(s.effort !== undefined ? { effort: s.effort } : {}),
   };
 }
 
@@ -202,6 +211,11 @@ export class LiveSource {
     const rights = this.client.rights;
     return rights !== undefined && rights.has(right);
   };
+
+  /** Сторона переноса «отсюда» (Э2-7, lib/transfer.ts): команды этого хаба, возможности из ack, право admin, метка среды. */
+  transferSide(name: string): TransferSide {
+    return { name, features: this.features, admin: this.can('admin'), cmd: (f, o) => this.client.cmd(f, o) };
+  }
 
   /** Лента открытой сессии в записях пульта; чужую сессию не открывали — пусто. */
   feed(sessionId: string): ConsoleItem[] {

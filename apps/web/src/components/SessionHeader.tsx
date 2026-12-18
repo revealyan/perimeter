@@ -1,4 +1,5 @@
-// Шапка сессии: название, проект, статус, справа — режим доступа, колонка карточек, «развернуть».
+// Шапка сессии: название, проект, статус, справа — режим доступа, колонка карточек, «развернуть»; в живом режиме —
+// удалить и «…» (перенос на другой сервер, Э2-7: цель — из сред, переданных приложением; право admin, возможность хоста).
 import { useRef, useState } from 'react';
 import type { Mode } from '../data/types';
 import { PROJECTS } from '../data/sessions';
@@ -6,18 +7,35 @@ import { cx } from '../lib/cx';
 import { useConsole } from '../app/Console';
 import { Icon } from './Icon';
 import { AnchoredMenu, MenuHead, MenuItem, MenuSep } from './Menu';
+import { TransferDialog } from './TransferDialog';
+import { TRANSFER_FEATURE } from '../lib/transfer';
 
 const MODES: Array<[Mode, string]> = [['normal', 'Normal'], ['auto', 'Авто'], ['accept', 'Принимать правки'], ['plan', 'План']];
+
+/** Можно ли предложить перенос: живой режим, цели от приложения, право admin и возможность хоста session.transfer. */
+export function canTransfer(c: { live: boolean; targets: readonly unknown[]; source: { can(r: 'admin'): boolean; features: readonly string[] } | null }): boolean {
+  return c.live && c.targets.length > 0 && c.source !== null && c.source.can('admin') && c.source.features.includes(TRANSFER_FEATURE);
+}
 
 export function SessionHeader() {
   const c = useConsole();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
+  const [more, setMore] = useState(false);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const [transfer, setTransfer] = useState(false);
   const mode = MODES.find(([id]) => id === c.mode)?.[1] ?? 'Normal';
   // живой режим: имя проекта — из списка хаба (у сводки только id)
   const project = (c.live && c.source ? c.source.projects : PROJECTS).find((p) => p.id === c.active?.project)?.name;
   const cardsOn = c.view.kind === 'session' ? c.cardsOn[c.view.id] : false;
   const active = c.active;
+  const transferable = active !== null && canTransfer(c);
+  // перенос удался: сессия здесь — в архиве; открыта первая живая или «новая сессия»
+  const afterTransfer = (): void => {
+    setTransfer(false);
+    const next = c.source?.sessions.find((s) => s.archived !== true && s.id !== active?.id);
+    c.go(next ? { kind: 'session', id: next.id } : { kind: 'new' });
+  };
   return (
     <header className="mhead">
       <span className="ttl">{active?.name ?? 'Новая сессия'}</span>
@@ -44,6 +62,20 @@ export function SessionHeader() {
       {c.live && active && (
         <button type="button" className="gbtn ic" title="Удалить сессию" aria-label="Удалить сессию" data-live="delete-session"
           onClick={() => { if (window.confirm(`Удалить сессию «${active.name}»? Переписка и журнал уйдут с сервера.`)) c.deleteSession(active.id); }}><Icon n="trash" /></button>
+      )}
+      {/* живой режим: «…» — перенос на другой сервер, когда приложением переданы цели и есть право (Э2-7); телефону целей не передают */}
+      {c.live && transferable && (
+        <button ref={moreRef} type="button" className="gbtn ic" title="Действия с сессией" aria-label="Действия с сессией" aria-haspopup="menu" aria-expanded={more} data-live="session-menu"
+          onClick={() => setMore((v) => !v)}><Icon n="more" /></button>
+      )}
+      {more && moreRef.current && active && (
+        <AnchoredMenu anchor={moreRef.current} onClose={() => setMore(false)} align="right" width={340} aria-label="Действия с сессией">
+          <MenuHead>{active.name}</MenuHead>
+          <MenuItem icon="server" onSelect={() => { setMore(false); setTransfer(true); }}>Перенести на другой сервер…</MenuItem>
+        </AnchoredMenu>
+      )}
+      {transfer && active && c.source && (
+        <TransferDialog session={active} onClose={() => setTransfer(false)} onDone={afterTransfer} />
       )}
       <button type="button" className="gbtn ic" title="Развернуть" aria-label="Развернуть"><Icon n="max" /></button>
     </header>

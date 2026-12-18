@@ -35,11 +35,11 @@ export function serverLabel(): string {
   return fromApp && fromApp.trim() ? fromApp.trim() : location.host;
 }
 
-/** Адреса живого режима, которые переходят в адрес страницы при смене экрана: адрес хаба и сервер от приложения. */
+/** Адреса живого режима, которые переходят в адрес страницы при смене экрана: адрес хаба, сервер от приложения, метка этой среды и цели переноса (env, targets). */
 export function liveUrlParams(): Record<string, string> {
   const q = new URLSearchParams(location.search);
   const out: Record<string, string> = {};
-  for (const k of ['live', 'server']) { const v = q.get(k); if (v) out[k] = v; }
+  for (const k of ['live', 'server', 'env', 'targets']) { const v = q.get(k); if (v) out[k] = v; }
   return out;
 }
 

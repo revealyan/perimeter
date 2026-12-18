@@ -8,7 +8,7 @@ import { sidebarProjects } from '../lib/projects';
 import { visibleSections } from '../lib/liveUi';
 import { cx } from '../lib/cx';
 import { navOf } from '../lib/url';
-import { envCounts, sidebarGroups, urgentSessions } from '../lib/sessions';
+import { archivedSessions, envCounts, sidebarGroups, urgentSessions } from '../lib/sessions';
 import { useConsole } from '../app/Console';
 import { Icon, type IconName } from './Icon';
 
@@ -34,6 +34,8 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
   // живой режим: проекты — список хаба (имена групп), сессии вне списка проектов и без проекта — в конце
   const groups = sidebarGroups(c.sessions, c.live && c.source ? sidebarProjects(c.source.projects) : PROJECTS, c.filter, { projectless: c.live });
   const urgent = urgentSessions(c.sessions, c.filter);
+  // переехавшие на другой сервер — архивной группой внизу (живой режим; в подставных таких нет)
+  const archived = c.live ? archivedSessions(c.sessions, c.filter) : [];
   const n = envCounts(c.sessions);
   const sections = visibleSections(c.live);
   const taskCount = c.tasks.reduce((sum, col) => sum + col.tasks.length, 0);
@@ -89,6 +91,16 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
                   </button>
                 ))}
               </div>
+            ))}
+            {/* живой режим: сессии, переехавшие на другой сервер (Э2-7), — внизу, тусклые, с пометкой куда */}
+            {archived.length > 0 && (
+              <div className="scap" style={{ marginTop: 6 }} data-live="archive">Архив<span className="sp"></span><span className="dim">{archived.length}</span></div>
+            )}
+            {archived.map((s) => (
+              <button key={s.id} type="button" className={cx('srow archived', s.id === c.active?.id && 'on')} aria-current={s.id === c.active?.id ? 'true' : undefined} data-live="archived-session"
+                title={`Переехала на ${s.movedTo ?? 'другой сервер'}${s.movedTo === undefined ? ' — в архиве' : ''}`} onClick={() => c.go({ kind: 'session', id: s.id })}>
+                <span className="nm">{s.name}</span><span className="evm"><Icon n="arrow" s /> {s.movedTo ?? 'в архиве'}</span>
+              </button>
             ))}
             {c.live && c.sessions.length === 0 && <div className="srow dim" style={{ cursor: 'default' }} data-live="no-sessions">Сессий пока нет — «Новая сессия» заведёт первую</div>}
             {!c.live && <div className="more">Показать ещё</div>}

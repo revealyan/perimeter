@@ -5,13 +5,25 @@
 // ключа; webview открывается только при «запущен» (хаб слушает): пульт запрашивает список сессий один раз при первой
 // попытке, и открывайся он раньше — остался бы на подставной сессии; до того — статус и «Запустить». На стенде без
 // Electron — заглушка.
+// Перенос сессий (Э2-7): пульт подключён к одному хабу, цели — другие среды v2, до которых окно дотягивается из
+// этого же webview (Origin app://perimeter — локальное соединение на любом из них): приложение передаёт их странице
+// параметром `targets` (все остальные включённые среды v2 с адресом: серверы v2 — туннель ws://127.0.0.1:<порт>,
+// «Этот компьютер» на v2 — хаб из вида V2Local, когда запущен), а текущую среду — параметром `env` (метка источника
+// для подписи «переехала из …» на цели). Без envs (стенд, старый вызов) — адрес как раньше, без целей.
 import { useEffect, useRef, useState } from 'react';
 import type { Conn } from '../connections';
 import { Icon } from './Icon';
 
 type Webview = HTMLElement & { reloadIgnoringCache?: () => void };
 
-export function v2ConsoleUrl(conn: Conn): string | null {
+/** Куда пульт может перенести сессию: остальные включённые среды v2 с адресом хаба (серверы v2 — туннель, «этот компьютер» на v2 — запущен). */
+export function v2TransferTargets(conn: Conn, envs: Conn[]): Array<{ id: string; name: string; wsUrl: string }> {
+  return envs
+    .filter((c): c is Conn & { wsUrl: string } => c.id !== conn.id && c.product === 'v2' && c.enabled !== false && typeof c.wsUrl === 'string' && c.wsUrl.startsWith('ws://'))
+    .map((c) => ({ id: c.id, name: c.name, wsUrl: c.wsUrl }));
+}
+
+export function v2ConsoleUrl(conn: Conn, envs?: Conn[]): string | null {
   try {
     if (!conn.wsUrl) return null;
     const port = new URL(conn.wsUrl).port;
@@ -19,7 +31,10 @@ export function v2ConsoleUrl(conn: Conn): string | null {
     // server — адрес сервера для карточек пульта (страница app://perimeter своего адреса не знает): домен или хост;
     // для «этого компьютера» — имя записи
     const server = conn.publicDomain?.trim() || conn.host || conn.name;
-    return `app://perimeter/index.html?live=${encodeURIComponent(`ws://127.0.0.1:${port}`)}&server=${encodeURIComponent(server)}`;
+    const base = `app://perimeter/index.html?live=${encodeURIComponent(`ws://127.0.0.1:${port}`)}&server=${encodeURIComponent(server)}`;
+    if (!envs) return base;
+    const targets = v2TransferTargets(conn, envs);
+    return `${base}&env=${encodeURIComponent(conn.name)}${targets.length > 0 ? `&targets=${encodeURIComponent(JSON.stringify(targets))}` : ''}`;
   } catch {
     return null;
   }
@@ -33,7 +48,7 @@ export const v2LocalDown = (conn: Conn): boolean => conn.status === undefined ||
 export function V2Console({ conn, envs, onSelectEnv, onSettings, onGeneral }: { conn: Conn; envs: Conn[]; onSelectEnv: (id: string) => void; onSettings: () => void; onGeneral: () => void }) {
   const ipcM = typeof window === 'undefined' ? undefined : window.perimeterIPC;
   const local = conn.kind === 'local';
-  const src = v2ConsoleUrl(conn);
+  const src = v2ConsoleUrl(conn, envs);
   const running = local ? v2LocalRunning(conn) : conn.status === 'подключён';
   // webview в DOM: адрес известен, а для «этого компьютера» — только при «запущен» (ниже); слушатели dom-ready цепляем
   // при каждом монтировании — для локального src появляется раньше («запускается…»), и по [src] эффект бы не перезапустился

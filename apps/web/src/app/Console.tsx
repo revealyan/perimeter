@@ -5,9 +5,9 @@ import type { Access, Card, CardKind, Effort, Env, Mode, TaskColumn, EnvFilter, 
 import { ACTIVE_SESSION_ID, CARDS, FEED_AFTER_MOVE, SESSIONS, dataFor, freshSession } from '../data/sessions';
 import { TASK_COLUMNS } from '../data/mock';
 import { loadSettings, saveSettings } from '../lib/settings';
-import { parseView, viewParams, type View } from '../lib/url';
+import { parseTargets, parseView, viewParams, type TransferTarget, type View } from '../lib/url';
 import { usePrefs, type Prefs } from '../lib/theme';
-import { liveUrlParams, parsePick } from '../lib/liveUi';
+import { liveUrlParams, parsePick, serverLabel } from '../lib/liveUi';
 import { permissionTurn, turn, youItem, type Beat } from '../lib/scripted';
 import type { LiveSource, PendingPermission } from '../data/live';
 
@@ -48,6 +48,10 @@ interface State {
   kbDraft: 'open' | 'accepted' | 'declined';
   /** строка, лента и колонка сессии до переезда «продолжить здесь» — их возвращает «Отменить» */
   stash: Record<string, { row: SessionRow; data: SessionData }>;
+  /** перенос сессий (Э2-7): другие среды v2, до которых дотягивается окно приложения (параметр targets от него); пусто — переноса нет (телефон, стенд) */
+  targets: TransferTarget[];
+  /** метка этой среды (параметр env от приложения, иначе — адрес сервера): подпись «переехала из …» на цели */
+  env: string;
 }
 
 export interface Console extends State, Picks {
@@ -150,15 +154,16 @@ function parseFilter(v: string | null): EnvFilter {
   return v === 'vps' || v === 'here' ? v : 'all';
 }
 
-function initialState(live: boolean): State {
+function initialState(live: LiveSource | null): State {
   const q = new URLSearchParams(location.search);
   const view = parseView(q, ACTIVE_SESSION_ID);
   // живой режим начинается без подставных сессий и лент: иначе адрес закладки (?view=session&id=redesign) открывал
   // подставную ленту из мока, пока хаб не подключился (webview раньше хаба — Э2-3); список и ленты придут из источника
+  // (уже полученные строки источник отдаёт сразу — рендер в строку в тестах и повторное открытие вкладки)
   const s: State = {
     view,
     filter: parseFilter(q.get('filter')),
-    sessions: live ? [] : SESSIONS.map((x) => ({ ...x })),
+    sessions: live ? live.sessions.map((x) => ({ ...x })) : SESSIONS.map((x) => ({ ...x })),
     data: live ? {} : initialData(),
     cardsOn: live ? {} : Object.fromEntries(SESSIONS.map((x) => [x.id, true])),
     columnEdit: q.get('edit') === '1',
@@ -174,6 +179,9 @@ function initialState(live: boolean): State {
     draftCwd: '',
     livePick: null,
     liveProject: null,
+    // цели переноса и метка этой среды — от приложения (адрес страницы); в подставном режиме целей нет
+    targets: live ? parseTargets(q).targets : [],
+    env: parseTargets(q).env ?? serverLabel(),
   };
   // стенд: ?moved=1 — состояние «после переезда» (кадр 4b)
   if (q.get('moved') === '1' && view.kind === 'session') {
@@ -207,7 +215,7 @@ function useRunTurn(patchFeed: (id: string, fn: (feed: FeedItem[]) => FeedItem[]
  * знаний, поиск, настройки) в этом режиме пока на подставных данных.
  */
 export function ConsoleProvider({ children, live }: { children: ReactNode; live?: LiveSource }) {
-  const [state, setState] = useState<State>(() => initialState(live != null));
+  const [state, setState] = useState<State>(() => initialState(live ?? null));
   const [prefs, setPrefsRaw] = usePrefs();
   const [settings, setSettings] = useState<Settings>(() => loadSettings(localStorage.getItem(SETTINGS_KEY), document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'));
   const settingsRef = useRef(settings);
@@ -248,7 +256,12 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
       const sessions = live.sessions;
       const data = { ...s.data };
       for (const x of sessions) data[x.id] = data[x.id] ?? { feed: [], cards: [] };
-      for (const id of Object.keys(data)) if (live.isOpen(id)) data[id] = { ...data[id]!, feed: live.feed(id) };
+      // приехавшая с другого сервера (movedFrom сводки) — строка «переехала из …» над лентой
+      for (const id of Object.keys(data)) {
+        if (!live.isOpen(id)) continue;
+        const from = sessions.find((x) => x.id === id)?.movedFrom;
+        data[id] = { ...data[id]!, feed: from !== undefined ? [{ kind: 'moved', from }, ...live.feed(id)] : live.feed(id) };
+      }
       const cur = s.view.kind === 'session' ? s.view.id : null;
       // «экран исчез» — только когда список от хаба уже получен: при загрузке по ссылке на сессию первый синк раньше списка
       // принимал её за пропавшую и уводил на «новую сессию» (закладка/обновление страницы)

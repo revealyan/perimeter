@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import type { FeedItem } from '../../data/types';
 import { SEARCH_DOCS, SECTIONS, kbPagesAfter, type SectionId } from '../../data/mock';
 import { PROJECTS, timeLabel } from '../../data/sessions';
-import { byEnv, envCounts, sidebarGroups, urgentSessions } from '../../lib/sessions';
+import { archivedSessions, byEnv, envCounts, sidebarGroups, urgentSessions } from '../../lib/sessions';
 import { sidebarProjects } from '../../lib/projects';
 import { LIVE_EMPTY, accessText, modelChoices, serverLabel, visibleSections } from '../../lib/liveUi';
 import { rightsLabel } from '../../lib/access';
@@ -47,14 +47,15 @@ function PHeader({ title, sub, right, back }: { title: string; sub?: ReactNode; 
   );
 }
 
-function PRow({ s, on, onClick }: { s: { id: string; name: string; env: string; model: string; time: string; state: string }; on: boolean; onClick: () => void }) {
+function PRow({ s, on, onClick }: { s: { id: string; name: string; env: string; model: string; time: string; state: string; archived?: boolean; movedTo?: string }; on: boolean; onClick: () => void }) {
   const c = useConsole();
   return (
-    <button type="button" className={cx('prow', on && 'on')} onClick={onClick}>
+    <button type="button" className={cx('prow', on && 'on', s.archived && 'archived')} aria-current={on ? 'true' : undefined} data-live={s.archived ? 'archived-session' : undefined} onClick={onClick}>
       <span className="nm">{s.name}</span>
       {s.state === 'run' && <span className="st"><i className="dot"></i></span>}
       {s.state === 'wait' && <span className="st w"><i className="dot"></i>ждёт</span>}
-      <span className="evm">{c.live ? s.model : s.env === 'vps' ? 'VPS' : 'здесь'}</span><span className="tm">{timeLabel(s.time)}</span>
+      {/* переехавшая на другой сервер (Э2-7) — «→ куда» вместо модели */}
+      <span className="evm">{s.archived ? <><Icon n="arrow" s /> {s.movedTo ?? 'в архиве'}</> : c.live ? s.model : s.env === 'vps' ? 'VPS' : 'здесь'}</span><span className="tm">{timeLabel(s.time)}</span>
     </button>
   );
 }
@@ -84,6 +85,8 @@ function PSessions({ onOpen, onCreate }: { onOpen: (id: string) => void; onCreat
               {sessions.map((s) => <PRow key={s.id} s={s} on={s.id === c.active?.id} onClick={() => onOpen(s.id)} />)}
             </div>
           ))}
+          {/* живой режим: переехавшие на другой сервер — внизу, тусклые, «→ куда» (переносить с телефона нельзя — целей нет) */}
+          {c.live && archivedSessions(c.sessions, c.filter).map((s) => <PRow key={s.id} s={s} on={s.id === c.active?.id} onClick={() => onOpen(s.id)} />)}
         </div>
       </div>
     </>
@@ -150,6 +153,7 @@ function PFeedItem({ item, onResolve }: { item: FeedItem; onResolve: (item: Extr
   if (item.kind === 'you') return <div className="pme">{item.paragraphs.map((p, i) => <span key={i}><Rich parts={p} />{i < item.paragraphs.length - 1 ? ' ' : ''}</span>)}</div>;
   if (item.kind === 'think') return null;
   if (item.kind === 'handoff') return <div className="pagent dim">{'Переехала из VPS · файлы снапшотом за '}{item.snapshot}{', ветка '}<code className="inl">{item.branch}</code></div>;
+  if (item.kind === 'moved') return <div className="pagent dim" role="note" data-live="moved-from">Сессия переехала из «{item.from}» — история и настройки с собой; работа продолжается здесь.</div>;
   if (item.kind === 'steps') {
     return (
       <div className="psteps">
