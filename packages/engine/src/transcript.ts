@@ -2,8 +2,10 @@
 // уже завладел. Эха реплики в потоке SDK нет — очередь реплик сверяется с транскриптом. Схема записей внутренняя и
 // меняется между версиями CLI (recon §5), поэтому парсер терпимый: незнакомые строки пропускаем, не падаем.
 
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, createReadStream, createWriteStream, fstatSync, openSync, readSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
 
 /** Слаг пути проекта: не-буквенно-цифровые символы → '-' (правило Claude Code). */
 export function projectSlug(cwd: string): string {
@@ -12,6 +14,60 @@ export function projectSlug(cwd: string): string {
 
 export function transcriptPath(claudeConfigDir: string, cwd: string, sessionId: string): string {
   return join(claudeConfigDir, 'projects', projectSlug(cwd), `${sessionId}.jsonl`);
+}
+
+/**
+ * Перенос в другую среду (общее для беты и хоста v2): переписать поле cwd верхнего уровня записи транскрипта на
+ * папку проекта здесь — Claude Code ищет историю по слагу cwd. Непарсящаяся строка — как есть; запись без
+ * строкового cwd (или не объект) — переписывается как есть.
+ */
+export function retargetLine(line: string, toCwd: string): string {
+  try {
+    const o = JSON.parse(line) as { cwd?: unknown };
+    return JSON.stringify(typeof o?.cwd === 'string' ? { ...o, cwd: toCwd } : o);
+  } catch {
+    return line;
+  }
+}
+
+/** Транскрипт одним куском (jsonl): пустые строки уходят, каждая запись — переписанным cwd; на выходе — с переводом строки в конце. */
+export function retargetTranscript(text: string, toCwd: string): string {
+  const out: string[] = [];
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue;
+    out.push(retargetLine(line, toCwd));
+  }
+  return `${out.join('\n')}\n`;
+}
+
+/**
+ * Тот же перенос потоково — файл в файл (транскрипты бывают по сотне МБ): построчно, с уважением к backpressure.
+ * Целевого файла не было или он перезаписан; неполная последняя строка источника (без перевода строки) едет как запись.
+ */
+export async function retargetTranscriptFile(src: string, dst: string, toCwd: string): Promise<void> {
+  const rl = createInterface({ input: createReadStream(src, 'utf8'), crlfDelay: Infinity });
+  const out = createWriteStream(dst, { encoding: 'utf8', mode: 0o600 });
+  const closed = new Promise<void>((resolve, reject) => { out.on('error', reject); out.on('close', () => resolve()); });
+  closed.catch(() => undefined); // ошибка записи ждёт своего await ниже, а не «unhandled rejection» до него
+  try {
+    for await (const line of rl) {
+      if (line.trim() === '') continue;
+      if (!out.write(`${retargetLine(line, toCwd)}\n`)) await new Promise<void>((resolve) => out.once('drain', resolve));
+    }
+    out.end();
+  } catch (err) {
+    out.destroy();
+    throw err;
+  }
+  await closed;
+}
+
+/** Записать принятый транскрипт в каталог слага cwd (перенос одним куском); возвращает путь файла. */
+export function writeTranscript(claudeConfigDir: string, cwd: string, claudeSessionId: string, text: string): string {
+  const to = transcriptPath(claudeConfigDir, cwd, claudeSessionId);
+  mkdirSync(dirname(to), { recursive: true });
+  writeFileSync(to, text, { encoding: 'utf8', mode: 0o600 });
+  return to;
 }
 
 /**

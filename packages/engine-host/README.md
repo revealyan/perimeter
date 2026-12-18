@@ -3,13 +3,16 @@
 Половина supervisor'а v2, которая держит движки сессий. Хаб (`packages/hub`: сеть, реестр, журнал) — другой
 процесс: обновление и падение хаба сессий не обрывают (`docs/design/v2/scope-v1.md` §2).
 
-**Состояние — срез 1, шаги 4–7 (12.12):** в хосте настоящий движок — `SessionDriver` держит по `SessionEngine`
-(`@perimeter/engine`) на сессию и исполняет команды клиентов; проверено на настоящем Claude Code через подставной
-шлюз (`scripts/e2e-driver.ts`). Реестр хоста — на диске (`FileSeedStore`): после рестарта хоста сессии возвращаются
-остывшими и возрождаются по `claudeSessionId`. Хост и хаб умеют идти отдельными процессами (`scripts/host-main.ts`,
-`packages/hub/scripts/hub-main.ts`, шаблоны юнитов — `deploy/v2/`); проверено двумя настоящими процессами
-(`scripts/e2e-two-processes.ts`). Теплота — по памяти (`warmth.ts`): при нехватке гасятся спокойные по старшинству,
-занятые никогда. Своего релизного канала и установщика v2 ещё нет — юниты идут из исходников.
+**Состояние — срез 1, шаги 4–7 (12.12), этап 2 Э2-6 (18.12):** в хосте настоящий движок — `SessionDriver` держит по
+`SessionEngine` (`@perimeter/engine`) на сессию и исполняет команды клиентов; проверено на настоящем Claude Code через
+подставной шлюз (`scripts/e2e-driver.ts`). Реестр хоста — на диске (`FileSeedStore`): после рестарта хоста сессии
+возвращаются остывшими и возрождаются по `claudeSessionId`. Хост и хаб умеют идти отдельными процессами
+(`scripts/host-main.ts`, `packages/hub/scripts/hub-main.ts`, шаблоны юнитов — `deploy/v2/`); проверено двумя настоящими
+процессами (`scripts/e2e-two-processes.ts`). Перенос сессий между серверами (`transfer.ts`, `git.ts`): экспорт/импорт
+одним кадром (v1, старое окно) и кусками через ручку (v2) — семантика и коды беты; проверено тестами на настоящих сокетах
+(`transfer.spec.ts`, 14 тестов) и живым прогоном двух хостов и двух хабов (`scripts/e2e-transfer.ts`, 27 проверок).
+Теплота — по памяти (`warmth.ts`): при нехватке гасятся спокойные по старшинству, занятые никогда. Своего релизного
+канала и установщика v2 ещё нет — юниты идут из исходников.
 
 ## Как это работает
 
@@ -109,8 +112,9 @@ driver.restore([{ id, cwd, claudeSessionId }]);                // известн
 - **Команды клиента** (хаб передаёт чужие ему команды хосту): `cmd:session.new`, `message.send`, `permission.respond`,
   `interrupt`, `session.settings` (модель, режим, усилие, окно; смена аккаунта — `UNSUPPORTED`), `session.context`,
   `session.wake` (`woken` | `alive`), `session.stop`, `session.rename`, `session.unqueue`, `session.delete`
-  (запись `x`: хаб снимает сессию с реестра и убирает журнал). Остальное — `UNSUPPORTED`, чужая сессия —
-  `SESSION_NOT_FOUND`, занятая — `SESSION_BUSY`.
+  (запись `x`: хаб снимает сессию с реестра и убирает журнал), перенос сессий — `session.export` / `session.import`
+  (v1) и `session.export.begin|read|release` / `session.import.begin|chunk|commit` (v2, см. ниже). Остальное —
+  `UNSUPPORTED`, чужая сессия — `SESSION_NOT_FOUND`, занятая — `SESSION_BUSY`.
 - **Порядок.** Записи, родившиеся командой, уходят хабу сразу, не дожидаясь окна батча (16 мс): ответ клиенту идёт
   после них — подписка вслед за `session.new` не получает `SESSION_NOT_FOUND`, очередь в ответе на реплику уже в
   реестре хаба.
@@ -124,6 +128,65 @@ driver.restore([{ id, cwd, claudeSessionId }]);                // известн
   настоящий CLI): реплика → ответ; `kill -9` хаба посреди хода — ход не прерван, запрос к шлюзу один; хаб вернулся —
   клиент с курсором догоняется, в журнале каждая запись одна; SIGTERM хосту — вышел сам; хост поднялся — сессия
   остывшей из реестра при живом хабе, wake возродил настоящим CLI, реплика отвечена.
+- **Перенос сессий между серверами** (`scripts/e2e-transfer.ts`: источник и цель — два хоста и два хаба, каждый своим
+  процессом, движок не запускается): v2 — `export.begin` → `read` кусками → `release` → на цели `import.begin/chunk/commit`
+  с проектом и патчем → `session.created`, файл на месте с переписанным cwd, патч лёг; v1 — `cmd:session.export` →
+  `cmd:session.import` уровнем 1 с именем проекта; отказы; SIGTERM всем по PID, каталоги переносов убраны (27 проверок).
+
+## Перенос сессий между серверами (`transfer.ts`, `git.ts`, этап 2 Э2-6)
+
+Семантика и коды — бета (`supervisor/src/wss.ts`, `cmd:session.export` / `cmd:session.import`): источник отдаёт
+транскрипт с настройками и помечает сессию «переехала → <среда>», цель кладёт транскрипт в папку Claude Code своего
+проекта и заводит сессию остывшей (`dead`) с `movedFrom`; клиентам — `session.created`. Работающую сессию (ход,
+карточка, вопрос) не переносим — `SESSION_BUSY`; переносимую гасим (`idle`/`interrupted` → процесс остановлен, `dead`),
+очередь реплик — прочь. Пометки живут в `SessionSeed` (`archived`, `movedTo`, `movedFrom` — и в реестре на диске) и в
+сводке сессии (`event:session.updated`). Хост объявляет хабу возможность `session.transfer` (`host.attach.features`),
+хаб — её в ack на hello.
+
+| Форма | Кадры | Когда |
+|---|---|---|
+| **v1** (старое окно, этап 4: перенос с сервера беты на сервер v2) | `cmd:session.export { sessionId, to }` → `{ sessionId, transcript, headCommit, patch, untracked, meta }`; `cmd:session.import { name, claudeSessionId, transcript, movedFrom, project?, cwd?, projectId?, model?, permissionMode?, profile?, effort?, ultracode?, patch?, baseCommit? }` → `{ sessionId, session }` | транскрипт одним куском: до 64 МиБ на экспорте (`FRAME_TOO_LARGE` с подсказкой), на импорте — до потолка транспорта хаба (16 МиБ, кадр тяжёлый — `BULKY_COMMANDS`) |
+| **v2** (пульт Э2-7, большие транскрипты) | `cmd:session.export.begin { sessionId, to }` → `{ handle, bytes, sha256, headCommit, patch?, patchOmitted?, untracked, meta, chunkMax }`; `cmd:session.export.read { handle, offset, length? }` → `{ data: base64, offset, bytes, eof }`; `cmd:session.export.release { handle }` → `{ released }`; `cmd:session.import.begin { name, claudeSessionId, bytes, sha256, projectId?/cwd?/project?, model?, permissionMode?, profile?, effort?, ultracode?, patch?, baseCommit?, untracked?, movedFrom }` → `{ handle, chunkMax }`; `cmd:session.import.chunk { handle, data: base64 }` → `{ received }`; `cmd:session.import.commit { handle }` → `{ sessionId, session }` | транскрипт до 1 ГиБ кусками по 128 КБ (`TRANSFER_CHUNK_MAX`, кадр ≈ 171 КБ — в обычный лимит 256 КБ); патч в `import.begin` — до 12 МиБ символов (кадр тяжёлый) |
+
+`meta` экспорта — слова источника: сводка сессии (уже «переехавшая») плюс `claudeSessionId` и `cwd` (их нет в сводке;
+то же читает старое окно из ответа v1). `headCommit` — HEAD папки источника (`null` — не git), `patch` —
+`git diff HEAD --binary` незакоммиченных правок (`null`/нет — правок нет; тяжелее 12 МиБ — нет и `patchOmitted: true`),
+`untracked` — новые файлы вне git (патчем не едут — цель предупреждает). На цели: профиль должен быть в профлях хоста
+(`ProfileEnvs`, реестр `profiles.json`; нет реестра — аккаунт один, любое имя — `UNKNOWN_PROFILE`); патч — только на ту
+же базу (`HEAD` цели = `baseCommit`, иначе `PATCH_BASE_MISMATCH` — уже на `import.begin`, и снова на `commit`), потом
+`git apply --check` и `apply` (`PATCH_FAILED`); транскрипт — `<CLAUDE_CONFIG_DIR аккаунта>/projects/<слаг cwd>/<claudeSessionId>.jsonl`
+с переписанным `cwd` каждой записи (`retargetTranscript`, потоково `retargetTranscriptFile` в `@perimeter/engine`;
+не-JSON строки — как есть, пустые — уходят). Импорт досылается: `commit` раньше времени — `SIZE_MISMATCH { received, bytes }`,
+ручка жива; лишние байты — `SIZE_MISMATCH`, ручка снята; сумма не сошлась — `SHA256_MISMATCH`, ручка снята.
+
+**Проект на цели.** Хост проектов не знает: `cwd` и `projectId` подставляет хаб (`Hub.withImportProject`) — по имени
+`project` (как в бете и старое окно: `ProjectStore.byName`; нет такого — `UNKNOWN_PROJECT` до хоста; без хранилища —
+`NOT_CONFIGURED`) или по `projectId`; найденный проект даёт cwd (если клиент не прислал свой) и дефолты (аккаунт,
+модель, режим) недостающим полям. Хосту имя не нужно: `project` в кадре, дошедшем до хоста, — `UNSUPPORTED` с подсказкой;
+`projectId` без `cwd` — тоже (некуда класть транскрипт). Без проекта — `cwd` клиента, иначе cwd процесса хоста.
+
+**Ручки** (`Transfers`): uuid, файлы в `<данные>/transfers/` (`PERIMETER_TRANSFERS_DIR`; каталог 0700, файлы 0600):
+экспорт — `<handle>.jsonl` (копия транскрипта), импорт — `<handle>.part`. Живут ≤ `TRANSFER_TTL_MS` (60 мин;
+`transferTtlMs` в тестах) и до `release`/`commit`; просроченная — `HANDLE_EXPIRED` (помнится 200 последних), отпущенная
+или чужая — `HANDLE_UNKNOWN`; одновременно — не больше `TRANSFER_MAX` = 8 (`LIMIT`). При остановке хоста
+(SIGTERM → `host.close()` → `driver.stop()`) файлы и каталог убираются; после SIGKILL — при следующем старте.
+git — внедряемый `GitRunner` (`git.ts`, по умолчанию `realGit`: без запросов пароля, `GIT_SSH_COMMAND` в BatchMode;
+`GIT_INFO_TIMEOUT_MS` = 30 с).
+
+```ts
+driver: { …,
+  transfersDir: join(dataDir, 'transfers'),                         // файлы ручек
+  profiles,                                                          // ProfileEnvs — сверка профиля цели
+  claudeConfigDir: (profile) => profiles.envFor(profile)?.CLAUDE_CONFIG_DIR ?? env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'),
+  git: realGit,                                                      // тесты подставляют свой
+}
+```
+
+Коды: `SESSION_NOT_FOUND`, `SESSION_BUSY`, `EMPTY_SESSION` (нет `claudeSessionId` — истории нет), `NO_TRANSCRIPT`,
+`UNKNOWN_PROJECT`, `UNKNOWN_PROFILE`, `PATCH_BASE_MISMATCH`, `PATCH_FAILED`, `IMPORT_FAILED`, `HANDLE_UNKNOWN`,
+`HANDLE_EXPIRED`, `SIZE_MISMATCH`, `SHA256_MISMATCH` (все — в `ERROR_CODES_V2`); право на все команды переноса — `admin`,
+как в бете. Чего нет: содержимого untracked-файлов (только список), задач/todos сессии (бета везёт их пакетом переезда
+`migrate.*`, не здесь), проверки дубля по `claudeSessionId` (повторный v1-импорт заведёт вторую сессию — как в бете).
 ## Теплота по памяти (`warmth.ts`, `weight.ts`)
 
 Принцип 6 (`scope-v1.md`): не по таймеру, а по памяти. Раз в `checkMs` (по умолчанию 30 с) хост смотрит на свободную

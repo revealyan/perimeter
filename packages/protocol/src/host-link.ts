@@ -47,6 +47,8 @@ export const hostLinkFrameSchema = z.discriminatedUnion('type', [
     type: z.literal('host.attach'),
     hostId: z.string().min(1).max(40),
     version: z.string().max(80),
+    /** что умеет хост (возможности уровня 2: session.transfer…) — хаб прибавляет их к своим в ack на hello */
+    features: z.array(z.string().min(1).max(40)).max(50).optional(),
     /** живые сессии хоста: сводка и первый номер, ещё ждущий в буфере */
     sessions: z.array(z.object({ session: sessionSummaryWithQueueSchemaV2, buffered: n.optional() })),
   }),

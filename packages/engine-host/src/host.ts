@@ -14,6 +14,8 @@ export interface EngineDriver {
   command(sessionId: string, frame: Record<string, unknown>): Promise<CommandResult> | CommandResult;
   /** хост останавливается: погасить движки (SessionDriver); подставному движку не нужно */
   stop?(): Promise<void>;
+  /** возможности уровня 2, которые держит движок (session.transfer…): хост объявляет их хабу в host.attach */
+  readonly features?: readonly string[];
 }
 
 export interface HostSession {
@@ -203,6 +205,7 @@ export class EngineHost {
     this.sent.clear();
     this.send({
       v: 1, ts: Date.now(), type: 'host.attach', hostId: this.hostId, version: this.o.version ?? '0.0.0',
+      features: [...(this.o.driver.features ?? [])],
       sessions: [...this.sessions.values()].filter((s) => !s.removed).map((s) => ({ session: s.summary, ...(s.outbox.oldestN !== null ? { buffered: s.outbox.oldestN } : {}) })),
     });
   }

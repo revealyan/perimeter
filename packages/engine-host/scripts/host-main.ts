@@ -8,6 +8,7 @@
 //   PERIMETER_WARM_MIN_FREE_MB гасить, пока свободно меньше этого (по умолчанию 300)
 //   PERIMETER_WARM_HEAVY_MB   M: легче этого — не кандидат, когда вес известен (по умолчанию 0 — вес не смотрим)
 //   PERIMETER_PROFILES_FILE    реестр профилей аккаунта (data/profiles.json); PERIMETER_PROFILES_DIR — их env (data/profiles)
+//   PERIMETER_TRANSFERS_DIR    файлы ручек переноса сессий (по умолчанию data/transfers; 0700, очищаются на старте и при SIGTERM)
 // Аккаунт — окружение самого процесса (как у службы беты); профиль сессии подменяет его своим env (z.ai и т. п.).
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +24,8 @@ const accountEnv: Record<string, string> = {};
 for (const [k, v] of Object.entries(env)) if (v !== undefined) accountEnv[k] = v;
 const profiles = new ProfileEnvs({ registryFile: env['PERIMETER_PROFILES_FILE'], dir: env['PERIMETER_PROFILES_DIR'], log: (l) => console.log(l) });
 const envOf = (seed: SessionSeed): Record<string, string> => ({ ...accountEnv, ...profiles.envFor(seed.profile) });
+/** Папка Claude Code аккаунта сессии (транскрипты): профиль подменяет её своим env, иначе — окружение процесса, иначе ~/.claude. */
+const claudeConfigDir = (profile: string | undefined): string => profiles.envFor(profile)?.['CLAUDE_CONFIG_DIR'] ?? env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude');
 
 /** Как поднять Claude Code сессии: параметры сессии + окружение процесса (аккаунт); resume — по claudeSessionId. */
 const launch = (seed: SessionSeed, resume: boolean): SdkSessionOptions => ({
@@ -41,7 +44,7 @@ const scanned = new Map<string, number>(); // по пути файла — ск�
 const queueTakenProbe = (sessionId: string, fromTs: number, full = false): TakenMessage[] => {
   const seed = driverRef?.seeds().find((x) => x.id === sessionId);
   if (!seed?.claudeSessionId) return [];
-  const file = transcriptPath(profiles.envFor(seed.profile)?.['CLAUDE_CONFIG_DIR'] ?? env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude'), seed.cwd ?? process.cwd(), seed.claudeSessionId);
+  const file = transcriptPath(claudeConfigDir(seed.profile), seed.cwd ?? process.cwd(), seed.claudeSessionId);
   // перед повтором ждущих реплик — весь файл: взята могла быть час назад, за пределами хвоста
   if (full) return scanTakenMessages(file, fromTs, 0, 1024 * 1024 * 1024).items;
   const r = scanTakenMessages(file, fromTs, scanned.get(file) ?? 0);
@@ -65,6 +68,11 @@ const { host, driver, url } = await startEngineHost({
     },
     store: new FileSeedStore(join(dataDir, 'sessions.json')),
     queueTakenProbe,
+    // перенос сессий (Э2-6): файлы ручек — <данные>/transfers (0700, живут до release/commit и ≤ 60 мин);
+    // профиль цели сверяется с реестром профилей, транскрипт — из папки Claude Code аккаунта
+    transfersDir: env['PERIMETER_TRANSFERS_DIR'] ?? join(dataDir, 'transfers'),
+    profiles,
+    claudeConfigDir,
   },
 });
 driverRef = driver;

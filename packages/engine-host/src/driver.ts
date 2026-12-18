@@ -9,11 +9,23 @@
 // (queueTakenProbe), иначе закрывается на конце хода; в реестр на диске очередь не пишется.
 // Реестр на диске — registry.ts (SeedStore): после рестарта хоста сессии возвращаются остывшими.
 
+// Перенос сессий между серверами (этап 2, Э2-6) — transfer.ts: v1-форма (транскрипт одним кадром, старое окно) и
+// v2-форма кусками через ручку; семантика и коды — бета (supervisor/src/wss.ts cmd:session.export / import).
+
 import { randomUUID } from 'node:crypto';
-import { canTransition, SessionEngine, takenHas, type EngineHooks, type EngineOptions, type EventDraft, type SpawnInfo, type TakenMessage } from '@perimeter/engine';
-import { FEED_QUEUE_TEXT_MAX, type EffortLevel, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import {
+  canTransition, retargetTranscript, retargetTranscriptFile, SessionEngine, takenHas, transcriptPath,
+  type EngineHooks, type EngineOptions, type EventDraft, type SpawnInfo, type TakenMessage,
+} from '@perimeter/engine';
+import { FEED_QUEUE_TEXT_MAX, TRANSFER_CHUNK_MAX, type EffortLevel, type ExportMeta, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { EngineHost, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
+import { Refusal } from './refusal.js';
 import type { SeedStore } from './registry.js';
+import { Transfers, decodeChunk, readTranscriptWhole } from './transfer.js';
+import type { GitRunner } from './git.js';
 import { evictUntilFree, type WarmthOptions } from './warmth.js';
 
 /** Что хост знает о сессии: всё, чтобы поднять её заново (реестр хоста; на диск — следующим шагом). */
@@ -24,6 +36,12 @@ export interface SessionSeed extends SpawnInfo {
   projectId?: string;
   /** настоящий id сессии харнеса (у Claude — resume); приходит из event:session.init */
   claudeSessionId?: string;
+  /** сессия в архиве: переехала на другой сервер — внизу сайдбара с пометкой movedTo */
+  archived?: boolean;
+  /** сессия переехала в другую среду (метка среды-цели, как её назвал клиент: «VPS») */
+  movedTo?: string;
+  /** сессия приехала из другой среды (метка среды-источника — плашка в ленте) */
+  movedFrom?: string;
 }
 
 /** Фабрика запроса движка: вход-очередь и хуки → QueryLike (адаптер Claude — @perimeter/engine, sdkFactory). */
@@ -51,12 +69,38 @@ export interface SessionDriverOptions {
    * очередь закрывается на конце хода, а после смерти процесса отдаётся агенту снова.
    */
   queueTakenProbe?: (sessionId: string, fromTs: number, full?: boolean) => TakenMessage[];
+  /**
+   * Перенос сессий (transfer.ts): папка файлов ручек `<dir>/<handle>.jsonl|part` — 0700, файлы 0600 (по умолчанию —
+   * своя во временной папке процесса; host-main даёт `<данные>/transfers`). Ручка живёт transferTtlMs
+   * (по умолчанию TRANSFER_TTL_MS = 60 мин) и до release/commit; при остановке хоста всё убирается.
+   */
+  transfersDir?: string;
+  transferTtlMs?: number;
+  /** git для правок источника (HEAD, патч, новые файлы) и цели (проверка и применение патча); по умолчанию настоящий */
+  git?: GitRunner;
+  /** профили аккаунтов хоста (ProfileEnvs): импорт сверяет с ними профиль цели; нет — аккаунт один, любое имя — UNKNOWN_PROFILE */
+  profiles?: { list(): string[] };
+  /** папка Claude Code (<CLAUDE_CONFIG_DIR>) аккаунта сессии: экспорт читает транскрипт оттуда, импорт пишет туда (по умолчанию — env процесса, иначе ~/.claude) */
+  claudeConfigDir?: (profile: string | undefined) => string;
   log?: (line: string) => void;
 }
 
-/** Отказ на команду: код уйдёт клиенту как есть. */
-class Refusal extends Error {
-  constructor(readonly code: string, message: string) { super(message); }
+/** Что заводит цель из кадра импорта (v1 и v2 несут одни поля): имя, настройки, аккаунт, проект, патч, откуда приехала. */
+export interface ImportSpec {
+  name: string;
+  claudeSessionId: string;
+  cwd: string;
+  projectId?: string;
+  model?: string;
+  permissionMode?: string;
+  profile?: string;
+  effort?: EffortLevel;
+  ultracode?: boolean;
+  /** патч незакоммиченных правок источника; применяется только на ту же базу (baseCommit = HEAD цели) */
+  patch?: string;
+  baseCommit?: string;
+  /** метка среды-источника — плашка в ленте и сайдбаре */
+  movedFrom: string;
 }
 
 interface Live {
@@ -77,6 +121,12 @@ interface Live {
 }
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
+/** Ручка переноса из кадра: нет (схема кадра пустила бы только uuid — это оборона без хаба) — HANDLE_UNKNOWN, как чужая. */
+const handleOf = (f: Record<string, unknown>): string => {
+  const h = str(f['handle']);
+  if (!h) throw new Refusal('HANDLE_UNKNOWN', 'в кадре нет ручки переноса (handle)');
+  return h;
+};
 const isBusy = (st: SessionState | undefined): boolean => st === 'working' || st === 'waiting_permission' || st === 'waiting_input';
 /** Сессия ничем не занята: между ходами, после Esc, упавшая — процесс можно остановить, ничего не прервав. */
 const isCalmState = (st: SessionState | undefined): boolean => st === 'idle' || st === 'interrupted' || st === 'error';
@@ -99,14 +149,28 @@ function summaryOf(seed: SessionSeed, state: SessionState): SessionSummaryWithQu
     ...(seed.compactWindow !== undefined ? { compactWindow: seed.compactWindow } : {}),
     ...(seed.provider !== undefined ? { provider: seed.provider } : {}),
     ...(seed.harness !== undefined ? { harness: seed.harness } : {}),
+    ...(seed.archived === true ? { archived: true } : {}),
+    ...(seed.movedTo !== undefined ? { movedTo: seed.movedTo } : {}),
+    ...(seed.movedFrom !== undefined ? { movedFrom: seed.movedFrom } : {}),
   };
 }
 
 export class SessionDriver implements EngineDriver {
+  /** возможности уровня 2, которые хост объявит хабу (ack на hello): перенос сессий — и v1-формой, и кусками */
+  readonly features: readonly string[] = ['session.transfer'];
   private host: EngineHost | null = null;
   private readonly sessions = new Map<string, Live>();
+  /** ручки переносов: файлы экспорта и растущие файлы импорта */
+  private readonly transfers: Transfers;
 
-  constructor(private readonly o: SessionDriverOptions) {}
+  constructor(private readonly o: SessionDriverOptions) {
+    this.transfers = new Transfers({
+      dir: o.transfersDir ?? join(tmpdir(), `perimeter-transfers-${process.pid}`),
+      ...(o.transferTtlMs !== undefined ? { ttlMs: o.transferTtlMs } : {}),
+      ...(o.git !== undefined ? { git: o.git } : {}),
+      log: (l) => this.o.log?.(l),
+    });
+  }
 
   /** Хост, в который драйвер кладёт поток: вызывается после создания EngineHost с этим драйвером. */
   attach(host: EngineHost): void {
@@ -184,12 +248,12 @@ export class SessionDriver implements EngineDriver {
         return data === undefined ? { ok: true } : { ok: true, data };
       },
       (err: unknown): CommandResult => (err instanceof Refusal
-        ? { ok: false, code: err.code, message: err.message }
+        ? { ok: false, code: err.code, message: err.message, ...(err.data !== undefined ? { data: err.data } : {}) }
         : { ok: false, code: 'INTERNAL', message: `${type}: ${String((err as Error)?.message ?? err).slice(0, 1800)}` }),
     );
   }
 
-  /** Хост останавливается: погасить движки (висящие карточки харнес гасит с отказом сам). */
+  /** Хост останавливается: погасить движки (висящие карточки харнес гасит с отказом сам), убрать файлы переносов. */
   async stop(): Promise<void> {
     this.warmthOn = false;
     if (this.warmthTimer !== null) { clearTimeout(this.warmthTimer); this.warmthTimer = null; }
@@ -198,6 +262,7 @@ export class SessionDriver implements EngineDriver {
       await s.engine?.stop().catch(() => undefined);
     }
     this.o.store?.flush();
+    this.transfers.clear();
   }
 
   // ─── команды ───────────────────────────────────────────────────────────────
@@ -279,6 +344,20 @@ export class SessionDriver implements EngineDriver {
         this.persist();
         return undefined;
       }
+      // ─── перенос сессий (transfer.ts; семантика — бета) ───
+      case 'cmd:session.export': return this.exportV1(id, f);
+      case 'cmd:session.import': return this.importV1(f);
+      case 'cmd:session.export.begin': return this.exportBegin(id, f);
+      case 'cmd:session.export.read': {
+        const offset = f['offset'];
+        const length = f['length'];
+        const chunk = this.transfers.read(handleOf(f), typeof offset === 'number' ? offset : 0, typeof length === 'number' ? length : TRANSFER_CHUNK_MAX);
+        return { data: chunk.data, offset: chunk.offset, bytes: chunk.bytes, eof: chunk.eof };
+      }
+      case 'cmd:session.export.release': return { released: this.transfers.release(handleOf(f)) };
+      case 'cmd:session.import.begin': return this.importBegin(f);
+      case 'cmd:session.import.chunk': return this.transfers.append(handleOf(f), decodeChunk(String(f['data'] ?? '')));
+      case 'cmd:session.import.commit': return this.importCommit(handleOf(f));
       default:
         throw new Refusal('UNSUPPORTED', `хост движков не исполняет ${String(f['type'] ?? '—')}`);
     }
@@ -335,6 +414,185 @@ export class SessionDriver implements EngineDriver {
     this.persist();
     this.publishSeed(id);
     return {};
+  }
+
+  // ─── перенос сессий между серверами ───────────────────────────────────────
+
+  /** Папка Claude Code аккаунта сессии: транскрипты живут в <config>/projects/<слаг cwd>/<claudeSessionId>.jsonl. */
+  private configDirOf(profile: string | undefined): string {
+    return (this.o.claudeConfigDir ?? (() => process.env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude')))(profile);
+  }
+
+  /** Транскрипт сессии: ещё нет истории — EMPTY_SESSION (переносить нечего). */
+  private transcriptOf(s: Live): string {
+    if (!s.seed.claudeSessionId || !s.seed.cwd) throw new Refusal('EMPTY_SESSION', 'у сессии ещё нет истории — переносить нечего');
+    return transcriptPath(this.configDirOf(s.seed.profile), s.seed.cwd, s.seed.claudeSessionId);
+  }
+
+  /** Спокойную можно переносить: между ходами, после Esc, остывшую; работающую (ход, карточка, вопрос) — нет. */
+  private assertCalm(id: string): void {
+    const st = this.stateOf(id);
+    if (st !== 'idle' && st !== 'dead' && st !== 'interrupted') throw new Refusal('SESSION_BUSY', 'сессия работает — дождитесь конца хода');
+  }
+
+  /**
+   * Сессия уехала: процесс гаснет (dead), запись уходит в архив с пометкой «переехала → to», очередь — прочь
+   * (ждущие реплики остались бы висеть у архивной записи). За время остановки сессию могли возродить сообщением —
+   * тогда её не трогаем (busy).
+   */
+  private async markMoved(id: string, to: string): Promise<void> {
+    const s = this.require(id);
+    this.assertCalm(id);
+    await this.halt(id);
+    if (this.stateOf(id) !== 'dead') throw new Refusal('SESSION_BUSY', 'сессия работает — дождитесь конца хода');
+    s.seed.archived = true;
+    s.seed.movedTo = to;
+    s.refs.clear();
+    s.full.clear();
+    this.setQueue(id, []);
+    this.persist();
+    this.publishSeed(id);
+  }
+
+  /** Слова источника о сессии — сводка (уже «переехавшая») плюс то, чего в сводке нет: claudeSessionId и cwd. */
+  private exportMeta(id: string): ExportMeta {
+    const s = this.sessions.get(id)!;
+    const { queue: _q, ...summary } = summaryOf(s.seed, this.stateOf(id) ?? 'dead');
+    return { ...summary, claudeSessionId: s.seed.claudeSessionId!, cwd: s.seed.cwd! };
+  }
+
+  private targetOf(f: Record<string, unknown>): string {
+    const to = str(f['to']);
+    if (!to) throw new Refusal('BAD_REQUEST', 'нужна метка среды-цели (to) — с ней сессия уйдёт в архив');
+    return to;
+  }
+
+  /** v1-форма (старое окно): транскрипт целиком в кадре — до TRANSFER_V1_MAX_BYTES, тяжелее — кусками (v2). */
+  private async exportV1(id: string, f: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const to = this.targetOf(f);
+    const s = this.require(id);
+    this.assertCalm(id);
+    const text = readTranscriptWhole(this.transcriptOf(s));
+    const state = await this.transfers.stateOf(s.seed.cwd!);
+    await this.markMoved(id, to);
+    return { sessionId: id, transcript: text, headCommit: state.headCommit, patch: state.patch, untracked: state.untracked, meta: this.exportMeta(id) };
+  }
+
+  /** v2-форма: файл копируется под ручку, читается кусками (export.read) и отпускается (export.release). */
+  private async exportBegin(id: string, f: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const to = this.targetOf(f);
+    const s = this.require(id);
+    this.assertCalm(id);
+    const made = await this.transfers.exportFile(this.transcriptOf(s));
+    try {
+      const state = await this.transfers.stateOf(s.seed.cwd!);
+      await this.markMoved(id, to);
+      return {
+        handle: made.handle, bytes: made.bytes, sha256: made.sha256, headCommit: state.headCommit,
+        ...(state.patch !== null ? { patch: state.patch } : {}), ...(state.patchOmitted ? { patchOmitted: true } : {}),
+        untracked: state.untracked, meta: this.exportMeta(id), chunkMax: TRANSFER_CHUNK_MAX,
+      };
+    } catch (err) {
+      this.transfers.release(made.handle); // сессия не пометилась (успела возродиться) — ручка не висит до таймаута
+      throw err;
+    }
+  }
+
+  /** Поля сеанса из кадра импорта (v1 и v2 — одни); проект по имени разрешает хаб до хоста, хосту нужно cwd. */
+  private importSpec(f: Record<string, unknown>): ImportSpec {
+    const name = str(f['name']);
+    const claudeSessionId = str(f['claudeSessionId']);
+    const movedFrom = str(f['movedFrom']);
+    if (!name || !claudeSessionId || !movedFrom) throw new Refusal('BAD_REQUEST', 'нужны name, claudeSessionId и movedFrom');
+    if (f['project'] !== undefined) throw new Refusal('UNSUPPORTED', 'хост не знает проектов по имени — пришлите projectId и cwd (хаб подставляет их сам)');
+    const cwd = str(f['cwd']);
+    const projectId = str(f['projectId']);
+    if (projectId !== undefined && cwd === undefined) throw new Refusal('UNSUPPORTED', 'хост не знает папку проекта — пришлите cwd (хаб подставляет путь проекта)');
+    const effort = str(f['effort']);
+    return {
+      name, claudeSessionId, movedFrom,
+      cwd: cwd ?? process.cwd(),
+      ...(projectId !== undefined ? { projectId } : {}),
+      ...(str(f['model']) !== undefined ? { model: str(f['model']) } : {}),
+      ...(str(f['permissionMode']) !== undefined ? { permissionMode: str(f['permissionMode']) } : {}),
+      ...(str(f['profile']) !== undefined ? { profile: str(f['profile']) } : {}),
+      ...(effort !== undefined ? { effort: effort as EffortLevel } : {}),
+      ...(f['ultracode'] === true ? { ultracode: true } : {}),
+      ...(str(f['patch']) !== undefined ? { patch: str(f['patch'])! } : {}),
+      ...(str(f['baseCommit']) !== undefined ? { baseCommit: str(f['baseCommit'])! } : {}),
+    };
+  }
+
+  /** Аккаунт цели: имя должно быть среди профилей хоста (profiles.json); реестра нет — аккаунт один, любое имя чужое. */
+  private checkProfile(profile: string | undefined): void {
+    if (profile === undefined) return;
+    if (!(this.o.profiles?.list() ?? []).includes(profile)) throw new Refusal('UNKNOWN_PROFILE', `профиля «${profile}» нет на этом сервере`);
+  }
+
+  /** v1-форма (старое окно): транскрипт одним куском в кадре — хаб пропускает тяжёлый кадр (BULKY_COMMANDS). */
+  private async importV1(f: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const transcript = str(f['transcript']);
+    if (!transcript) throw new Refusal('BAD_REQUEST', 'нужен transcript (jsonl одним куском)');
+    return this.importSession(this.importSpec(f), { text: transcript });
+  }
+
+  /** v2-форма: проверки, которым не нужно тело (аккаунт, база патча), — до передачи; commit сверяет базу снова. */
+  private async importBegin(f: Record<string, unknown>): Promise<{ handle: string; chunkMax: number }> {
+    const spec = this.importSpec(f);
+    const bytes = f['bytes'];
+    const sha256 = str(f['sha256']);
+    if (typeof bytes !== 'number' || !Number.isInteger(bytes) || bytes <= 0 || !sha256) throw new Refusal('BAD_REQUEST', 'нужны bytes (сколько придёт) и sha256 файла');
+    this.checkProfile(spec.profile);
+    await this.transfers.checkBase(spec.cwd, spec.patch, spec.baseCommit);
+    return { ...this.transfers.importFile(bytes, sha256, spec), chunkMax: TRANSFER_CHUNK_MAX };
+  }
+
+  /** Файл сверен (размер, сумма) — заводим сессию из слов begin; файл приёма убирается в любом случае. */
+  private async importCommit(handle: string): Promise<{ sessionId: string; session: SessionSummaryWithQueueV2 }> {
+    const taken = await this.transfers.takeImport(handle);
+    try {
+      return await this.importSession(taken.meta as ImportSpec, { file: taken.file });
+    } finally {
+      taken.remove();
+    }
+  }
+
+  /**
+   * Импорт (общее для v1 и v2), как в бете: аккаунт цели → патч правок на ту же базу (git apply --check, apply) →
+   * транскрипт в папку слага здешнего cwd с переписанным cwd внутри записей → сессия остывшей (dead) с movedFrom;
+   * хаб узнаёт записью m и рассылает session.created.
+   */
+  private async importSession(spec: ImportSpec, body: { text: string } | { file: string }): Promise<{ sessionId: string; session: SessionSummaryWithQueueV2 }> {
+    this.checkProfile(spec.profile);
+    const to = transcriptPath(this.configDirOf(spec.profile), spec.cwd, spec.claudeSessionId);
+    const fail = (what: string, err: unknown): Refusal => (err instanceof Refusal ? err : new Refusal('IMPORT_FAILED', `${what}: ${String((err as Error)?.message ?? err).slice(0, 300)}`));
+    try {
+      if (spec.patch !== undefined) {
+        await this.transfers.checkBase(spec.cwd, spec.patch, spec.baseCommit);
+        await this.transfers.applyPatch(spec.cwd, spec.patch);
+      }
+      mkdirSync(dirname(to), { recursive: true });
+      if ('text' in body) writeFileSync(to, retargetTranscript(body.text, spec.cwd), { encoding: 'utf8', mode: 0o600 });
+      else await retargetTranscriptFile(body.file, to, spec.cwd);
+    } catch (err) {
+      throw fail('не удалось принять сессию', err);
+    }
+    const id = randomUUID();
+    try {
+      this.open({
+        id, name: spec.name, cwd: spec.cwd, claudeSessionId: spec.claudeSessionId, movedFrom: spec.movedFrom,
+        ...(spec.projectId !== undefined ? { projectId: spec.projectId } : {}),
+        ...(spec.model !== undefined ? { model: spec.model } : {}),
+        ...(spec.permissionMode !== undefined ? { permissionMode: spec.permissionMode } : {}),
+        ...(spec.profile !== undefined ? { profile: spec.profile } : {}),
+        ...(spec.effort !== undefined ? { effort: spec.effort } : {}),
+        ...(spec.ultracode === true ? { ultracode: true } : {}),
+      }, 'dead');
+    } catch (err) {
+      rmSync(to, { force: true });
+      throw fail('не удалось завести сессию', err);
+    }
+    return { sessionId: id, session: this.host!.session(id)!.summary };
   }
 
   // ─── реплики и очередь ─────────────────────────────────────────────────────

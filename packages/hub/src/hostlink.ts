@@ -125,7 +125,7 @@ export class HostLink {
     let frame: HostLinkFrame;
     try { frame = hostLinkFrameSchema.parse(JSON.parse(raw)); } catch { return; /* битый кадр канала — молча */ }
     switch (frame.type) {
-      case 'host.attach': return this.attached(frame.hostId, frame.sessions);
+      case 'host.attach': return this.attached(frame.hostId, frame.sessions, frame.features ?? []);
       case 'host.batch': {
         const n = this.apply(frame.sessionId, frame.items, frame.live);
         if (this.o.ack !== false && n >= 0) this.send({ v: 1, ts: Date.now(), type: 'hub.ack', sessionId: frame.sessionId, n });
@@ -143,9 +143,10 @@ export class HostLink {
     }
   }
 
-  /** Хост показал живые сессии: сводки — в реестр, хосту — курсоры из наших журналов. */
-  private attached(hostId: string, sessions: Array<{ session: SessionSummaryWithQueueV2; buffered?: number }>): void {
+  /** Хост показал живые сессии и свои возможности: сводки — в реестр, возможности — в ack на hello, хосту — курсоры из наших журналов. */
+  private attached(hostId: string, sessions: Array<{ session: SessionSummaryWithQueueV2; buffered?: number }>, features: readonly string[] = []): void {
     this.hostId = hostId;
+    this.hub.hostFeaturesOf(features);
     // хост перезапустился при живом хабе: его номера источника снова идут с 1 — «уже применённое» прошлого
     // воплощения к ним не относится (иначе записи нового хоста молча пропускались бы до прежнего номера)
     if (this.appliedHostId !== hostId) {

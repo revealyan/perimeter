@@ -652,6 +652,10 @@ export const cmdSessionImport = cmdBase.extend({
   name: z.string().min(1),
   /** имя проекта (связь по имени, как в синке); нет — сессия без проекта */
   project: z.string().optional(),
+  /** папка сессии на цели (добавка v2, Э2-6: иначе парсер v1 вырезал бы её); нет — путь проекта (его подставляет хаб v2, разрешив project по имени) или cwd процесса хоста */
+  cwd: z.string().optional(),
+  /** id проекта на цели (добавка v2: хост v2 хранит его в реестре); хаб подставляет сам, разрешив project по имени */
+  projectId: z.string().optional(),
   /** транскрипт claude одним куском jsonl */
   transcript: z.string().min(1),
   /** id сессии claude — имя файла транскрипта и ключ --resume */

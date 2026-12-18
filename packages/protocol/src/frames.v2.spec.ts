@@ -12,13 +12,14 @@ import {
   FEED_PAGE_BUDGET_BYTES, FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FEED_PREVIEW_MAX_BYTES, FEED_QUEUE_MAX, FEED_QUEUE_TEXT_MAX,
   FEED_TEXT_MAX, MAX_FRAME_BYTES, MIN_PROTOCOL_LEVEL, PING_CLIENT_MS, PING_CLIENT_MISSES_MAX, PING_CLIENT_TIMEOUT_MS,
   PAIR_TTL_MS, PONG_TIMEOUT_MS, PROTOCOL_LEVEL, PROTOCOL_LEVELS, SERVER_FEATURES, SNAPSHOT_PAGE_BUDGET_BYTES, SUBSCRIPTION_MAX, V2_CMD_TYPES,
-  V2_EVENT_TYPES,
+  V2_EVENT_TYPES, TRANSFER_CHUNK_MAX, TRANSFER_CHUNK_MAX_B64, TRANSFER_MAX_BYTES, TRANSFER_PATCH_MAX_CHARS, TRANSFER_TTL_MS,
   CmdV2Schema, DeltaBatcher, EventV2Schema, applyUpsert, cmdHelloSchema, decodeFeedCursor, deviceAuthSchema,
   editSchema, encodeFeedCursor, eventAuthChallenge, eventFeedDelta, eventFeedItem, eventSessionQueueV2,
   feedChunkDataSchema, feedCursorSchema, feedItemSchema, feedPageDataSchema, fitFeedPage, fitsFrame, frameBytes,
   cmdDevicePairConfirm, cmdDevicePairJoin, helloAck, journalRecordSchema, negotiateLevel, parseFrameV2, queuedMessageSchemaV2, rightFor,
   resumeDecision,
   sessionSummarySchemaV2, snapshotSchema, sortFeed, subscribeAckDataSchema,
+  exportBeginDataSchema, exportReadDataSchema, importBeginDataSchema, importChunkDataSchema, importCommitDataSchema,
   type FeedItem, type JournalState,
 } from './frames.v2.js';
 
@@ -91,6 +92,15 @@ const cmdSamples: unknown[] = [
   env({ id: 'd5', type: 'cmd:device.pair.join', pairId: 'pair_1', secret: 'k'.repeat(43), name: 'Телефон · PWA', platform: 'iOS · Safari', pubkey: PUBKEY }),
   env({ id: 'd6', type: 'cmd:device.pair.confirm', pairId: 'pair_1', rights: ['read'] }),
   env({ id: 'd7', type: 'cmd:device.pair.cancel', pairId: 'pair_1' }),
+  // перенос сессий (Э2-6): экспорт кусками, чтение, отпускание; импорт кусками
+  env({ id: 'x1', sessionId: sid, type: 'cmd:session.export.begin', to: 'VPS' }),
+  env({ id: 'x2', type: 'cmd:session.export.read', handle: '7d0b3b0e-6a8f-4f3e-9c2d-1a2b3c4d5e6f', offset: 0 }),
+  env({ id: 'x3', type: 'cmd:session.export.read', handle: '7d0b3b0e-6a8f-4f3e-9c2d-1a2b3c4d5e6f', offset: 131072, length: 4096 }),
+  env({ id: 'x4', type: 'cmd:session.export.release', handle: '7d0b3b0e-6a8f-4f3e-9c2d-1a2b3c4d5e6f' }),
+  env({ id: 'i1', type: 'cmd:session.import.begin', name: 'Разбор', claudeSessionId: 'claude-7', bytes: 2048, sha256: 'a'.repeat(64), projectId: 'p1', cwd: '/srv/proj', movedFrom: 'ноутбук' }),
+  env({ id: 'i2', type: 'cmd:session.import.begin', name: 'Разбор', claudeSessionId: 'claude-7', bytes: 1, sha256: 'a'.repeat(64), project: 'demo', model: 'glm-5.4', profile: 'zai', effort: 'high', patch: '--- a\n+++ b\n', baseCommit: 'b'.repeat(40), untracked: ['new.txt'], movedFrom: 'ноутбук' }),
+  env({ id: 'i3', type: 'cmd:session.import.chunk', handle: '7d0b3b0e-6a8f-4f3e-9c2d-1a2b3c4d5e6f', data: Buffer.alloc(TRANSFER_CHUNK_MAX, 1).toString('base64') }),
+  env({ id: 'i4', type: 'cmd:session.import.commit', handle: '7d0b3b0e-6a8f-4f3e-9c2d-1a2b3c4d5e6f' }),
 ];
 
 const eventSamples: unknown[] = [
@@ -883,5 +893,90 @@ describe('v2: права устройств на команды (§3.4)', () => 
     expect(ERROR_CODES_V2).toContain('PAIR_NOT_FOUND');
     expect(v2.CLOSE_CODES.DEVICE_REVOKED).toBe(4402);
     expect(SERVER_FEATURES).toContain('device.auth');
+  });
+});
+
+describe('v2: перенос сессий между серверами (Э2-6) — кадры кусками', () => {
+  const handle = '7d0b3b0e-6a8f-4f3e-9c2d-1a2b3c4d5e6f';
+  const meta = { id: sid, name: 'Разбор', state: 'dead', needs: null, claudeSessionId: 'claude-7', cwd: '/home/yan/proj', archived: true, movedTo: 'VPS', model: 'glm-5.4', projectId: 'p1' };
+
+  it('шесть команд разбираются парсером уровня 2 (иначе хаб молча выбросил бы их как незнакомые), v1-парсер их не знает', () => {
+    const types = ['cmd:session.export.begin', 'cmd:session.export.read', 'cmd:session.export.release', 'cmd:session.import.begin', 'cmd:session.import.chunk', 'cmd:session.import.commit'];
+    for (const t of types) {
+      const s = cmdSamples.find((x) => (x as { type: string }).type === t)!;
+      const r = parseFrameV2(s);
+      expect(r.ok && !('unknownType' in r), t).toBe(true);
+      expect(parseFrameV2(s, v1.parseFrame)).toEqual(r); // без запасного: v2-команда не уходит в v1
+      const old = v1.parseFrame(s);
+      expect(old.ok && 'unknownType' in old, `${t} уровню 1 — незнакомый`).toBe(true);
+      expect(rightFor(t)).toBe('admin'); // как экспорт/импорт одним кадром
+    }
+    expect(V2_CMD_TYPES).toEqual(expect.arrayContaining(types));
+  });
+
+  it('кусок: ≤ TRANSFER_CHUNK_MAX байт → base64 ≤ TRANSFER_CHUNK_MAX_B64; кадр с максимальным куском влезает в 256 КБ с запасом', () => {
+    expect(TRANSFER_CHUNK_MAX).toBe(128 * 1024);
+    expect(TRANSFER_CHUNK_MAX_B64).toBe(174_764);
+    const chunk = Buffer.alloc(TRANSFER_CHUNK_MAX, 0xff).toString('base64');
+    expect(chunk.length).toBe(TRANSFER_CHUNK_MAX_B64);
+    const frame = env({ id: 'k', type: 'cmd:session.import.chunk', handle, data: chunk });
+    expect(fitsFrame(frame)).toBe(true);
+    expect(MAX_FRAME_BYTES - frameBytes(frame)).toBeGreaterThan(64 * 1024); // запас на конверт и поля
+    expect(CmdV2Schema.safeParse(frame).success).toBe(true);
+    // тяжелее — SCHEMA (не FRAME_TOO_LARGE: предел держит схема, а не транспорт); base64 считает четверками, поэтому
+    // +2 байта — уже длиннее (хост сверх того режет сам кусок по байтам)
+    const over = Buffer.alloc(TRANSFER_CHUNK_MAX + 2, 1).toString('base64');
+    expect(over.length).toBeGreaterThan(TRANSFER_CHUNK_MAX_B64);
+    expect(CmdV2Schema.safeParse(env({ id: 'k', type: 'cmd:session.import.chunk', handle, data: over })).success).toBe(false);
+    expect(CmdV2Schema.safeParse(env({ id: 'k', type: 'cmd:session.import.chunk', handle, data: 'не base64!!' })).success).toBe(false);
+    expect(CmdV2Schema.safeParse(env({ id: 'k', type: 'cmd:session.import.chunk', handle, data: '' })).success).toBe(false);
+    // чтение: length по усмотрению клиента, но не больше куска
+    expect(CmdV2Schema.safeParse(env({ id: 'r', type: 'cmd:session.export.read', handle, offset: 0, length: TRANSFER_CHUNK_MAX })).success).toBe(true);
+    expect(CmdV2Schema.safeParse(env({ id: 'r', type: 'cmd:session.export.read', handle, offset: 0, length: TRANSFER_CHUNK_MAX + 1 })).success).toBe(false);
+    expect(CmdV2Schema.safeParse(env({ id: 'r', type: 'cmd:session.export.read', handle, offset: -1 })).success).toBe(false);
+  });
+
+  it('import.begin: размер 1..TRANSFER_MAX_BYTES, sha256 — 64 hex, movedFrom обязателен; патч — не больше TRANSFER_PATCH_MAX_CHARS', () => {
+    const base = { id: 'b', type: 'cmd:session.import.begin', name: 'Разбор', claudeSessionId: 'claude-7', sha256: 'a'.repeat(64), movedFrom: 'ноутбук' };
+    expect(TRANSFER_MAX_BYTES).toBe(1024 * 1024 * 1024);
+    expect(CmdV2Schema.safeParse(env({ ...base, bytes: 1 })).success).toBe(true);
+    expect(CmdV2Schema.safeParse(env({ ...base, bytes: TRANSFER_MAX_BYTES })).success).toBe(true);
+    expect(CmdV2Schema.safeParse(env({ ...base, bytes: 0 })).success).toBe(false);
+    expect(CmdV2Schema.safeParse(env({ ...base, bytes: TRANSFER_MAX_BYTES + 1 })).success).toBe(false);
+    expect(CmdV2Schema.safeParse(env({ ...base, bytes: 1.5 })).success).toBe(false);
+    expect(CmdV2Schema.safeParse(env({ ...base, bytes: 10, sha256: 'abc' })).success).toBe(false);
+    expect(CmdV2Schema.safeParse(env({ ...base, bytes: 10, sha256: 'A'.repeat(64) })).success).toBe(false); // только строчные hex
+    const { movedFrom: _m, ...noFrom } = base;
+    expect(CmdV2Schema.safeParse(env({ ...noFrom, bytes: 10 })).success).toBe(false);
+    expect(CmdV2Schema.safeParse(env({ ...base, bytes: 10, patch: 'x'.repeat(TRANSFER_PATCH_MAX_CHARS) })).success).toBe(true);
+    expect(CmdV2Schema.safeParse(env({ ...base, bytes: 10, patch: 'x'.repeat(TRANSFER_PATCH_MAX_CHARS + 1) })).success).toBe(false);
+    // кадр с патчем на пределе — тяжёлый: тяжелее 256 КБ, но в предел транспорта (16 МиБ) влезает
+    const heavy = env({ ...base, bytes: 10, patch: 'x'.repeat(TRANSFER_PATCH_MAX_CHARS) });
+    expect(fitsFrame(heavy)).toBe(false);
+    expect(frameBytes(heavy)).toBeLessThan(16 * 1024 * 1024);
+  });
+
+  it('ответы разбираются по своим схемам: begin экспорта (handle, bytes, sha256, headCommit, meta, chunkMax), read (data, offset, eof), commit (session)', () => {
+    const begin = { handle, bytes: 2048, sha256: 'a'.repeat(64), headCommit: null, untracked: [], meta, chunkMax: TRANSFER_CHUNK_MAX };
+    expect(exportBeginDataSchema.safeParse(begin).success).toBe(true);
+    expect(parsed(parseFrameV2(ack('x1', begin)))).toMatchObject({ ok: true, data: { handle, chunkMax: TRANSFER_CHUNK_MAX } });
+    expect(exportBeginDataSchema.safeParse({ ...begin, headCommit: 'b'.repeat(40), patch: '--- a\n', patchOmitted: true }).success).toBe(true);
+    expect(exportBeginDataSchema.safeParse({ ...begin, meta: { ...meta, cwd: undefined } }).success).toBe(false); // cwd и claudeSessionId — обязательны: цели нужны для resume
+    expect(exportBeginDataSchema.safeParse({ ...begin, headCommit: undefined }).success).toBe(false); // «не git» — явный null
+    const read = { data: 'AAE=', offset: 0, bytes: 3, eof: false };
+    expect(exportReadDataSchema.safeParse(read).success).toBe(true);
+    expect(exportReadDataSchema.safeParse({ data: 'не base64', offset: 0, bytes: 3, eof: false }).success).toBe(false);
+    expect(importBeginDataSchema.safeParse({ handle, chunkMax: TRANSFER_CHUNK_MAX }).success).toBe(true);
+    expect(importChunkDataSchema.safeParse({ received: 131072 }).success).toBe(true);
+    expect(importChunkDataSchema.safeParse({ received: -1 }).success).toBe(false);
+    const commit = { sessionId: sid, session: { ...summary, state: 'dead', movedFrom: 'ноутбук' } };
+    expect(importCommitDataSchema.safeParse(commit).success).toBe(true);
+    expect(importCommitDataSchema.safeParse({ sessionId: sid, session: { name: 'без id и состояния' } }).success).toBe(false);
+  });
+
+  it('код refusal переноса — в ERROR_CODES_V2; возможность session.transfer — в SERVER_FEATURES (объявляет хост); ручка живёт 60 минут', () => {
+    for (const c of ['SESSION_BUSY', 'EMPTY_SESSION', 'NO_TRANSCRIPT', 'UNKNOWN_PROJECT', 'UNKNOWN_PROFILE', 'PATCH_BASE_MISMATCH', 'PATCH_FAILED', 'IMPORT_FAILED', 'HANDLE_UNKNOWN', 'HANDLE_EXPIRED', 'SIZE_MISMATCH', 'SHA256_MISMATCH']) expect(ERROR_CODES_V2, c).toContain(c);
+    expect(SERVER_FEATURES).toContain('session.transfer');
+    expect(TRANSFER_TTL_MS).toBe(60 * 60_000);
   });
 });

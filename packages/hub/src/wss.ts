@@ -16,7 +16,7 @@ export interface HubServerOptions extends HubOptions {
   devOrigins?: boolean;
   /** публичный адрес пульта (https://домен): страницы с него за обратным прокси входят по ключу устройства */
   publicOrigin?: string;
-  /** потолок кадра с картинками (cmd:message.send); тяжелее сокет закрывается транспортом */
+  /** потолок тяжёлого кадра (BULKY_COMMANDS: cmd:message.send с картинками, импорт сессии одним куском); тяжелее сокет закрывается транспортом */
   maxPayloadBytes?: number;
   pingMs?: number;
   pongTimeoutMs?: number;
@@ -159,7 +159,7 @@ export async function startHubServer(o: HubServerOptions): Promise<HubServer> {
         return;
       }
       conn.bad = 0;
-      // кадр ленты — не тяжелее 256 КБ; кадр с картинками — до maxPayload (транспорт сам режет выше)
+      // кадр ленты — не тяжелее 256 КБ; кадр с картинками или импорт сессии одним куском — до maxPayload (транспорт сам режет выше)
       const size = byteLength(data);
       if (size > MAX_FRAME_BYTES && !isBulky(r['type'])) {
         if (typeof r['id'] === 'string') conn.send({ v: 1, ts: now(), id: r['id'], ok: false, code: 'FRAME_TOO_LARGE', message: `кадр больше ${MAX_FRAME_BYTES} байт`, data: { max: MAX_FRAME_BYTES, bytes: size } });

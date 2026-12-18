@@ -34,6 +34,8 @@ export function normalizeSeed(raw: unknown): SessionSeed | null {
   const provider = str(r['provider']);
   const claudeSessionId = str(r['claudeSessionId']);
   const effort = str(r['effort']);
+  const movedTo = str(r['movedTo']);
+  const movedFrom = str(r['movedFrom']);
   return {
     id,
     cwd,
@@ -44,6 +46,10 @@ export function normalizeSeed(raw: unknown): SessionSeed | null {
     ...(profile !== undefined ? { profile } : {}),
     ...(projectId !== undefined ? { projectId } : {}),
     ...(effort !== undefined ? { effort: effort as EffortLevel } : {}),
+    // перенос между серверами: пометки «переехала → …» (архив) и «приехала из …» переживают рестарт хоста
+    ...(r['archived'] === true ? { archived: true } : {}),
+    ...(movedTo !== undefined ? { movedTo } : {}),
+    ...(movedFrom !== undefined ? { movedFrom } : {}),
     ...(r['ultracode'] === true ? { ultracode: true } : {}),
     ...(typeof r['compactWindow'] === 'number' && Number.isInteger(r['compactWindow']) ? { compactWindow: r['compactWindow'] } : {}),
     ...(provider !== undefined ? { provider: provider as ProviderId } : {}),

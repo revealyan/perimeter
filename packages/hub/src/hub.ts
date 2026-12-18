@@ -3,6 +3,9 @@
 // Спецификация — docs/design/v2/protocol-v2.md §3–§4, §7, §9, §12.
 // Проекты (этап 2, Э2-4) хаб исполняет сам — projects.ts: это не команды движка, без хоста они работают;
 // cmd:session.new { projectId } хаб дополняет папкой проекта и его дефолтами до того, как кадр уйдёт хосту.
+// Перенос сессий (этап 2, Э2-6) исполняет хост (transfer.ts): хаб пропускает тяжёлый кадр импорта одним куском (v1),
+// разрешает проект по имени в кадре импорта (старое окно шлёт имя, хост знает только id) и объявляет возможность
+// session.transfer, когда её объявил хост (host.attach.features).
 import {
   CLOSE_CODES, DEVICE_RIGHTS, ENVELOPE_VERSION, FEED_QUEUE_TEXT_MAX, HELLO_FEATURES, PROTOCOL_LEVEL, SERVER_FEATURES, SUBSCRIPTION_MAX,
   negotiateLevel, parseFrame, parseFrameV2, rightFor, verifyDeviceNonce,
@@ -80,13 +83,22 @@ export interface HubOptions {
 /** Права локального соединения — все: доверие от транспорта (ssh-туннель, окно приложения). */
 const ALL_RIGHTS: ReadonlySet<DeviceRight> = new Set(DEVICE_RIGHTS);
 
-/** Кадры с картинками: тяжелее кадра ленты, их потолок — maxPayload транспорта (как в v1). */
-const BULKY_COMMANDS: readonly string[] = ['cmd:message.send'];
+/** Возможности, которые объявляет не хаб, а хост (панели, браузер, перенос сессий): приходят в host.attach.features. */
+const HOST_FEATURES: readonly string[] = ['panels', 'rb', 'session.transfer'];
+/** Перенос сессий кусками (Э2-6): команды уровня 2, исполняет хост; уровня 1 (старое окно) — export/import одним кадром. */
+const V2_TRANSFER: readonly string[] = ['cmd:session.export.begin', 'cmd:session.export.read', 'cmd:session.export.release', 'cmd:session.import.begin', 'cmd:session.import.chunk', 'cmd:session.import.commit'];
+
+/**
+ * Кадры тяжелее кадра ленты (256 КБ): их потолок — maxPayload транспорта (16 МиБ), как в v1. Картинки с репликой;
+ * импорт сессии одним куском (cmd:session.import: транскрипт в кадре — старое окно) и с патчем правок
+ * (cmd:session.import.begin: патч едет вместе с полями сеанса — кусками идёт только транскрипт).
+ */
+const BULKY_COMMANDS: readonly string[] = ['cmd:message.send', 'cmd:session.import', 'cmd:session.import.begin'];
 
 const ack = (ts: number, id: string, data?: unknown): Record<string, unknown> => ({ v: ENVELOPE_VERSION, ts, id, ok: true, ...(data !== undefined ? { data } : {}) });
 const fail = (ts: number, id: string, code: string, message: string, data?: unknown): Record<string, unknown> => ({ v: ENVELOPE_VERSION, ts, id, ok: false, code, message, ...(data !== undefined ? { data } : {}) });
 
-/** Кадр тяжелее лимита с этой командой — не ошибка: картинки с репликой едут в кадре (§10.1). */
+/** Кадр тяжелее лимита с этой командой — не ошибка: картинки с репликой едут в кадре (§10.1); импорт сессии — транскрипт и патч в кадре (Э2-6). */
 export function isBulky(type: unknown): boolean { return BULKY_COMMANDS.includes(type as string); }
 
 /**
@@ -117,8 +129,10 @@ export class Hub {
   private readonly subs = new Map<string, Set<string>>();
   /** права соединения: локальному — все, внешнему — права его устройства */
   private readonly rights = new Map<string, ReadonlySet<DeviceRight>>();
-  /** что держит сам хаб: device.auth — только с реестром устройств; panels и rb объявляет хост, который их исполняет */
+  /** что держит сам хаб: device.auth — только с реестром устройств; panels, rb и session.transfer объявляет хост, который их исполняет */
   private readonly own: readonly string[];
+  /** что объявил подключённый хост (host.attach.features): panels, rb, session.transfer */
+  private hostFeatures: readonly string[] = [];
   private readonly startedAt: number;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
@@ -127,7 +141,7 @@ export class Hub {
     this.now = o.now ?? Date.now;
     this.log = o.log ?? (() => {});
     this.startedAt = this.now();
-    this.own = SERVER_FEATURES.filter((f) => f !== 'panels' && f !== 'rb' && (f !== 'device.auth' || o.devices !== undefined) && (f !== 'models' || o.models !== undefined || o.account !== undefined) && (f !== 'profiles' || o.account !== undefined));
+    this.own = SERVER_FEATURES.filter((f) => !HOST_FEATURES.includes(f) && (f !== 'device.auth' || o.devices !== undefined) && (f !== 'models' || o.models !== undefined || o.account !== undefined) && (f !== 'profiles' || o.account !== undefined));
     // реестр изменился — соединения отозванных режутся сразу (инвариант 19); спаривание — событием пульту
     o.devices?.onChange(() => this.cutRevoked());
     o.pairing?.listen((e) => this.broadcastAdmin(e));
@@ -135,7 +149,9 @@ export class Hub {
     o.projects?.listen(() => this.broadcastProjects());
   }
 
-  features(): string[] { return [...new Set([...this.own, ...(this.o.features ?? [])])]; }
+  features(): string[] { return [...new Set([...this.own, ...(this.o.features ?? []), ...this.hostFeatures])]; }
+  /** Хост представился (host.attach): его возможности — в ack на hello; переподключился другой хост — список его. */
+  hostFeaturesOf(features: readonly string[]): void { this.hostFeatures = [...features]; }
   /** Потоки, у которых были события (создаётся лениво — первым событием или подпиской). */
   sessions(): SessionStream[] { return [...this.streams.values()]; }
   connected(): number { return this.ready.size; }
@@ -375,8 +391,11 @@ export class Hub {
       default: {
         const run = this.o.dispatch;
         if (!run) return this.no(client, id, type);
-        // проект в cmd:session.new — папка и дефолты проекта, пока кадр не ушёл хосту (хост папки проекта не знает)
-        const framed = type === 'cmd:session.new' ? this.withProject(f) : { ok: true as const, frame: f };
+        // перенос кусками — команды уровня 2 (возможность session.transfer в ack); уровню 1 — как остальные команды v2
+        if (client.level === 1 && V2_TRANSFER.includes(type)) return this.no(client, id, type);
+        // проект в cmd:session.new — папка и дефолты проекта, пока кадр не ушёл хосту (хост папки проекта не знает);
+        // в кадре импорта (перенос сессий) — то же, плюс имя проекта (старое окно шлёт имя, связь по имени как в бете)
+        const framed = type === 'cmd:session.new' ? this.withProject(f) : type === 'cmd:session.import' || type === 'cmd:session.import.begin' ? this.withImportProject(f) : { ok: true as const, frame: f };
         if (!framed.ok) return this.fail(client, id, framed.code, framed.message);
         const r = await run(framed.frame, client);
         client.send(r.ok ? ack(ts, id, r.data) : fail(ts, id, r.code, r.message.slice(0, 2000), r.data));
@@ -435,8 +454,35 @@ export class Hub {
     const own = typeof f['cwd'] === 'string';
     const cwd = own ? (f['cwd'] as string) : project.path;
     if (!own && !isDir(cwd)) return { ok: false, code: 'CWD_NOT_FOUND', message: `папки ${cwd} нет на сервере — сессию не запустить (создайте папку или поменяйте путь проекта)` };
+    return { ok: true, frame: this.withDefaults(f, project, cwd) };
+  }
+
+  /** Папка проекта и его дефолты (аккаунт, модель, режим) — полям, которых клиент не прислал; projectId остаётся в кадре. */
+  private withDefaults(f: Record<string, unknown>, project: { id: string; profile?: string; model?: string; permissionMode?: string }, cwd: string): Record<string, unknown> {
     const keep = (k: 'profile' | 'model' | 'permissionMode', v: string | undefined): Record<string, unknown> => (typeof f[k] !== 'string' && v !== undefined ? { [k]: v } : {});
-    return { ok: true, frame: { ...f, cwd, ...keep('profile', project.profile), ...keep('model', project.model), ...keep('permissionMode', project.permissionMode) } };
+    return { ...f, cwd, projectId: project.id, ...keep('profile', project.profile), ...keep('model', project.model), ...keep('permissionMode', project.permissionMode) };
+  }
+
+  /**
+   * Проект в кадре импорта (перенос сессий, Э2-6; v1 `cmd:session.import` и v2 `import.begin`) — хаб знает проекты,
+   * хост нет. Имя (`project`) — как в бете: связь по имени, нет такого — UNKNOWN_PROJECT до хоста; `projectId` — по id.
+   * Найденный проект даёт cwd (если клиент не прислал свой) и дефолты полям, которых клиент не прислал; имени в кадре
+   * хосту не нужно — оно уходит. Без проекта — кадр как есть: сессия заведётся в cwd клиента (или хоста).
+   */
+  private withImportProject(f: Record<string, unknown>): { ok: true; frame: Record<string, unknown> } | { ok: false; code: string; message: string } {
+    const store = this.o.projects;
+    const name = typeof f['project'] === 'string' ? f['project'] : undefined;
+    const projectId = typeof f['projectId'] === 'string' ? f['projectId'] : undefined;
+    if (!store) {
+      if (name !== undefined) return { ok: false, code: 'NOT_CONFIGURED', message: 'хранилище проектов не сконфигурировано' };
+      return { ok: true, frame: f };
+    }
+    if (name === undefined && projectId === undefined) return { ok: true, frame: f };
+    const project = name !== undefined ? store.byName(name) : store.get(projectId!);
+    if (!project) return { ok: false, code: 'UNKNOWN_PROJECT', message: name !== undefined ? `проекта «${name}» нет на этой машине — создайте его, потом переносите` : `проекта ${projectId} нет` };
+    const own = typeof f['cwd'] === 'string';
+    const { project: _name, ...rest } = f;
+    return { ok: true, frame: this.withDefaults(rest, project, own ? (f['cwd'] as string) : project.path) };
   }
 
   /** Имена профилей аккаунта, которые хаб знает: реестр установщика, нет — что держит реестр сессий; null — источника нет. */

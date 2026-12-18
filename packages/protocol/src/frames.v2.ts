@@ -12,7 +12,7 @@
 import { z } from 'zod';
 // Имена своих экспортов не пересекаются с frames.ts: index.ts перепродаёт оба файла через `export *`.
 import {
-  PROTOCOL_VERSION, eventHello, eventPermissionRequest, eventSessionCreated, modelInfoSchema, profileInfo, projectInfoSchema, sanitizeLastSeq, type ModelInfoFrame,
+  PROTOCOL_VERSION, EffortLevelSchema, eventHello, eventPermissionRequest, eventSessionCreated, modelInfoSchema, profileInfo, projectInfoSchema, sanitizeLastSeq, type ModelInfoFrame,
 } from './frames.js';
 
 // ─── Уровень протокола ─────────────────────────────────────────────────────
@@ -104,6 +104,30 @@ export const PAIR_SECRET_BYTES = 32;
 
 /** Подписок в режиме live/watch на одно соединение — не больше. */
 export const SUBSCRIPTION_MAX = 32;
+
+/**
+ * Перенос сессии между серверами (этап 2, Э2-6; семантика — бета, wss.ts cmd:session.export/import): транскрипт
+ * едет кусками через ручку (файл во временной папке хоста), а не одним кадром — транскрипты бывают десятки и сотни
+ * МБ, кадр — 256 КБ.
+ */
+/** Один перенос — не больше (байт файла транскрипта); тяжелее — err LIMIT на begin. */
+export const TRANSFER_MAX_BYTES = 1024 * 1024 * 1024;
+/**
+ * Кусок переноса: байтов не больше. base64 куска (4/3) с конвертом — около 171 КБ: кадр import.chunk влезает в
+ * обычный лимит 256 КБ с запасом, тяжёлым (BULKY) должен быть только импорт одним кадром (v1).
+ */
+export const TRANSFER_CHUNK_MAX = 128 * 1024;
+/** base64 куска: символов не больше (TRANSFER_CHUNK_MAX байт → 174 764). */
+export const TRANSFER_CHUNK_MAX_B64 = Math.ceil(TRANSFER_CHUNK_MAX / 3) * 4;
+/**
+ * Патч незакоммиченных правок в кадре импорта: символов не больше. В import.begin он едет вместе с остальными
+ * полями — кадр тяжёлый (BULKY, до maxPayload транспорта), в обычные 256 КБ патч не влезает.
+ */
+export const TRANSFER_PATCH_MAX_CHARS = 12 * 1024 * 1024;
+/** Ручка переноса живёт столько и до release (экспорт) / commit (импорт); потом — HANDLE_EXPIRED. */
+export const TRANSFER_TTL_MS = 60 * 60_000;
+/** Одновременно открытых переносов у хоста не больше (каждый — файл до TRANSFER_MAX_BYTES). */
+export const TRANSFER_MAX = 8;
 
 /** Коды закрытия сокета сервером (кроме 1008 «чужой Origin» из v1). */
 export const CLOSE_CODES = {
@@ -211,6 +235,9 @@ const ADMIN_COMMANDS = [
   'cmd:profile.login.start', 'cmd:profile.login.code', 'cmd:profile.login.cancel', 'cmd:profile.token.start', 'cmd:profile.token.take',
   'cmd:migrate.inventory', 'cmd:migrate.export', 'cmd:migrate.read', 'cmd:migrate.upload', 'cmd:migrate.preview', 'cmd:migrate.import', 'cmd:migrate.drop',
   'cmd:session.export', 'cmd:session.import', 'cmd:storage.set',
+  // перенос сессии кусками (этап 2, Э2-6): как экспорт/импорт одним кадром — admin
+  'cmd:session.export.begin', 'cmd:session.export.read', 'cmd:session.export.release',
+  'cmd:session.import.begin', 'cmd:session.import.chunk', 'cmd:session.import.commit',
   'cmd:term.open', 'cmd:term.attach', 'cmd:term.list', 'cmd:term.input', 'cmd:term.resize', 'cmd:term.close',
   'cmd:rb.open', 'cmd:rb.list', 'cmd:rb.attach', 'cmd:rb.ack', 'cmd:rb.navigate', 'cmd:rb.input', 'cmd:rb.resize', 'cmd:rb.close',
   'cmd:delegate.settings', 'cmd:delegate.settings.set',
@@ -356,6 +383,7 @@ export const SERVER_FEATURES = [
   'profiles',       // ack на hello отдаёт профили аккаунтов сервера (profiles), cmd:profile.list — тоже
   'panels',         // терминал, файлы, git, порты (кадры v1)
   'rb',             // удалённый браузер (кадры v1)
+  'session.transfer', // перенос сессий: export.begin/read/release, import.begin/chunk/commit (кусками) и export/import одним кадром (v1)
 ] as const;
 export type ServerFeature = typeof SERVER_FEATURES[number];
 
@@ -1013,6 +1041,119 @@ export type FeedChunkData = z.infer<typeof feedChunkDataSchema>;
 /** Профили аккаунтов — отдельным запросом: hello их больше не возит (тяжесть), изменения — event:profiles. */
 export const cmdProfileList = cmdBase.extend({ type: z.literal('cmd:profile.list') });
 
+// ─── Перенос сессий между серверами (этап 2, Э2-6) ─────────────────────────
+
+/** Ручка переноса: uuid, файл `<данные хоста>/transfers/<handle>.jsonl` (экспорт) или `.part` (импорт). */
+const handleSchema = z.string().uuid();
+const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/, 'sha256 — 64 hex-символа');
+/** base64 куска: стандартный алфавит с паддингом, символов не больше TRANSFER_CHUNK_MAX_B64. */
+const chunkBase64 = z.string().min(1).max(TRANSFER_CHUNK_MAX_B64).regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/, 'кусок — base64');
+const cwdField = z.string().min(1).max(1024);
+
+/** Слова источника о сессии — что нужно цели, чтобы завести её заново: сводка + claudeSessionId и cwd (в сводке их нет). */
+export const exportMetaSchema = sessionSummarySchemaV2.extend({
+  claudeSessionId: z.string().min(1).max(80),
+  cwd: cwdField,
+});
+export type ExportMeta = z.infer<typeof exportMetaSchema>;
+
+/**
+ * Начать экспорт: спокойная сессия (idle, dead, interrupted) — транскрипт копируется в файл ручки, сессия
+ * гаснет и помечается «переехала → to» (архив). Коды: SESSION_NOT_FOUND, SESSION_BUSY, EMPTY_SESSION (ещё нет
+ * истории), NO_TRANSCRIPT (файл не читается), LIMIT (переносов слишком много).
+ */
+export const cmdSessionExportBegin = sessionCmd.extend({
+  type: z.literal('cmd:session.export.begin'),
+  /** метка среды-цели для архивной пометки «переехала → …» */
+  to: z.string().min(1).max(120),
+});
+export const exportBeginDataSchema = z.object({
+  handle: handleSchema,
+  /** размер файла, байт; цель сверяет после приёма */
+  bytes: int,
+  /** sha256 файла; цель сверяет после приёма */
+  sha256: sha256Schema,
+  /** HEAD папки источника — база патча; null — не git-репозиторий */
+  headCommit: z.string().min(1).max(80).nullable(),
+  /** патч незакоммиченных правок (git diff HEAD --binary источника); нет — правок нет */
+  patch: z.string().min(1).max(TRANSFER_PATCH_MAX_CHARS).optional(),
+  /** правки были, но патч тяжелее TRANSFER_PATCH_MAX_CHARS — не поехал */
+  patchOmitted: z.boolean().optional(),
+  /** новые файлы вне git — патчем не едут (цель предупреждает) */
+  untracked: z.array(z.string().min(1).max(1024)).max(5000),
+  /** слова источника: имя, claudeSessionId, cwd, модель, режим, аккаунт, проект, усилие… */
+  meta: exportMetaSchema,
+  /** кусок не больше, байт (TRANSFER_CHUNK_MAX) */
+  chunkMax: int,
+});
+export type ExportBeginData = z.infer<typeof exportBeginDataSchema>;
+
+/** Кусок файла ручки: offset с начала, length по умолчанию и не больше chunkMax. Коды: HANDLE_UNKNOWN, HANDLE_EXPIRED. */
+export const cmdSessionExportRead = cmdBase.extend({
+  type: z.literal('cmd:session.export.read'),
+  handle: handleSchema,
+  offset: int,
+  length: int.max(TRANSFER_CHUNK_MAX).optional(),
+});
+export const exportReadDataSchema = z.object({ data: chunkBase64, offset: int, bytes: int, eof: z.boolean() });
+export type ExportReadData = z.infer<typeof exportReadDataSchema>;
+
+/** Отпустить ручку (файл удалён); повторно — released: false. */
+export const cmdSessionExportRelease = cmdBase.extend({ type: z.literal('cmd:session.export.release'), handle: handleSchema });
+export const exportReleaseDataSchema = z.object({ released: z.boolean() });
+
+/** Что заводит цель: поля сеанса — как cmd:session.new, плюс источник. */
+const importFields = {
+  name: z.string().min(1).max(120),
+  /** id сессии Claude Code источника — имя файла транскрипта и ключ resume на цели */
+  claudeSessionId: z.string().min(1).max(80),
+  /** сколько байт придёт кусками (1..TRANSFER_MAX_BYTES) и sha256 файла — сверка на commit */
+  bytes: int.min(1).max(TRANSFER_MAX_BYTES),
+  sha256: sha256Schema,
+  /** проект на цели — id (хост хранит его в реестре); без cwd хост не знает папку — хаб подставляет путь проекта */
+  projectId: z.string().min(1).max(80).optional(),
+  /** папка сессии на цели; нет — путь проекта (подставляет хаб) или cwd процесса хоста */
+  cwd: cwdField.optional(),
+  /** имя проекта на цели (связь по имени, как в бете и старом окне): разрешает хаб в projectId и cwd; хосту имя не нужно */
+  project: z.string().min(1).max(200).optional(),
+  model: z.string().min(1).max(200).optional(),
+  permissionMode: z.string().min(1).max(80).optional(),
+  /** аккаунт цели; нет на цели — UNKNOWN_PROFILE */
+  profile: z.string().min(1).max(80).optional(),
+  effort: EffortLevelSchema.optional(),
+  ultracode: z.boolean().optional(),
+  /** патч незакоммиченных правок источника; применяется только на ту же базу (baseCommit = HEAD цели) */
+  patch: z.string().min(1).max(TRANSFER_PATCH_MAX_CHARS).optional(),
+  /** HEAD источника (headCommit экспорта); не совпал с HEAD цели — PATCH_BASE_MISMATCH */
+  baseCommit: z.string().min(1).max(80).optional(),
+  /** новые файлы источника вне git — справочно (патчем не едут) */
+  untracked: z.array(z.string().min(1).max(1024)).max(5000).optional(),
+  /** откуда приехала — метка среды-источника (плашка в ленте и сайдбаре) */
+  movedFrom: z.string().min(1).max(120),
+};
+
+/**
+ * Начать импорт: проверки, которым не нужно тело (аккаунт цели, проект, база патча), — здесь; транскрипт
+ * принимается кусками в файл ручки. Коды: UNKNOWN_PROJECT, UNKNOWN_PROFILE, PATCH_BASE_MISMATCH, LIMIT.
+ */
+export const cmdSessionImportBegin = cmdBase.extend({ type: z.literal('cmd:session.import.begin'), ...importFields });
+export const importBeginDataSchema = z.object({ handle: handleSchema, chunkMax: int });
+export type ImportBeginData = z.infer<typeof importBeginDataSchema>;
+
+/** Кусок транскрипта (base64, ≤ chunkMax байт), строго по порядку. Коды: HANDLE_UNKNOWN, HANDLE_EXPIRED, SIZE_MISMATCH. */
+export const cmdSessionImportChunk = cmdBase.extend({ type: z.literal('cmd:session.import.chunk'), handle: handleSchema, data: chunkBase64 });
+export const importChunkDataSchema = z.object({ received: int });
+export type ImportChunkData = z.infer<typeof importChunkDataSchema>;
+
+/**
+ * Принять: размер и sha256 сходятся → патч (если был) на ту же базу → транскрипт в папку Claude Code цели с
+ * переписанным cwd → сессия остывшей (dead) с movedFrom; клиентам — session.created. Коды: SIZE_MISMATCH,
+ * SHA256_MISMATCH, PATCH_BASE_MISMATCH, PATCH_FAILED, IMPORT_FAILED, HANDLE_UNKNOWN, HANDLE_EXPIRED.
+ */
+export const cmdSessionImportCommit = cmdBase.extend({ type: z.literal('cmd:session.import.commit'), handle: handleSchema });
+export const importCommitDataSchema = z.object({ sessionId: sessionIdSchema, session: sessionSummaryWithQueueSchemaV2 });
+export type ImportCommitData = z.infer<typeof importCommitDataSchema>;
+
 // ─── Батч дельт: правило накопления, исполняется этим классом ─────────────
 
 export type DeltaReason = 'window' | 'size' | 'block-end' | 'turn-end' | 'before-event' | 'shutdown';
@@ -1102,6 +1243,18 @@ export const ERROR_CODES_V2 = [
   'GIT_URL',          // адрес репозитория не похож на адрес или не задан
   'GIT_FAILED',       // git clone не удался или не уложился в 10 минут
   'CWD_NOT_FOUND',    // папки сессии (пути проекта) нет на сервере — сессию не запустить
+  // перенос сессий между серверами (этап 2, Э2-6; коды — как в бете, их же шлёт старый supervisor)
+  'SESSION_BUSY',     // сессия работает (ход, карточка, вопрос) — экспортировать нельзя, дождитесь конца хода
+  'EMPTY_SESSION',    // у сессии ещё нет истории (нет claudeSessionId) — переносить нечего
+  'NO_TRANSCRIPT',    // файл транскрипта не читается на источнике
+  'UNKNOWN_PROFILE',  // аккаунта цели нет на этом сервере (нет profiles.json — только аккаунт по умолчанию)
+  'PATCH_BASE_MISMATCH', // HEAD цели не совпал с baseCommit источника — правки не переносятся
+  'PATCH_FAILED',     // git apply --check или apply не прошли на цели
+  'IMPORT_FAILED',    // транскрипт не записан или сессия не заведена
+  'HANDLE_UNKNOWN',   // ручки переноса нет (чужая, уже release/commit, другой хост)
+  'HANDLE_EXPIRED',   // ручка жила дольше TRANSFER_TTL_MS — начать заново
+  'SIZE_MISMATCH',    // принято байт не столько, сколько заявлено в begin
+  'SHA256_MISMATCH',  // контрольная сумма файла не совпала — передача повреждена, начать заново
 ] as const;
 export type ErrorCodeV2 = typeof ERROR_CODES_V2[number];
 
@@ -1124,6 +1277,7 @@ export const CmdV2Schema = z.discriminatedUnion('type', [
   cmdHelloSchema,
   cmdSessionSubscribe, cmdSessionUnsubscribe, cmdSnapshotGet, cmdFeedPage, cmdFeedItem, cmdProfileList,
   cmdDeviceList, cmdDeviceRevoke, cmdDevicePairStart, cmdDevicePairJoin, cmdDevicePairConfirm, cmdDevicePairCancel,
+  cmdSessionExportBegin, cmdSessionExportRead, cmdSessionExportRelease, cmdSessionImportBegin, cmdSessionImportChunk, cmdSessionImportCommit,
 ]);
 export type CmdV2 = z.infer<typeof CmdV2Schema>;
 
@@ -1154,6 +1308,7 @@ export const V2_CMD_TYPES: readonly string[] = [
   'cmd:session.subscribe', 'cmd:session.unsubscribe', 'cmd:snapshot.get', 'cmd:feed.page', 'cmd:feed.item',
   'cmd:profile.list',
   'cmd:device.list', 'cmd:device.revoke', 'cmd:device.pair.start', 'cmd:device.pair.join', 'cmd:device.pair.confirm', 'cmd:device.pair.cancel',
+  'cmd:session.export.begin', 'cmd:session.export.read', 'cmd:session.export.release', 'cmd:session.import.begin', 'cmd:session.import.chunk', 'cmd:session.import.commit',
 ] as const;
 export const V2_EVENT_TYPES: readonly string[] = [
   'event:auth.challenge', 'event:session.updated', 'event:session.deleted', 'event:projects',
