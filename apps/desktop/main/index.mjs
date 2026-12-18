@@ -1,4 +1,6 @@
-// Electron-оболочка: окно + подключения VPS (у каждого свой встроенный SSH-туннель) + локальный supervisor.
+// Electron-оболочка: окно + подключения VPS (у каждого свой встроенный SSH-туннель) + локальная среда «Этот компьютер»
+// двух поколений: бета — локальный supervisor (local-sup.mjs, stdio-транспорт по умолчанию), v2 — хост движков и хаб
+// как дочерние процессы main (v2-local.mjs, Э2-2).
 // Логика — в рендерере (React); supervisor-соединение рендерер тянет сам на 127.0.0.1:<localPort подключения>.
 import { app, BrowserWindow, Notification, clipboard, dialog, ipcMain, powerMonitor, powerSaveBlocker, protocol, session, shell } from 'electron';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -13,6 +15,7 @@ import { V2ServerInstaller, accountEnvText, accountModelsJson, cleanDomain, loca
 import { ensureLocalServer, localSupervisorEnv } from './local-server.mjs';
 import { installKeyWithPassword, keysDir } from './ssh-keys.mjs';
 import { LocalSupervisor } from './local-sup.mjs';
+import { V2Local, betaCliPath, makeV2Prepare, spawnNode } from './v2-local.mjs';
 import { AppUpdater } from './updater.mjs';
 import { ServerAutoUpdate } from './server-autoupdate.mjs';
 import { npmChannel } from './npm-channel.mjs';
@@ -130,6 +133,26 @@ const localSup = new LocalSupervisor({
 const startLocalSupervisor = (transport = 'stdio') => localSup.start(transport === 'tcp' ? 'tcp' : 'stdio');
 const stopLocalSupervisor = () => localSup.stop();
 
+// Локальная среда v2 («Этот компьютер» на v2, Э2-2): хост движков и хаб — дочерние процессы main (v2-local.mjs): данные
+// <userData>/perimeter-v2, порты 8791/8792 (заняты — свободные), профили этого компьютера → данные v2 при каждом старте,
+// перезапуск после падения. Окно (Э2-3) подключается к хабу само по wsUrl из статуса. Спавн — свой, без переменных беты.
+const v2Local = new V2Local({
+  prepare: makeV2Prepare({
+    dist: DIST,
+    resourcesDir,
+    repoRoot: join(import.meta.dirname, '..', '..', '..'),
+    dataDir: join(app.getPath('userData'), 'perimeter-v2'),
+    version: app.getVersion(),
+    // профили этого компьютера (~/.perimeter/profiles.json): значения — только в файлы 0600 в данных v2, в окно — ничего
+    profiles: () => localProfiles(),
+    // CLI докачанной беты, если она установлена; иначе движок v2 ищет claude сам (PATH, ~/.local/bin, PERIMETER_CLAUDE_BIN)
+    cliPath: () => betaCliPath({ userData: app.getPath('userData'), resourcesDir }),
+  }),
+  spawnProc: spawnNode,
+  killTree,
+  onStatus: (view) => send('perimeter:v2-local-status', view),
+});
+
 let win = null;
 /** сырой статус первого подключения — для старого onTunnelStatus ('up' | 'connecting' | 'down' | текст ошибки) */
 let tunnelStatus = 'нет конфига';
@@ -189,6 +212,7 @@ function createWindow() {
   win.webContents.on('did-finish-load', () => {
     send('perimeter:tunnel-status', tunnelStatus);
     setLocalStatus(localSup.status);
+    send('perimeter:v2-local-status', v2Local.view());
     send('perimeter:connections', conns.list());
     send('perimeter:forwards', conns.forwards());
     send('perimeter:update', appUpdater.state);
@@ -210,6 +234,11 @@ ipcMain.handle('perimeter:set-auto-launch', (_e, enabled) => {
 ipcMain.handle('perimeter:local-supervisor', () => localSup.status);
 ipcMain.handle('perimeter:start-local-supervisor', (_e, transport) => startLocalSupervisor(transport));
 ipcMain.handle('perimeter:stop-local-supervisor', () => { stopLocalSupervisor(); return 'остановлен'; });
+// локальная среда v2: вид { status, wsUrl, hostPort, hubPort, version } — текущий и по событию; запустить (промис до
+// запуска хаба или отказа), остановить. Статус строкой: «не запущен», «запускается…», «запущен · ws://…», «остановлен», «упал…», «не запущен: …»
+ipcMain.handle('perimeter:v2-local-status', () => v2Local.view());
+ipcMain.handle('perimeter:start-v2-local', () => v2Local.start());
+ipcMain.handle('perimeter:stop-v2-local', () => v2Local.stop());
 // stdio-транспорт из окна: открыть поток кадров (локальная среда — процесс supervisor'а, VPS — ssh-канал) и слать кадры
 ipcMain.handle('perimeter:transport-open', async (_e, arg) => {
   const connId = String(arg?.connId ?? '');
@@ -531,10 +560,11 @@ app.whenReady().then(() => {
   // туннели VPS пересобираем сразу, окно переподключится обычным порядком
   powerMonitor.on('resume', () => { try { conns.resetRemote(); } catch { /* туннелей нет */ } });
 });
-app.on('before-quit', () => stopLocalSupervisor());
+app.on('before-quit', () => { stopLocalSupervisor(); v2Local.stop(); });
 app.on('window-all-closed', () => {
   conns.stopAll();
   stopLocalSupervisor();
+  v2Local.stop();
   if (process.platform !== 'darwin') app.quit();
 });
 app.on('activate', () => {

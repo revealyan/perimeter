@@ -53,6 +53,21 @@ contextBridge.exposeInMainWorld('perimeterIPC', {
     ipcRenderer.on('perimeter:local-sup-status', (_e, status) => cb(status));
     return ipcRenderer.invoke('perimeter:local-supervisor');
   },
+  // ─── локальная среда v2 («Этот компьютер» на v2): вид { status, wsUrl, hostPort, hubPort, version } ───
+  v2LocalStatus() {
+    return ipcRenderer.invoke('perimeter:v2-local-status');
+  },
+  startV2Local() {
+    return ipcRenderer.invoke('perimeter:start-v2-local');
+  },
+  stopV2Local() {
+    return ipcRenderer.invoke('perimeter:stop-v2-local');
+  },
+  /** подписка на изменения вида + текущий вид */
+  onV2LocalStatus(cb) {
+    ipcRenderer.on('perimeter:v2-local-status', (_e, view) => cb(view));
+    return ipcRenderer.invoke('perimeter:v2-local-status');
+  },
   pickFolder() {
     return ipcRenderer.invoke('perimeter:pick-folder');
   },
