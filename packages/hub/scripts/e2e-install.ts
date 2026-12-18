@@ -202,11 +202,14 @@ try {
   // профиль аккаунта (второй ключ): account add → data/profiles/<имя>.env 0600, реестр profiles.json, переменные юнитов
   const profEnv = join(T, 'zai2.env');
   writeFileSync(profEnv, [`ANTHROPIC_BASE_URL=${gw!.url}`, 'ANTHROPIC_AUTH_TOKEN=profile-key', ''].join('\n'));
+  // umask 077 у вызвавшего (ssh-сессия) не должен делать реестр нечитаемым для хаба (16.12 на полигоне: 0600 root → profiles пуст)
+  const umaskWas = process.umask(0o077);
   r = run('sh', [join(first, 'perimeter-v2-server.sh'), 'account', 'add', 'zai2', profEnv, modelsFile, 'второй ключ']);
+  process.umask(umaskWas);
   const profReg = JSON.parse(readFileSync(join(BASE, 'data/profiles.json'), 'utf8')) as { profiles?: Array<{ name: string; displayName?: string; model?: string; models?: unknown[] }> };
   check('account add: profiles/<имя>.env 0600, реестр profiles.json (описание, модель, модели), юнитам — PERIMETER_PROFILES_FILE, статус profiles=1',
     r.code === 0 && existsSync(join(BASE, 'data/profiles/zai2.env')) && spawnSync('stat', ['-c', '%a', join(BASE, 'data/profiles/zai2.env')], { encoding: 'utf8' }).stdout.trim() === '600' &&
-    profReg.profiles?.[0]?.name === 'zai2' && profReg.profiles[0]?.displayName === 'второй ключ' && profReg.profiles[0]?.model === 'glm-5.4' && profReg.profiles[0]?.models?.length === 2 &&
+    profReg.profiles?.[0]?.name === 'zai2' && profReg.profiles[0]?.displayName === 'второй ключ' && profReg.profiles[0]?.model === 'glm-5.4' && profReg.profiles[0]?.models?.length === 2 && spawnSync('stat', ['-c', '%a', join(BASE, 'data/profiles.json')], { encoding: 'utf8' }).stdout.trim() === '644' &&
     unit('perimeter-v2-host')?.env['PERIMETER_PROFILES_FILE'] === join(BASE, 'data/profiles.json') && unit('perimeter-v2-hub')?.env['PERIMETER_PROFILES_FILE'] === join(BASE, 'data/profiles.json') && kv(run(SHIM, ['status']).text).get('profiles') === '1',
     JSON.stringify({ reg: profReg.profiles?.[0], host: unit('perimeter-v2-host')?.env['PERIMETER_PROFILES_FILE'], hub: unit('perimeter-v2-hub')?.env['PERIMETER_PROFILES_FILE'], st: kv(run(SHIM, ['status']).text).get('profiles'), tail: r.text.trim().split('\n').slice(-1) }).slice(0, 400));
   r = run(SHIM, ['account', 'list']);

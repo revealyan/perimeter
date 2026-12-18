@@ -756,6 +756,9 @@ reg.profiles = [...reg.profiles.filter((p) => p && p.name !== name), entry];
 fs.writeFileSync(file + '.new', JSON.stringify(reg, null, 2) + '\n', { mode: 0o644 });
 fs.renameSync(file + '.new', file);
 NODE
+  # реестр читает хаб под пользователем службы: 0644 и его владелец — каким бы ни был umask вызвавшего (ssh с umask 077 давал 0600)
+  chmod 644 "$BASE/data/profiles.json" 2>/dev/null || true
+  chown "$SVC:" "$BASE/data/profiles.json" 2>/dev/null || true
   # юниты — с переменными профилей: их пишет установщик текущей версии (после update юниты могли остаться от прежней)
   domain=$(domain_current); domain=${domain:--}
   write_units "$ver" "$domain" -
@@ -779,6 +782,8 @@ reg.profiles = (Array.isArray(reg.profiles) ? reg.profiles : []).filter((p) => p
 fs.writeFileSync(file + '.new', JSON.stringify(reg, null, 2) + '\n', { mode: 0o644 });
 fs.renameSync(file + '.new', file);
 NODE
+    chmod 644 "$BASE/data/profiles.json" 2>/dev/null || true
+    chown "$SVC:" "$BASE/data/profiles.json" 2>/dev/null || true
   fi
   domain=$(domain_current); domain=${domain:--}
   write_units "$(readlink "$BASE/current" 2>/dev/null | sed 's|^app/||')" "$domain" -
