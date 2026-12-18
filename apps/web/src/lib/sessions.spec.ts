@@ -24,4 +24,16 @@ describe('список сайдбара', () => {
   it('счётчики для чипов: все, здесь, VPS', () => {
     expect(envCounts(rows)).toEqual({ all: 5, here: 2, vps: 3 });
   });
+  it('живые данные: сессия с projectId вне списка проектов — своя группа с именем = id; без проекта — последней', () => {
+    const live = [...rows, S('gone1', 'gone', 'vps'), S('gone2', 'gone', 'vps'), S('gone3', 'gone', 'here')];
+    const g = sidebarGroups(live, projects, 'all', { projectless: true });
+    expect(g.map((x) => [x.project.id, x.project.name, x.sessions.map((s) => s.id)])).toEqual([
+      ['a', 'a', ['a1', 'a2']], ['b', 'b', ['b1']], ['gone', 'gone', ['gone1', 'gone2', 'gone3']], ['', 'Без проекта', ['loose']],
+    ]);
+    // фильтр среды действует и на них; без projectless — как в подставных данных
+    expect(sidebarGroups(live, projects, 'here', { projectless: true }).map((x) => x.project.id)).toEqual(['a', 'b', 'gone']);
+    expect(sidebarGroups(live, projects, 'all').map((x) => x.project.id)).toEqual(['a', 'b']);
+    // проектов нет вовсе (хаб без проектов): сессии, помнящие свои, — группами по id, без проекта — в конце
+    expect(sidebarGroups(rows, [], 'all', { projectless: true }).map((x) => [x.project.name, x.sessions.map((s) => s.id)])).toEqual([['a', ['a1', 'a2']], ['b', ['b1']], ['Без проекта', ['loose']]]);
+  });
 });

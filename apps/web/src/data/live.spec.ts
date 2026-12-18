@@ -1,8 +1,9 @@
-// Источник живых данных: элементы ленты хаба → записи пульта, сводки → строки списка, кадры → состояние, команды.
+// Источник живых данных: элементы ленты хаба → записи пульта, сводки → строки списка, кадры → состояние, команды;
+// проекты (список, event:projects, команды) и перезапуск после переподключения.
 import { describe, expect, it } from 'vitest';
 import type { DeviceRight, FeedItem as HubItem, SessionSummaryV2 } from '@perimeter/protocol';
-import type { Blocked, ClientFrame, HelloDevice } from '../lib/client';
-import { LiveSource, toConsoleItems } from './live';
+import { ClientError, type Blocked, type ClientFrame, type ClientState, type HelloDevice } from '../lib/client';
+import { LiveSource, PROJECT_CREATE_TIMEOUT_MS, toConsoleItems } from './live';
 
 const item = (kind: string, id: string, seq: number, data: Record<string, unknown>, v = 1): HubItem => ({ id, v, seq, ts: seq * 1000, kind, data } as unknown as HubItem);
 const summary = (id: string, extra: Partial<SessionSummaryV2> = {}): SessionSummaryV2 => ({ id, name: `сессия-${id.slice(0, 4)}`, state: 'idle', needs: null, ...extra } as SessionSummaryV2);
@@ -139,11 +140,16 @@ describe('LiveSource: вход, устройства, спаривание', () 
     return { source, sent, client, fire: () => { for (const fn of listeners) fn(); } };
   }
 
-  it('состояние входа: локальному — local и все права; по ключу — из состояния соединения', () => {
-    const local = keyed({ ready: false, generation: 0, blocked: null });
+  it('состояние входа: локальному — local и все права (пока хаб не отвечает — честно «подключаемся…»/«нет связи»); по ключу — из состояния соединения', () => {
+    const local = keyed({ ready: true, generation: 1, blocked: null });
     expect(local.source.access).toBe('local');
     expect(local.source.can('admin')).toBe(true);
     expect(local.source.device).toBeUndefined();
+    // webview раньше хаба: соединения ещё не было; обрыв — связи нет
+    expect(keyed({ ready: false, generation: 0, blocked: null }).source.access).toBe('connecting');
+    expect(keyed({ ready: false, generation: 2, blocked: null }).source.access).toBe('offline');
+    // транспорт без состояния (мост, подставные) — доверие транспорта
+    expect(new LiveSource({ cmd: async () => ({}), subscribe: async () => ({}), unsubscribe: async () => ({}), lastSeq: () => -1 }).access).toBe('local');
     expect(keyed({ ready: false, generation: 0, blocked: null }, { keyed: true }).source.access).toBe('connecting');
     expect(keyed({ ready: false, generation: 2, blocked: null }, { keyed: true }).source.access).toBe('offline');
     expect(keyed({ ready: true, generation: 2, blocked: null }, { keyed: true }).source.access).toBe('ready');
@@ -194,13 +200,158 @@ describe('LiveSource: вход, устройства, спаривание', () 
     f.fire();
     f.source.ingest({ type: 'event:device.pair', pair: { pairId: 'p1', phase: 'cancelled' } });
     await new Promise((r) => setTimeout(r, 0));
-    expect(notes).toBe(2); // состояние соединения и событие талона в одном тике — одно уведомление: подписчики читают состояние, а не считают кадры
+    // событие талона — одно уведомление; готовность с новым поколением — источник сам перечитал списки (второе, по ответу)
+    expect(notes).toBe(3);
     expect(f.source.pairing('p1')).toMatchObject({ phase: 'cancelled' });
+    expect(f.sent.filter((x) => x['type'] === 'cmd:session.list').length).toBe(1); // автозапуск по готовности — один
     f.fire();
     await new Promise((r) => setTimeout(r, 0));
-    expect(notes).toBe(3); // одно только состояние соединения — тоже уведомление
+    expect(notes).toBe(4); // одно только состояние соединения — тоже уведомление; список не перечитывается: поколение то же
+    expect(f.sent.filter((x) => x['type'] === 'cmd:session.list').length).toBe(1);
     off();
     // отказ хаба — команда бросает: список устройств не подменяется пустым
     await expect(keyed({ ready: true, generation: 1, blocked: null }, { keyed: true, replies: { 'cmd:device.list': { devices: 'не то' } } }).source.devices()).rejects.toThrow();
+  });
+});
+
+describe('LiveSource: проекты', () => {
+  const demo = { id: 'p-demo', name: 'demo', path: '/srv/projects/demo', model: 'glm-5.4', permissionMode: 'plan' };
+  const shop = { id: 'p-shop', name: 'Магазин', path: '/srv/projects/shop' };
+  function withProjects(o: { sessions?: SessionSummaryV2[]; projects?: unknown; failList?: boolean } = {}) {
+    const sent: ClientFrame[] = [];
+    const client = {
+      cmd: async (f: ClientFrame, _o?: unknown) => {
+        sent.push(f);
+        if (f['type'] === 'cmd:session.list') return { ok: true, data: { sessions: o.sessions ?? [] } };
+        if (f['type'] === 'cmd:session.new') return { ok: true, data: { sessionId: 'new-1' } };
+        if (f['type'] === 'cmd:project.list') { if (o.failList) throw new Error('PROJECT_LIST: отказ'); return { ok: true, data: { projects: o.projects ?? [] } }; }
+        if (f['type'] === 'cmd:project.create') return { ok: true, data: { project: { ...demo, id: 'p-new' }, action: 'created', path: '/srv/projects/new' } };
+        if (f['type'] === 'cmd:project.inspect') return { ok: true, data: { path: '/srv/projects/demo', inStorage: true, exists: false, isDir: false, empty: true, plan: 'create' } };
+        if (f['type'] === 'cmd:project.scan') return { ok: true, data: { storage: { root: '/srv/projects', exists: true, freeBytes: 5e9 }, projects: [{ ...demo, exists: true, inStorage: true, git: { origin: 'git@x/y.git', branch: 'main', changed: 2 } }], orphans: ['lost'] } };
+        if (f['type'] === 'cmd:project.mkdir') return { ok: true, data: { project: demo } };
+        if (f['type'] === 'cmd:storage.set') return { ok: true, data: { storage: { root: String(f['root']), exists: true } } };
+        return { ok: true, data: {} };
+      },
+      subscribe: async () => ({ ok: true }), unsubscribe: async () => ({ ok: true }), lastSeq: () => -1,
+    };
+    return { client, sent, source: new LiveSource(client, { env: 'vps' }) };
+  }
+
+  it('start: сессии и проекты — двумя командами; project: id из сводки; event:projects заменяет список и битые записи отбрасывает', async () => {
+    const f = withProjects({ sessions: [summary('s-1', { projectId: 'p-demo' }), summary('s-2'), summary('s-3', { projectId: 'p-gone' })], projects: [demo, shop] });
+    await f.source.start();
+    expect(f.sent.map((x) => x['type'])).toEqual(['cmd:session.list', 'cmd:project.list']);
+    expect(f.source.projects.map((p) => p.name)).toEqual(['demo', 'Магазин']);
+    expect(f.source.sessions.map((s) => s.project)).toEqual(['p-demo', null, 'p-gone']);
+    expect(f.source.storageInfo).toBeUndefined();
+    let notes = 0;
+    f.source.subscribe(() => { notes++; });
+    f.source.ingest({ type: 'event:projects', projects: [{ id: 'p-shop', name: 'Магазин', path: '/srv/projects/shop' }, { id: 7 }, { id: 'p-x' }] });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(notes).toBe(1);
+    expect(f.source.projects.map((p) => [p.id, p.name])).toEqual([['p-shop', 'Магазин']]);
+    // второй start — список заново (удалённые пока не было связи уходят)
+    f.source.ingest({ type: 'event:session.created', session: summary('s-4') });
+    expect(f.source.sessions.length).toBe(4);
+    await f.source.start();
+    expect(f.source.sessions.map((s) => s.id)).toEqual(['s-1', 's-2', 's-3']);
+  });
+
+  it('отказ project.list не топит список сессий: прошлые проекты остаются', async () => {
+    const f = withProjects({ sessions: [summary('s-1')] });
+    await f.source.start();
+    f.source.ingest({ type: 'event:projects', projects: [demo] });
+    expect(f.source.projects.length).toBe(1);
+    const g = withProjects({ sessions: [summary('s-1')], failList: true });
+    await g.source.start();
+    expect(g.source.loaded).toBe(true);
+    expect(g.source.sessions.map((s) => s.id)).toEqual(['s-1']);
+    expect(g.source.projects).toEqual([]);
+  });
+
+  it('новая сессия в проекте — projectId в кадре (без папки: её подставит хаб); без проекта — как раньше', async () => {
+    const f = withProjects();
+    await f.source.create('привет', { projectId: 'p-demo', model: 'glm-5.4', profile: 'zai2', name: 'Привет' });
+    expect(f.sent[0]).toEqual({ type: 'cmd:session.new', projectId: 'p-demo', model: 'glm-5.4', profile: 'zai2', name: 'Привет' });
+    await f.source.create('ещё', { cwd: '/tmp/x' });
+    expect(f.sent[3]).toEqual({ type: 'cmd:session.new', cwd: '/tmp/x' });
+  });
+
+  it('команды проектов уходят хабу: inspect, create (долгий таймаут), scan, mkdir, rename, delete, storage.set; StorageInfo и список — из ответов', async () => {
+    const f = withProjects();
+    const timeouts: unknown[] = [];
+    const cmd = f.client.cmd;
+    f.client.cmd = async (fr, o) => { timeouts.push(o); return cmd(fr, o); };
+    expect(await f.source.inspectProject({ source: 'empty', slug: 'demo' })).toMatchObject({ plan: 'create', path: '/srv/projects/demo' });
+    const made = await f.source.createProject({ source: 'empty', slug: 'new', name: 'new', model: 'glm-5.4' });
+    expect(made).toMatchObject({ action: 'created', path: '/srv/projects/new', project: { id: 'p-new', name: 'demo' } });
+    expect(timeouts[1]).toEqual({ timeoutMs: PROJECT_CREATE_TIMEOUT_MS }); // клон — до 10 минут
+    expect(f.sent[1]).toEqual({ type: 'cmd:project.create', source: 'empty', slug: 'new', name: 'new', model: 'glm-5.4' });
+    const scan = await f.source.scanProjects();
+    expect(scan.orphans).toEqual(['lost']);
+    expect(scan.projects[0]).toMatchObject({ exists: true, git: { branch: 'main', changed: 2 } });
+    expect(f.source.storageInfo).toEqual({ root: '/srv/projects', exists: true, freeBytes: 5e9 });
+    expect(await f.source.mkdirProject('p-demo')).toMatchObject({ id: 'p-demo' });
+    await f.source.renameProject('p-demo', 'Демо');
+    await f.source.deleteProject('p-demo');
+    expect(await f.source.setStorage('/srv/other')).toEqual({ root: '/srv/other', exists: true });
+    expect(f.source.storageInfo?.root).toBe('/srv/other');
+    expect(f.sent.slice(2).map((x) => x['type'])).toEqual(['cmd:project.scan', 'cmd:project.mkdir', 'cmd:project.rename', 'cmd:project.delete', 'cmd:storage.set']);
+    expect(f.sent[4]).toEqual({ type: 'cmd:project.rename', projectId: 'p-demo', name: 'Демо' });
+    expect(f.sent[6]).toEqual({ type: 'cmd:storage.set', root: '/srv/other' });
+    // отказ хаба — ClientError с кодом, форма переведёт словами
+    const bad = withProjects();
+    bad.client.cmd = async () => { throw new ClientError('PROJECT_EXISTS', 'PROJECT_EXISTS: проект «demo» уже есть'); };
+    await expect(bad.source.createProject({ source: 'empty', slug: 'demo', name: 'demo' })).rejects.toMatchObject({ code: 'PROJECT_EXISTS' });
+  });
+
+  it('переподключение: обрыв → готовность с новым поколением → список перечитан сам; пока не готово — не перечитывает; таймаут при готовом — повтор', async () => {
+    let generation = 0;
+    let ready = false;
+    const listeners = new Set<() => void>();
+    let fail = 0;
+    const f = withProjects({ sessions: [summary('s-1')], projects: [demo] });
+    const cmd = f.client.cmd;
+    f.client.cmd = async (fr, o) => { if (fail > 0) { fail--; f.sent.push(fr); throw new ClientError('TIMEOUT', 'TIMEOUT: сервер не ответил'); } return cmd(fr, o); };
+    const client = {
+      cmd: f.client.cmd, subscribe: async () => ({ ok: true }), unsubscribe: async () => ({ ok: true }), lastSeq: () => -1,
+      get state(): ClientState { return { ready, generation, blocked: null, rights: new Set<string>() } as unknown as ClientState; },
+      onState: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
+    };
+    const source = new LiveSource(client as unknown as ConstructorParameters<typeof LiveSource>[0], { env: 'vps' });
+    expect(f.sent).toEqual([]); // ещё ничего: соединение не готово, явного start() не было
+    generation = 1; ready = true;
+    for (const fn of listeners) fn();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.sent.map((x) => x['type'])).toEqual(['cmd:session.list', 'cmd:project.list']);
+    expect(source.loaded).toBe(true);
+    expect(source.sessions.map((s) => s.id)).toEqual(['s-1']);
+    // то же состояние снова — без перечитывания
+    for (const fn of listeners) fn();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.sent.length).toBe(2);
+    // обрыв: сессию удалили, пока связи не было; готовность вернулась с новым поколением — список с сервера
+    ready = false;
+    for (const fn of listeners) fn();
+    source.ingest({ type: 'event:session.created', session: summary('s-2') });
+    expect(source.sessions.length).toBe(2);
+    generation = 2; ready = true;
+    for (const fn of listeners) fn();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.sent.length).toBe(4);
+    expect(source.sessions.map((s) => s.id)).toEqual(['s-1']);
+    // старт в полёте — команды не дублируются (повторный start ждёт тот же запрос)
+    const a = source.start();
+    const b = source.start();
+    await Promise.all([a, b]);
+    expect(f.sent.length).toBe(6);
+    // таймаут при готовом соединении — повтор с паузой (обе команды уходят, список снова получен)
+    fail = 1;
+    const t0 = Date.now();
+    await expect(source.start()).rejects.toMatchObject({ code: 'TIMEOUT' });
+    await new Promise((r) => setTimeout(r, 2300));
+    expect(f.sent.length).toBe(10);
+    expect(source.loaded).toBe(true);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(2000);
   });
 });

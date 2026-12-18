@@ -23,8 +23,8 @@ export interface AnchoredMenuProps {
   anchor: HTMLElement;
   onClose: () => void;
   placement?: 'bottom' | 'top';
-  /** выравнивание по краю якоря */
-  align?: 'left' | 'right';
+  /** выравнивание: по краю якоря или по центру */
+  align?: 'left' | 'right' | 'center';
   /** фиксированные координаты классом (как у меню среды: .comp .menu) — тогда без расчёта */
   className?: string;
   width?: number;
@@ -43,7 +43,7 @@ export function AnchoredMenu({ anchor, onClose, placement = 'bottom', align = 'l
     if (!el || !parent) return;
     const a = anchor.getBoundingClientRect();
     const p = parent.getBoundingClientRect();
-    const left = align === 'left' ? a.left - p.left : a.right - p.left - el.offsetWidth;
+    const left = align === 'left' ? a.left - p.left : align === 'center' ? a.left - p.left + a.width / 2 - el.offsetWidth / 2 : a.right - p.left - el.offsetWidth;
     setStyle({
       ...(width ? { width } : {}),
       right: 'auto',

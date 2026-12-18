@@ -1,10 +1,11 @@
 // Сайдбар: разделы, фильтр по средам, сессии по проектам, внизу — настройки. В настройках список сессий
-// сменяется разделами настроек (кадры 5, 6, 10–13).
+// сменяется разделами настроек (кадры 5, 6, 10–13). Живой режим: группы — по projectId сводок хаба, имена — из
+// списка проектов хаба (cmd:project.list / event:projects); «Без проекта» — последней.
 import type { ReactNode } from 'react';
 import type { Nav, SessionRow } from '../data/types';
 import { PROJECTS, timeLabel } from '../data/sessions';
-import { SECTIONS } from '../data/mock';
-import { LIVE_SECTIONS } from '../lib/liveUi';
+import { sidebarProjects } from '../lib/projects';
+import { visibleSections } from '../lib/liveUi';
 import { cx } from '../lib/cx';
 import { navOf } from '../lib/url';
 import { envCounts, sidebarGroups, urgentSessions } from '../lib/sessions';
@@ -30,10 +31,11 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
   const section = c.view.kind === 'settings' ? c.view.section : null;
   const settings = section !== null;
   const nav = navOf(c.view);
-  const groups = sidebarGroups(c.sessions, PROJECTS, c.filter, { projectless: c.live });
+  // живой режим: проекты — список хаба (имена групп), сессии вне списка проектов и без проекта — в конце
+  const groups = sidebarGroups(c.sessions, c.live && c.source ? sidebarProjects(c.source.projects) : PROJECTS, c.filter, { projectless: c.live });
   const urgent = urgentSessions(c.sessions, c.filter);
   const n = envCounts(c.sessions);
-  const sections = c.live ? SECTIONS.filter((s) => (LIVE_SECTIONS as readonly string[]).includes(s.id)) : SECTIONS;
+  const sections = visibleSections(c.live);
   const taskCount = c.tasks.reduce((sum, col) => sum + col.tasks.length, 0);
 
   const chip = (k: 'all' | 'here' | 'vps', label: string, dot?: boolean): ReactNode => (
@@ -78,7 +80,7 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
               </button>
             ))}
             {groups.map(({ project, sessions }) => (
-              <div key={project.id}>
+              <div key={project.id} data-project-group={project.id}>
                 <div className="proj"><Icon n="folder" />{project.name}<span className="n">{sessions.length}</span></div>
                 {sessions.map((s) => (
                   <button key={s.id} type="button" className={cx('srow', s.id === c.active?.id && 'on')} aria-current={s.id === c.active?.id ? 'true' : undefined}

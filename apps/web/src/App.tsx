@@ -78,7 +78,10 @@ function Shell() {
       {sideHidden
         ? <button type="button" className="railbtn" aria-label="Показать сайдбар" title="Показать сайдбар (Ctrl+B)" onClick={toggleSide}><Icon n="panel" /></button>
         : <Sidebar onHide={toggleSide} />}
-      {c.view.kind === 'session' && <SessionView />}
+      {/* живой режим: окно сессии — только когда лента пришла из хаба; пока списка нет (webview раньше хаба, обрыв) по адресу
+          сессии показываем «новую сессию», адрес не трогаем — сессия откроется, когда хаб её отдаст */}
+      {c.view.kind === 'session' && (c.current || !c.live) && <SessionView />}
+      {c.view.kind === 'session' && c.live && !c.current && <NewSession />}
       {c.view.kind === 'new' && <NewSession />}
       {c.view.kind === 'tasks' && <TasksPage />}
       {c.view.kind === 'search' && <SearchPage />}
@@ -120,7 +123,9 @@ let liveSingleton: LiveEntry | null = null;
 
 /**
  * Стенд и туннель: `?live=<адрес хаба>` (ws:// или ws://…/путь) — живые данные вместо подставных, доверие от
- * транспорта. Один источник на вкладку: транспорт переподключается сам, источник догоняет по курсору.
+ * транспорта. Один источник на вкладку: транспорт переподключается сам, источник догоняет по курсору; список
+ * сессий и проектов источник перечитывает сам, когда соединение готово (LiveSource слушает состояние клиента —
+ * явного `start()` здесь нет: до хаба он падал бы один раз и больше не повторялся, Э2-3).
  */
 function standSource(): LiveEntry | null {
   const url = new URLSearchParams(location.search).get('live');
@@ -131,8 +136,7 @@ function standSource(): LiveEntry | null {
   const source = new LiveSource(client);
   ingest = (f) => source.ingest(f);
   client.open();
-  const entry: LiveEntry = { url, source, retry: () => { client.open(); void source.start().catch(() => undefined); }, forget: async () => undefined };
-  void source.start().catch(() => undefined); // хаб не готов — команда дождётся рукопожатия сама
+  const entry: LiveEntry = { url, source, retry: () => client.open(), forget: async () => undefined };
   liveSingleton = entry;
   return entry;
 }
@@ -157,7 +161,7 @@ function keyedSource(): LiveEntry | null {
   ingest = (f) => source.ingest(f);
   const entry: LiveEntry = {
     url, source,
-    retry: () => { client.open(); void source.start().catch(() => undefined); },
+    retry: () => client.open(),
     forget: async () => { client.close(); await store.delete(hub).catch(() => undefined); },
   };
   entry.retry();

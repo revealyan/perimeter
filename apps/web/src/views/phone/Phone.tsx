@@ -6,7 +6,8 @@ import type { FeedItem } from '../../data/types';
 import { SEARCH_DOCS, SECTIONS, kbPagesAfter, type SectionId } from '../../data/mock';
 import { PROJECTS, timeLabel } from '../../data/sessions';
 import { byEnv, envCounts, sidebarGroups, urgentSessions } from '../../lib/sessions';
-import { LIVE_EMPTY, LIVE_SECTIONS, accessText, modelChoices, serverLabel } from '../../lib/liveUi';
+import { sidebarProjects } from '../../lib/projects';
+import { LIVE_EMPTY, accessText, modelChoices, serverLabel, visibleSections } from '../../lib/liveUi';
 import { rightsLabel } from '../../lib/access';
 import { LiveEmpty } from '../../components/LiveEmpty';
 import { searchDocs } from '../../lib/search';
@@ -61,7 +62,8 @@ function PRow({ s, on, onClick }: { s: { id: string; name: string; env: string; 
 function PSessions({ onOpen, onCreate }: { onOpen: (id: string) => void; onCreate: () => void }) {
   const c = useConsole();
   const n = envCounts(c.sessions);
-  const groups = sidebarGroups(c.sessions, PROJECTS, c.filter, { projectless: c.live });
+  // живой режим: группы — по projectId сводок, имена — из списка проектов хаба; «Без проекта» — в конце
+  const groups = sidebarGroups(c.sessions, c.live && c.source ? sidebarProjects(c.source.projects) : PROJECTS, c.filter, { projectless: c.live });
   const chip = (k: 'all' | 'here' | 'vps', label: string, dot?: boolean) => (
     <button type="button" className={cx('pchip', c.filter === k && 'on')} key={k} onClick={() => c.setFilter(k)}>{dot && <i className="dot"></i>}{label}</button>
   );
@@ -77,7 +79,7 @@ function PSessions({ onOpen, onCreate }: { onOpen: (id: string) => void; onCreat
             <button type="button" className="prow" style={{ paddingLeft: 10 }} key={s.id} onClick={() => onOpen(s.id)}><span className="nm">{s.name}</span><span className="st w"><i className="dot"></i>ждёт</span><span className="tm">{timeLabel(s.time)}</span></button>
           ))}
           {groups.map(({ project, sessions }) => (
-            <div className="pgroup" key={project.id}>
+            <div className="pgroup" key={project.id} data-project-group={project.id}>
               <div className="pproj"><Icon n="folder" />{project.name}<span className="n">{sessions.length}</span></div>
               {sessions.map((s) => <PRow key={s.id} s={s} on={s.id === c.active?.id} onClick={() => onOpen(s.id)} />)}
             </div>
@@ -85,6 +87,29 @@ function PSessions({ onOpen, onCreate }: { onOpen: (id: string) => void; onCreat
         </div>
       </div>
     </>
+  );
+}
+
+/** Живой режим, телефон: проект новой сессии — нативный выбор над композером; проектов нет — ссылка на «Проекты». */
+function PProjectPick({ onProjects }: { onProjects: () => void }) {
+  const c = useConsole();
+  const projects = c.source?.projects ?? [];
+  if (projects.length === 0) {
+    return (
+      <div className="pagent dim" data-live="project" data-count="0">Проектов на сервере нет — <button type="button" className="lnk" data-live="projects-link" onClick={onProjects}>добавить в «Проекты»</button>; сессия заведётся без проекта</div>
+    );
+  }
+  const current = projects.find((p) => p.id === c.liveProject);
+  return (
+    <label className="live-cwd pproject" data-live="project" data-count={projects.length} data-project={c.liveProject ?? ''}>
+      <span className="dim">Проект новой сессии</span>
+      <select className="pick" aria-label="Проект новой сессии" value={c.liveProject ?? ''} onChange={(e) => c.setLiveProject(e.target.value || null)}>
+        <option value="">Без проекта</option>
+        {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
+      {current && <span className="dim pproject-path">{current.path}</span>}
+      <button type="button" className="lnk" onClick={onProjects}>Проекты в настройках…</button>
+    </label>
   );
 }
 
@@ -232,10 +257,10 @@ function PSearch({ onOpen }: { onOpen: (id: string) => void }) {
   );
 }
 
-function PSettings() {
+/** Настройки на телефоне: список разделов → раздел; разделом управляет «Ещё» (ссылка «Проекты» из новой сессии открывает его сразу). */
+function PSettings({ section, setSection }: { section: SectionId | null; setSection: (s: SectionId | null) => void }) {
   const c = useConsole();
-  const [section, setSection] = useState<SectionId | null>(null);
-  const sections = c.live ? SECTIONS.filter((s) => (LIVE_SECTIONS as readonly string[]).includes(s.id)) : SECTIONS;
+  const sections = visibleSections(c.live);
   if (!section) {
     return (
       <>
@@ -258,14 +283,14 @@ function PSettings() {
   );
 }
 
+type MoreScreen = 'kb' | 'search' | 'notif' | 'settings' | null;
 
-function PMore({ go, onOpen }: { go: (t: PTab) => void; onOpen: (id: string) => void }) {
+function PMore({ go, onOpen, screen, setScreen, section, setSection }: { go: (t: PTab) => void; onOpen: (id: string) => void; screen: MoreScreen; setScreen: (s: MoreScreen) => void; section: SectionId | null; setSection: (s: SectionId | null) => void }) {
   const c = useConsole();
-  const [screen, setScreen] = useState<'kb' | 'search' | 'notif' | 'settings' | null>(null);
   if (screen === 'kb') return <PKb />;
   if (screen === 'search') return <PSearch onOpen={onOpen} />;
   if (screen === 'notif') return <><PHeader title="Уведомления" back={() => setScreen(null)} /><div className="pbody pscroll"><LiveEmpty title="Уведомления" text={LIVE_EMPTY.notify} /></div></>;
-  if (screen === 'settings') return <PSettings />;
+  if (screen === 'settings') return <PSettings section={section} setSection={setSection} />;
   return (
     <>
       <PHeader title="Ещё" sub={<span>{dotOk} {c.live ? accessText(c.source?.access ?? 'connecting') : '2 среды на связи · синк в порядке'}</span>} />
@@ -288,7 +313,7 @@ function PMore({ go, onOpen }: { go: (t: PTab) => void; onOpen: (id: string) => 
           <button type="button" className="pni" onClick={() => setScreen('kb')}><Icon n="kb" />База знаний{!c.live && <><span className="sp"></span><span className="r">{kbPagesAfter(c.kbDraft).length} страниц</span></>}</button>
           <button type="button" className="pni" onClick={() => setScreen('search')}><Icon n="search" />Поиск</button>
           <button type="button" className="pni" onClick={() => (c.live ? setScreen('notif') : c.showToast('Новых уведомлений нет'))}><Icon n="bell" />Уведомления{!c.live && <><span className="sp"></span><span className="r">2 новых</span></>}</button>
-          <button type="button" className="pni" onClick={() => setScreen('settings')}><Icon n="set" />Настройки</button>
+          <button type="button" className="pni" onClick={() => { setSection(null); setScreen('settings'); }}><Icon n="set" />Настройки</button>
         </div>
       </div>
     </>
@@ -300,11 +325,16 @@ export function Phone({ chrome }: { chrome: boolean }) {
   const taskCount = c.tasks.reduce((sum, col) => sum + col.tasks.length, 0);
   const [tab, setTab] = useState<PTab>(() => (['s', 'f', 't', 'm'] as const).find((x) => x === new URLSearchParams(location.search).get('ptab')) ?? 's');
   const [draft, setDraft] = useState(false);
+  const [moreScreen, setMoreScreen] = useState<MoreScreen>(null);
+  const [settingsSection, setSettingsSection] = useState<SectionId | null>(null);
   const pfeedRef = useState(() => ({ current: null as HTMLDivElement | null }))[0];
   const open = (id: string): void => { c.go({ kind: 'session', id }); setTab('f'); };
+  // «Ещё → Настройки → раздел» одной ссылкой (из новой сессии — «Проекты», когда проектов на сервере нет)
+  const openSettings = (section: SectionId): void => { setSettingsSection(section); setMoreScreen('settings'); setDraft(false); setTab('m'); };
   const id = c.view.kind === 'session' ? c.view.id : c.lastSessionId;
   const row = c.sessions.find((s) => s.id === id);
   const data = c.data[id];
+  const liveProject = c.live ? (c.source?.projects ?? []).find((p) => p.id === c.liveProject)?.name : undefined;
   // новое в ленте (запись или ещё напечатанная строка) — лента вниз, сообщение всегда видно над композером;
   // шрифты догружаются позже и лента растёт — низ ещё раз (как в ленте окна)
   useEffect(() => {
@@ -344,17 +374,21 @@ export function Phone({ chrome }: { chrome: boolean }) {
       )}
       {tab === 'f' && (draft || !row) && (
         <>
-          <PHeader title="Новая сессия" back={() => { setDraft(false); if (!c.sessions.some((s) => s.id === id)) setTab('s'); }} sub={c.live ? (c.draftCwd.trim() || 'папка по умолчанию') : `${PROJECTS.find((p) => p.id === c.draft.project)?.name ?? ''} · ${c.draft.env === 'vps' ? 'VPS' : 'здесь'}`} />
-          <div className="pbody"><div className="pfeed">{c.live ? (
-            <label className="live-cwd" style={{ alignItems: 'stretch', margin: '8px 0 0' }}>
-              <span className="dim">Папка на сервере для новой сессии</span>
-              <input className="mono" value={c.draftCwd} onChange={(e) => c.setDraftCwd(e.target.value)} placeholder="пусто — решит сервер" spellCheck={false} aria-label="Папка на сервере" />
-            </label>
-          ) : <div className="pagent dim">{'Реплика в композере заведёт сессию в выбранном проекте и среде'}</div>}</div><PComposer mode="draft" onSent={() => { setDraft(false); setTab('f'); }} /></div>
+          <PHeader title="Новая сессия" back={() => { setDraft(false); if (!c.sessions.some((s) => s.id === id)) setTab('s'); }} sub={c.live ? (liveProject ?? (c.draftCwd.trim() || 'без проекта')) : `${PROJECTS.find((p) => p.id === c.draft.project)?.name ?? ''} · ${c.draft.env === 'vps' ? 'VPS' : 'здесь'}`} />
+          <div className="pbody"><div className="pfeed">{c.live ? (<>
+            {/* живой режим: проект — из списка хаба или «Без проекта»; без проекта папку можно назвать */}
+            <PProjectPick onProjects={() => openSettings('projects')} />
+            {c.liveProject === null && (
+              <label className="live-cwd" style={{ alignItems: 'stretch', margin: '8px 0 0' }}>
+                <span className="dim">Папка на сервере для новой сессии</span>
+                <input className="mono" value={c.draftCwd} onChange={(e) => c.setDraftCwd(e.target.value)} placeholder="пусто — решит сервер" spellCheck={false} aria-label="Папка на сервере" />
+              </label>
+            )}
+          </>) : <div className="pagent dim">{'Реплика в композере заведёт сессию в выбранном проекте и среде'}</div>}</div><PComposer mode="draft" onSent={() => { setDraft(false); setTab('f'); }} /></div>
         </>
       )}
       {tab === 't' && <PTasks onOpen={open} />}
-      {tab === 'm' && <PMore go={setTab} onOpen={open} />}
+      {tab === 'm' && <PMore go={setTab} onOpen={open} screen={moreScreen} setScreen={setMoreScreen} section={settingsSection} setSection={setSettingsSection} />}
       <Toast />
       <div className="ptabs" role="tablist">
         {/* «Новая сессия» открыта из вкладки «Сессии» — подсвечена она, а не «Лента» */}

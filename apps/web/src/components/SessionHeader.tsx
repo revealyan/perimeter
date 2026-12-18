@@ -14,7 +14,8 @@ export function SessionHeader() {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const mode = MODES.find(([id]) => id === c.mode)?.[1] ?? 'Normal';
-  const project = PROJECTS.find((p) => p.id === c.active?.project)?.name;
+  // живой режим: имя проекта — из списка хаба (у сводки только id)
+  const project = (c.live && c.source ? c.source.projects : PROJECTS).find((p) => p.id === c.active?.project)?.name;
   const cardsOn = c.view.kind === 'session' ? c.cardsOn[c.view.id] : false;
   const active = c.active;
   return (

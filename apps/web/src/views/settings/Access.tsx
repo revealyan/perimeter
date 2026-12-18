@@ -67,7 +67,7 @@ function LiveAccess({ live }: { live: LiveSource }) {
   const reload = (): void => { live.devices().then(setDevices, (e: unknown) => setError(String((e as Error)?.message ?? e))); };
   // вход изменился (спарили, отозвали в другом окне, связь оборвалась) — страница перерисовывается и список устройств обновляется
   const sub = useCallback((fn: () => void) => live.subscribe(fn), [live]);
-  const access = useSyncExternalStore(sub, () => live.access);
+  const access = useSyncExternalStore(sub, () => live.access, () => live.access);
   // хаб не объявляет «устройство вошло» событием — список перечитывается каждые 5 с (записей ≤ 100): «Последний вход»
   // и устройства, спаренные или отозванные в другом окне, появляются сами
   useEffect(() => { reload(); const t = setInterval(() => { reload(); setNow(Date.now()); }, 5000); return () => clearInterval(t); }, [live, access]); // eslint-disable-line react-hooks/exhaustive-deps

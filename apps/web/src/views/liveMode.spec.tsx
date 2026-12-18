@@ -56,7 +56,7 @@ describe('композер в живом режиме', () => {
     const noModels = new LiveSource({ cmd: async () => ({}), subscribe: async () => ({}), unsubscribe: async () => ({}), lastSeq: () => -1, state: { ready: true, generation: 1, blocked: null }, models: [] } as never, { keyed: false });
     expect(renderToString(<ConsoleProvider live={noModels}><Composer mode="draft" /></ConsoleProvider>)).not.toContain('data-pick="model"');
     const src = (await import('node:fs')).readFileSync(new URL('../app/Console.tsx', import.meta.url), 'utf8');
-    expect(src).toContain("...(state.livePick ? parsePick(state.livePick) : {})");
+    expect(src).toContain('...where, ...pick');
     // профили сервера: варианты «модель · профиль», ключ «профиль::модель», аккаунт по умолчанию — без суффикса
     const { modelChoices, parsePick, pickKey } = await import('../lib/liveUi');
     const choices = modelChoices({ models: [{ id: 'glm-5.4', label: 'GLM-5.4' }], defaultModel: 'glm-5.4', profiles: [{ name: 'zai2', displayName: 'z.ai 2', model: 'glm-4.6', models: [{ id: 'glm-4.6' }] }, { name: 'bare', model: 'm1' }] });

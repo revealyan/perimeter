@@ -40,6 +40,8 @@ interface State {
   draftCwd: string;
   /** живой режим: выбор для новой сессии — ключ «профиль::модель» (models/profiles аккаунта сервера); null — по умолчанию */
   livePick: string | null;
+  /** живой режим: проект новой сессии (id из списка проектов хаба); null — без проекта (папку решает хаб или поле draftCwd) */
+  liveProject: string | null;
   /** доска задач */
   tasks: TaskColumn[];
   /** предложение агента — черновик раздела базы знаний */
@@ -81,6 +83,8 @@ export interface Console extends State, Picks {
   setDraftCwd: (cwd: string) => void;
   /** живой режим: выбрать профиль/модель новой сессии (ключ «профиль::модель»; null — по умолчанию) */
   setLivePick: (pick: string | null) => void;
+  /** живой режим: проект новой сессии (id из списка хаба; null — без проекта) */
+  setLiveProject: (projectId: string | null) => void;
   /** задача ушла агенту: завелась сессия с вводной, агент в ней начинает ход */
   assignTask: (taskId: string, agent: string, color: 'a' | 'b' | 'c', intro: string) => void;
   resolveKbDraft: (r: 'accepted' | 'declined') => void;
@@ -149,23 +153,27 @@ function parseFilter(v: string | null): EnvFilter {
 function initialState(live: boolean): State {
   const q = new URLSearchParams(location.search);
   const view = parseView(q, ACTIVE_SESSION_ID);
+  // живой режим начинается без подставных сессий и лент: иначе адрес закладки (?view=session&id=redesign) открывал
+  // подставную ленту из мока, пока хаб не подключился (webview раньше хаба — Э2-3); список и ленты придут из источника
   const s: State = {
     view,
     filter: parseFilter(q.get('filter')),
-    sessions: SESSIONS.map((x) => ({ ...x })),
-    data: initialData(),
-    cardsOn: Object.fromEntries(SESSIONS.map((x) => [x.id, true])),
+    sessions: live ? [] : SESSIONS.map((x) => ({ ...x })),
+    data: live ? {} : initialData(),
+    cardsOn: live ? {} : Object.fromEntries(SESSIONS.map((x) => [x.id, true])),
     columnEdit: q.get('edit') === '1',
     picks: { model: 'sonnet', effort: 'mid', access: 'auto', mode: 'normal' },
     popover: (['env', 'ctx', 'model', 'effort', 'access'] as const).find((p) => p === q.get('popover')) ?? null,
     toast: null,
     draft: { project: 'perimeter', env: 'vps' },
-    lastSessionId: view.kind === 'session' ? view.id : ACTIVE_SESSION_ID,
+    // в живом режиме «последней сессии» из макета нет: адрес вида ?view=session&id=redesign не должен вести в несуществующую
+    lastSessionId: view.kind === 'session' ? view.id : live ? '' : ACTIVE_SESSION_ID,
     tasks: live ? [] : TASK_COLUMNS.map((col) => ({ ...col, tasks: col.tasks.map((t) => ({ ...t })) })),
     kbDraft: 'open',
     stash: {},
     draftCwd: '',
     livePick: null,
+    liveProject: null,
   };
   // стенд: ?moved=1 — состояние «после переезда» (кадр 4b)
   if (q.get('moved') === '1' && view.kind === 'session') {
@@ -246,7 +254,9 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
       // принимал её за пропавшую и уводил на «новую сессию» (закладка/обновление страницы)
       const lost = live.loaded && cur !== null && !sessions.some((x) => x.id === cur);
       const view = lost ? (sessions[0] ? { kind: 'session' as const, id: sessions[0].id } : { kind: 'new' as const }) : s.view;
-      return { sessions, data, ...(view !== s.view ? { view, lastSessionId: view.kind === 'session' ? view.id : s.lastSessionId } : {}) };
+      // выбранный для новой сессии проект удалили (здесь или в другом окне) — новая сессия заведётся без проекта
+      const liveProject = s.liveProject !== null && live.loaded && !live.projects.some((p) => p.id === s.liveProject) ? null : s.liveProject;
+      return { sessions, data, ...(liveProject !== s.liveProject ? { liveProject } : {}), ...(view !== s.view ? { view, lastSessionId: view.kind === 'session' ? view.id : s.lastSessionId } : {}) };
     });
     const off = live.subscribe(sync);
     sync();
@@ -264,8 +274,14 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     if (live) {
       // живой режим: реплика уходит хабу и вернётся в ленту записью самого сервера
       const fail = (e: unknown) => patch(() => ({ toast: { id: Date.now(), text: `Не отправилось: ${String((e as Error)?.message ?? e).slice(0, 160)}` } }));
-      // название — из первых слов реплики, как у подставной (иначе у сессии хаба останется «сессия-<id>»)
-      if (state.view.kind === 'new') { void live.create(text, { name: titleFrom(text), ...(state.draftCwd.trim() ? { cwd: state.draftCwd.trim() } : {}), ...(state.livePick ? parsePick(state.livePick) : {}) }).then((r) => go({ kind: 'session', id: r.sessionId }), fail); return; }
+      // название — из первых слов реплики, как у подставной (иначе у сессии хаба останется «сессия-<id>»);
+      // проект выбран — хаб сам подставит его папку и дефолты (папку вручную тогда не шлём)
+      if (state.view.kind === 'new') {
+        const pick = state.livePick ? parsePick(state.livePick) : {};
+        const where = state.liveProject ? { projectId: state.liveProject } : state.draftCwd.trim() ? { cwd: state.draftCwd.trim() } : {};
+        void live.create(text, { name: titleFrom(text), ...where, ...pick }).then((r) => go({ kind: 'session', id: r.sessionId }), fail);
+        return;
+      }
       if (state.view.kind === 'session') void live.send(state.view.id, text).catch(fail);
       return;
     }
@@ -275,7 +291,7 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
       patchFeed(state.view.id, (feed) => [...feed, youItem(text)]);
       runTurn(state.view.id, turn(text));
     }
-  }, [state.view, patchFeed, runTurn, startSession, live, patch, go]);
+  }, [state.view, state.liveProject, state.draftCwd, state.livePick, patchFeed, runTurn, startSession, live, patch, go]);
 
   const deleteSession = useCallback((sessionId: string) => {
     if (!live) return;
@@ -351,6 +367,7 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     setDraft: (p) => patch((s) => ({ draft: { ...s.draft, ...p } })),
     setDraftCwd: (cwd) => patch(() => ({ draftCwd: cwd })),
     setLivePick: (pick) => patch(() => ({ livePick: pick })),
+    setLiveProject: (projectId) => patch(() => ({ liveProject: projectId })),
   };
   // выбранная сессия и её данные — производные
   const openId = state.view.kind === 'session' ? state.view.id : null;

@@ -179,6 +179,54 @@ html[data-wall="flat"] .win{background:var(--wall)}
 /* живой режим: папка новой сессии */
 .live-cwd{display:flex;flex-direction:column;gap:6px;align-items:center;margin:0 0 8px}
 .live-cwd input{width:min(440px,80vw);padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--fg);font-size:13px}
+
+/* ─── проекты (этап 2): выбор проекта новой сессии, экран «Проекты», диалог «Добавить проект» ─── */
+.live-project{display:flex;flex-direction:column;align-items:center;gap:4px;margin:0 0 8px;font-size:14px}
+.live-project.none{display:block;max-width:440px;text-align:center;line-height:1.5;margin:0 0 10px}
+.live-project .pick{font-size:17px}
+.live-project-path{font-size:12.5px;max-width:min(440px,80vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.live-project .lnk{font-size:14px}
+/* поле формы внутри «стекла» (диалог проекта, смена хранилища) */
+.pfield{display:flex;flex-direction:column;gap:6px;margin:12px 0 0;font-size:13px;font-weight:600;color:var(--dim);text-align:left}
+.pfield input{height:40px;padding:0 12px;border-radius:12px;border:1px solid var(--lineS);background:var(--surface);color:var(--fg);font:14.5px var(--sans);outline:none}
+.pfield input.mono{font:13.5px var(--mono)}
+.pfield input:focus{border-color:var(--accent)}
+.pfield .hint{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:13px;font-weight:400;color:var(--dim)}
+.pfield .hint code{font-size:13px;color:var(--fg2)}
+.pfield .hint input{height:30px;width:180px;font:13px var(--mono)}
+.pfield .err,.perr{color:var(--err);font-size:13px;font-weight:400}
+.pfield .lnk,.plink{color:var(--link);font-size:13px;font-weight:500}
+.pform .seg{margin-top:12px}
+.pform .row2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.pform .row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.pform .sel{width:100%}
+.pform .selwrap{display:flex;flex-direction:column;gap:6px;margin:12px 0 0;font-size:13px;font-weight:600;color:var(--dim)}
+.pselect select{flex:1;min-width:0;appearance:none;-webkit-appearance:none;background:transparent;border:0;color:var(--fg);font:14px var(--sans);outline:none;cursor:pointer;padding-right:14px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' width='12' height='12' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 2px center}
+.pform .pairhold{overflow-wrap:anywhere}
+.pform .pairhold.ok{color:var(--fg2)}
+.pform .pairhold.err{color:var(--err);border-color:rgba(255,69,58,.35)}
+.pform .mf .btn:disabled{opacity:.5;cursor:default}
+/* таблица проектов: путь не растягивает таблицу, строка разворачивается кликом */
+.projects table.t{table-layout:fixed}
+.projects table.t td,.projects table.t th{overflow:hidden;text-overflow:ellipsis}
+.projects table.t td.path code{display:block;overflow:hidden;text-overflow:ellipsis}
+.projects table.t tr.row{cursor:pointer}
+.projects table.t tr.row.open td{background:var(--hover)}
+.projects table.t tr.detail td{white-space:normal;padding:12px 14px 14px;background:var(--hover)}
+.pdetail{display:flex;flex-direction:column;gap:8px}
+.pdetail .kv{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;color:var(--fg2)}
+.pdetail .kv span{display:inline-flex;gap:6px;align-items:center}
+.pdetail .kv .k{color:var(--dim)}
+.pdetail .acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.pdetail .inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pdetail .inline input{height:32px;padding:0 12px;border-radius:10px;border:1px solid var(--lineS);background:var(--surface);color:var(--fg);font:14px var(--sans);outline:none;min-width:220px}
+.pdetail .confirm{font-size:14px;color:var(--fg2)}
+.storage-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0 0}
+.storage-row input{flex:1;min-width:260px;height:36px;padding:0 12px;border-radius:10px;border:1px solid var(--lineS);background:var(--surface);color:var(--fg);font:13.5px var(--mono);outline:none}
+.storage-row input:focus{border-color:var(--accent)}
+.storage-row .st{flex:none}
+.projects .orphans{font-size:13.5px;color:var(--dim);margin-top:10px}
+.projects .orphans code{color:var(--fg2)}
 .gate .pairlink{display:flex;gap:8px;margin:14px auto 0;max-width:520px}
 .gate .pairlink input{flex:1;min-width:0;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--fg);font-size:13px}
 .gate .err{color:var(--bad,#e5484d);font-size:13px;margin:8px 0 0}
@@ -201,5 +249,10 @@ html[data-wall="flat"] .win{background:var(--wall)}
 .srow .evm,.prow .evm{max-width:40%;overflow:hidden;text-overflow:ellipsis}
 /* живой режим, телефон: выбор модели новой сессии — нативный select, выглядящий как строка композера */
 .pcbar select.pick{appearance:none;-webkit-appearance:none;background:none;border:0;color:inherit;font:inherit;padding:0;margin:0;cursor:pointer;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* живой режим, телефон: проект новой сессии — нативный select в рамке поля, под ним путь и ссылка на «Проекты» */
+.pproject{align-items:stretch}
+.pproject select{width:min(440px,100%);padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--fg);font-size:13.5px}
+.pproject-path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pproject .lnk{font-size:13px;text-align:left}
 /* живой режим, сессий нет: подсказка в списке переносится, а не обрезается */
 .srow[data-live="no-sessions"]{white-space:normal;height:auto;line-height:1.35;padding-top:8px;padding-bottom:8px}

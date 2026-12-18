@@ -1,10 +1,15 @@
 // Живой режим (данные хаба, не подставные): что показывать честно, чего в хабе ещё нет.
-import type { SectionId } from '../data/mock';
+import { SECTIONS, type SectionId } from '../data/mock';
 import type { AccessState } from '../data/live';
 import type { ModelInfo, ProfileInfo } from '../lib/client';
 
 /** Разделы настроек с настоящими данными (остальные пока подставные — в живом режиме скрыты). */
-export const LIVE_SECTIONS: readonly SectionId[] = ['general', 'appearance', 'access'];
+export const LIVE_SECTIONS: readonly SectionId[] = ['general', 'appearance', 'access', 'projects'];
+
+/** Разделы настроек для списка: живой режим — только с настоящими данными, подставный — все, кроме «Проектов» (их отдаёт лишь хаб). */
+export function visibleSections(live: boolean): typeof SECTIONS {
+  return live ? SECTIONS.filter((s) => (LIVE_SECTIONS as readonly string[]).includes(s.id)) : SECTIONS.filter((s) => s.id !== 'projects');
+}
 
 /** Состояние входа — по-русски, для карточки сервера и шапки списка сессий. */
 export function accessText(a: AccessState): string {

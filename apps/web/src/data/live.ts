@@ -2,12 +2,21 @@
 // записи пульта, команды пульта → команды хаба. Поверх транспорта (lib/client.ts) — сам сокет не держит; состояние
 // пульта (открытая сессия, карточки) — не его дело, он только хранит то, что пришло, и уведомляет подписчиков.
 // Формы кадров — docs/design/v2/protocol-v2.md §5–§7; типы элементов — @perimeter/protocol.
-import { deviceListDataSchema, devicePairDataSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type SessionSummaryV2 } from '@perimeter/protocol';
+// Проекты среды (этап 2, Э2-5): список — cmd:project.list при подключении и event:projects; сессии группируются по
+// projectId сводки; создание/переименование/удаление, inspect, storage — методами источника (права проверяет хаб).
+// После обрыва соединения список перечитывается сам: готовность клиента вернулась с новым поколением — снова start().
+import { deviceListDataSchema, devicePairDataSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type ProjectInfoFrame, type SessionSummaryV2 } from '@perimeter/protocol';
 import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, ProfileInfo, ServerInfo } from '../lib/client';
 import type { DiffLine, Env, FeedItem as ConsoleItem, FeedPermission, FeedStep, SessionRow, SessionState as RowState } from './types';
+import { parseProject, parseProjects, parseStorage, type CreateData, type CreateQuery, type InspectData, type InspectQuery, type ScanData, type StorageInfo } from '../lib/projects';
 import { rich } from '../lib/rich';
 
 type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'> & Partial<Pick<HubClient, 'state' | 'onState' | 'rights' | 'device' | 'features' | 'server' | 'models' | 'defaultModel' | 'profiles'>>;
+
+/** Клон git может идти минутами — создание проекта ждёт дольше обычной команды (хаб даёт клону 10 минут). */
+export const PROJECT_CREATE_TIMEOUT_MS = 11 * 60_000;
+/** Список не получен при готовом соединении (таймаут) — повтор с паузой, не больше стольких раз. */
+const START_RETRIES = 5;
 
 /** Как пульт вошёл: локальное соединение (туннель, стенд) — все права; снаружи — по ключу устройства или никак. */
 export type AccessState = 'local' | 'connecting' | 'ready' | 'offline' | 'no-key' | 'unauthorized' | 'revoked';
@@ -110,7 +119,8 @@ function rowOf(s: SessionSummaryV2, env: Env): SessionRow {
   const state = ROW_STATE[s.state] ?? 'idle';
   const model = [s.profile, s.model].filter((x): x is string => typeof x === 'string' && x !== '').join(' · ');
   return {
-    id: s.id, name: s.name, env, model: model || 'по умолчанию', time: '', state, project: null,
+    // проект — id из сводки хаба; имя подставляет список проектов (сайдбар), проекта с таким id нет — «Без проекта»/id
+    id: s.id, name: s.name, env, model: model || 'по умолчанию', time: '', state, project: s.projectId ?? null,
     ...(state === 'wait' ? { urgent: true } : {}),
   };
 }
@@ -121,32 +131,50 @@ export class LiveSource {
   /** вход по ключу устройства (пульт открыт с публичного адреса), не доверие транспорта */
   readonly keyed: boolean;
   private readonly pairs = new Map<string, EventDevicePair['pair']>();
-  private readonly rows = new Map<string, SessionRow>();
+  private rows = new Map<string, SessionRow>();
   private readonly items = new Map<string, Map<string, HubItem>>();
   private readonly cards = new Map<string, Map<string, PendingPermission>>();
   private readonly listeners = new Set<() => void>();
   private readonly opened = new Set<string>();
+  private projectList: ProjectInfoFrame[] = [];
+  private storage: StorageInfo | undefined;
   private notifyQueued = false;
   private loadedFlag = false;
+  /** список читается — повторный start() возвращает тот же промис (подписка на состояние и явный вызов не дублируют команды) */
+  private loading: Promise<void> | null = null;
+  /** поколение соединения, для которого список получен: готовность с новым поколением — перечитать */
+  private generation = -1;
+  private retries = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly client: Transport, o: { env?: Env; keyed?: boolean } = {}) {
     this.env = o.env ?? 'vps';
     this.keyed = o.keyed === true;
-    // состояние соединения — тоже изменение: экран входа перерисовывается без своего таймера
-    this.client.onState?.(() => this.notify());
+    // состояние соединения — тоже изменение: экран входа перерисовывается без своего таймера; переподключение
+    // (готовность вернулась с новым поколением — обрыв, или webview открылся раньше хаба) — список перечитывается
+    this.client.onState?.(() => this.onState());
   }
 
   get sessions(): SessionRow[] { return [...this.rows.values()]; }
   /** Список сессий получен от хаба хоть раз: до этого пустой список — не «сессии нет», а «ещё не знаем». */
   get loaded(): boolean { return this.loadedFlag; }
+  /** Проекты среды из cmd:project.list / event:projects; имя проекта сессии — отсюда. */
+  get projects(): readonly ProjectInfoFrame[] { return this.projectList; }
+  /** Хранилище проектов (корень, есть ли папка, свободно) — из cmd:project.scan / cmd:storage.set; до этого — undefined. */
+  get storageInfo(): StorageInfo | undefined { return this.storage; }
   isOpen(sessionId: string): boolean { return this.opened.has(sessionId); }
 
   /* ─── вход: как соединились и что можно ─── */
 
   /** Состояние входа — строка: для подписки снаружу (useSyncExternalStore) значение стабильно, пока не сменится. */
   get access(): AccessState {
-    if (!this.keyed) return 'local';
     const s: ClientState | undefined = this.client.state;
+    // локальное (туннель, стенд): права все, но пока хаб не отвечает (webview раньше хаба, обрыв) — честно не «на связи»
+    if (!this.keyed) {
+      if (!s) return 'local';
+      if (s.ready) return 'local';
+      return s.generation === 0 ? 'connecting' : 'offline';
+    }
     if (!s) return 'connecting';
     if (s.blocked === 'no-key') return 'no-key';
     if (s.blocked === 'revoked') return 'revoked';
@@ -183,12 +211,50 @@ export class LiveSource {
     return toConsoleItems(sorted, { pending: [...(this.cards.get(sessionId)?.values() ?? [])], typing: this.rows.get(sessionId)?.state === 'run' });
   }
 
-  /** Список сессий — у хаба; дальше ведётся событиями (created / updated / state / deleted). */
-  async start(): Promise<void> {
-    const r = await this.client.cmd({ type: 'cmd:session.list' });
-    for (const s of ((r['data'] as { sessions?: SessionSummaryV2[] } | undefined)?.sessions ?? [])) this.rows.set(s.id, rowOf(s, this.env));
-    this.loadedFlag = true;
+  /** Состояние соединения изменилось: переподключение (готовность с новым поколением) — список перечитать; иначе — только уведомить. */
+  private onState(): void {
+    const s = this.client.state;
+    if (s && s.ready && s.generation !== this.generation) { void this.start().catch(() => undefined); return; }
     this.notify();
+  }
+
+  /**
+   * Списки сессий и проектов — у хаба; дальше ведутся событиями (created / updated / state / deleted / projects).
+   * Повторный вызов, пока читает, — тот же промис. Отказ при готовом соединении (таймаут) — повтор с паузой;
+   * при оборванном — повторит переподключение (onState); вызывающему промис всё равно отклоняется.
+   */
+  async start(): Promise<void> {
+    if (this.loading) return this.loading;
+    const run = this.load()
+      .catch((e: unknown) => { this.scheduleRetry(); throw e; })
+      .finally(() => { this.loading = null; });
+    this.loading = run;
+    return run;
+  }
+
+  private async load(): Promise<void> {
+    // проекты — не ценой списка сессий: отказ project.list (старый хаб, право) оставляет прошлый список проектов
+    const [sessions, projects] = await Promise.all([
+      this.client.cmd({ type: 'cmd:session.list' }),
+      this.client.cmd({ type: 'cmd:project.list' }).catch(() => null),
+    ]);
+    // список — целиком с сервера: удалённые, пока связи не было, уходят
+    const rows = new Map<string, SessionRow>();
+    for (const s of (sessions['data'] as { sessions?: SessionSummaryV2[] } | undefined)?.sessions ?? []) rows.set(s.id, rowOf(s, this.env));
+    this.rows = rows;
+    if (projects) this.projectList = parseProjects((projects['data'] as { projects?: unknown } | undefined)?.projects);
+    this.generation = this.client.state?.generation ?? this.generation;
+    this.loadedFlag = true;
+    this.retries = 0;
+    if (this.retryTimer !== null) { clearTimeout(this.retryTimer); this.retryTimer = null; }
+    this.notify();
+  }
+
+  /** Список не получен, а соединение готово — повтор; не готово — перечитает переподключение. */
+  private scheduleRetry(): void {
+    if (!this.client.state?.ready || this.retries >= START_RETRIES || this.retryTimer !== null) return;
+    const ms = 2000 * ++this.retries;
+    this.retryTimer = setTimeout(() => { this.retryTimer = null; void this.start().catch(() => undefined); }, ms);
   }
 
   /**
@@ -305,10 +371,52 @@ export class LiveSource {
         this.pairs.set(pair.pairId, pair);
         break;
       }
+      case 'event:projects':
+        // полный список — всем при любом изменении (создан, переименован, удалён; и из другого окна пульта)
+        this.projectList = parseProjects(f['projects']);
+        break;
       default:
         return;
     }
     this.notify();
+  }
+
+  /* ─── проекты (настройки → «Проекты», новая сессия) ─── */
+
+  /** Что станет с папкой — превью (cmd:project.inspect); без побочных эффектов. */
+  async inspectProject(q: InspectQuery): Promise<InspectData> {
+    const r = await this.client.cmd({ type: 'cmd:project.inspect', ...q });
+    return r['data'] as InspectData;
+  }
+  /** Создать проект (пустая папка / клон / готовая папка); клон — до 10 минут. Отказ — ClientError с кодом беты. */
+  async createProject(q: CreateQuery): Promise<CreateData> {
+    const r = await this.client.cmd({ type: 'cmd:project.create', ...q }, { timeoutMs: PROJECT_CREATE_TIMEOUT_MS });
+    const d = r['data'] as { project?: unknown; action?: unknown; path?: unknown } | undefined;
+    return { project: parseProject(d?.project), action: (d?.action as CreateData['action']) ?? 'created', path: String(d?.path ?? '') };
+  }
+  /** Обзор для экрана: хранилище, у каждого проекта — есть ли папка, git; папки хранилища без проекта. */
+  async scanProjects(): Promise<ScanData> {
+    const r = await this.client.cmd({ type: 'cmd:project.scan' });
+    const d = r['data'] as { storage?: unknown; projects?: unknown; orphans?: unknown } | undefined;
+    const storage = parseStorage(d?.storage);
+    this.storage = storage;
+    return { storage, projects: Array.isArray(d?.projects) ? (d['projects'] as ScanData['projects']) : [], orphans: Array.isArray(d?.orphans) ? (d['orphans'] as string[]) : [] };
+  }
+  /** Создать пропавшую папку проекта. */
+  async mkdirProject(projectId: string): Promise<ProjectInfoFrame> {
+    const r = await this.client.cmd({ type: 'cmd:project.mkdir', projectId });
+    return parseProject((r['data'] as { project?: unknown } | undefined)?.project);
+  }
+  /** Только имя в списке, папка не трогается; список придёт event:projects. */
+  async renameProject(projectId: string, name: string): Promise<void> { await this.client.cmd({ type: 'cmd:project.rename', projectId, name }); }
+  /** Убрать из списка; сессии и папка на диске остаются. */
+  async deleteProject(projectId: string): Promise<void> { await this.client.cmd({ type: 'cmd:project.delete', projectId }); }
+  /** Сменить корень хранилища (нет — создаётся); путь проверяет сервер — STORAGE_PATH. */
+  async setStorage(root: string): Promise<StorageInfo> {
+    const r = await this.client.cmd({ type: 'cmd:storage.set', root });
+    const storage = parseStorage((r['data'] as { storage?: unknown } | undefined)?.storage);
+    this.storage = storage;
+    return storage;
   }
 
   // ─── команды пульта → хаб ───────────────────────────────────────────────
@@ -323,12 +431,14 @@ export class LiveSource {
   deleteSession(sessionId: string): Promise<ClientFrame> { return this.client.cmd({ type: 'cmd:session.delete', sessionId }); }
   stop(sessionId: string): Promise<ClientFrame> { return this.client.cmd({ type: 'cmd:session.stop', sessionId }); }
 
-  /** Новая сессия: завести, открыть, первая реплика уходит ей. */
-  async create(text: string, o: { cwd?: string; model?: string; name?: string; permissionMode?: string } = {}): Promise<{ sessionId: string }> {
+  /** Новая сессия: завести, открыть, первая реплика уходит ей. projectId — в проекте (хаб подставит папку и дефолты проекта). */
+  async create(text: string, o: { cwd?: string; model?: string; profile?: string; name?: string; permissionMode?: string; projectId?: string } = {}): Promise<{ sessionId: string }> {
     const r = await this.client.cmd({
       type: 'cmd:session.new',
+      ...(o.projectId !== undefined ? { projectId: o.projectId } : {}),
       ...(o.cwd !== undefined ? { cwd: o.cwd } : {}),
       ...(o.model !== undefined ? { model: o.model } : {}),
+      ...(o.profile !== undefined ? { profile: o.profile } : {}),
       ...(o.permissionMode !== undefined ? { permissionMode: o.permissionMode } : {}),
       ...(o.name !== undefined ? { name: o.name } : {}),
     });
