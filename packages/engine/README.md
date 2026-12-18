@@ -13,6 +13,10 @@
 - `session/asyncQueue.ts`, `session/outputTokens.ts`, `session/launchSettings.ts` — очередь ввода, лимит ответа,
   файл оверлея настроек запуска (креды аккаунта — не в командной строке).
 - `session/sdk.ts` — фабрика Agent SDK (`sdkFactory`): `Options` из параметров сессии; имя сервера делегирования.
+- `session/claude-cli.ts` — какой Claude Code запускать (`resolveClaudeCli` → `pathToClaudeCodeExecutable`):
+  `PERIMETER_CLI_PATH` (packaged-бета) → `PERIMETER_CLAUDE_BIN` → платформенный пакет рядом с SDK (тогда SDK найдёт
+  сам: dev-дерево, сервер v2) → `claude` из PATH пользователя (бандл v2 в приложении, `resources/v2`) → `~/.local/bin`;
+  нет нигде — ошибка старта сессии «Claude Code не найден…». Чистая функция без SDK — тест `claude-cli.spec.ts`.
 - `harness/types.ts`, `harness/bus.ts` — контракт харнеса и шина событий; `harness/claude/` — адаптер Claude
   (маппинг сообщений SDK в нейтральные события); `compactSummary.ts` — изложение после сжатия контекста; `transcript.ts` — реплики человека из транскрипта Claude
   Code (`scanTakenMessages`, `takenHas`): сверка очереди реплик в бете и в хосте движков v2 — один код.

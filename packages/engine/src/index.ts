@@ -7,6 +7,7 @@ export * from './session/types.js';
 export * from './session/engine.js';
 export * from './session/outputTokens.js';
 export * from './session/launchSettings.js';
+export * from './session/claude-cli.js';
 export * from './session/sdk.js';
 export * from './harness/bus.js';
 export * from './harness/types.js';

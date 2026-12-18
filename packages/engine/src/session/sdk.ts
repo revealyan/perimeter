@@ -1,5 +1,7 @@
 // Реальный адаптер Agent SDK → фабрика движка.
 // Единственное место, зависящее от SDK (АДР 002); остальное работает с QueryLike.
+// Какой Claude Code запускать (pathToClaudeCodeExecutable) решает claude-cli.ts: PERIMETER_CLI_PATH → PERIMETER_CLAUDE_BIN →
+// платформенный пакет рядом с SDK → claude пользователя из PATH.
 
 import { query, type McpServerConfig, type ModelInfo, type Options, type SDKUserMessage, type PermissionResult as SdkPermissionResult } from '@anthropic-ai/claude-agent-sdk';
 import { statSync } from 'node:fs';
@@ -7,6 +9,7 @@ import { homedir } from 'node:os';
 import type { EffortLevel, ModelInfoFrame } from '@perimeter/protocol';
 import type { EngineHooks } from './engine.js';
 import type { PermissionResult, QueryLike, SdkUserInput } from './types.js';
+import { resolveClaudeCli } from './claude-cli.js';
 import { outputTokensEnv } from './outputTokens.js';
 import { defaultLaunchSettingsDir, writeLaunchSettings } from './launchSettings.js';
 export { OUTPUT_TOKENS_VAR, outputTokensEnv } from './outputTokens.js';
@@ -140,6 +143,8 @@ export function assertCwd(cwd: string | undefined): void {
 export function sdkFactory(sess: SdkSessionOptions) {
   return (input: AsyncIterable<SdkUserInput>, hooks: EngineHooks): QueryLike => {
     assertCwd(sess.cwd);
+    // путь к CLI (старт сессии — здесь же явные ошибки: папки нет, Claude Code не найден → ENGINE_CRASH с внятным текстом)
+    const claudeCli = resolveClaudeCli();
     const settings = settingsOption(sess);
     const options: Options = {
       includePartialMessages: sess.includePartialMessages ?? true,
@@ -162,8 +167,10 @@ export function sdkFactory(sess: SdkSessionOptions) {
       ...(sess.effort !== undefined ? { effort: sess.effort } : {}),
       ...(thinkingOption() !== undefined ? { thinking: thinkingOption()! } : {}),
       ...(settings !== undefined ? { settings } : {}),
-      // явный путь к CLI (packaged-приложение: бинарь в докачанном node_modules — сам SDK его из бандла не разрезолвит)
-      ...(process.env.PERIMETER_CLI_PATH !== undefined ? { pathToClaudeCodeExecutable: process.env.PERIMETER_CLI_PATH } : {}),
+      // путь к CLI: packaged-бета (PERIMETER_CLI_PATH — бинарь в докачанном node_modules, сам SDK его из бандла не
+      // разрезолвит), PERIMETER_CLAUDE_BIN или claude пользователя из PATH (бандл v2 в приложении); undefined —
+      // платформенный пакет рядом с SDK, SDK найдёт сам (claude-cli.ts)
+      ...(claudeCli !== undefined ? { pathToClaudeCodeExecutable: claudeCli } : {}),
     };
     const q = query({
       // вход движка (наша очередь) отдаём как стриминговый prompt SDK

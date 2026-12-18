@@ -1,5 +1,6 @@
 # Упаковка приложения (electron-builder): NSIS-установщик + portable-exe для Windows.
-# app-supervisor (бандл локального supervisor'а) готовит scripts/prepare-pack.mjs в resources/.
+# Ресурсы сборки готовит scripts/prepare-pack.mjs в resources/: app-supervisor (бандл локального supervisor'а),
+# app-server (выкатка на VPS), v2 (бандл хаба и хоста + JS Agent SDK для «Этот компьютер» на v2), web (пульт v2).
 appId: app.perimeter.desktop
 productName: Perimeter
 copyright: Perimeter
@@ -19,7 +20,9 @@ files:
 # ssh2 с нативными ускорителями — optional и без них работает)
 asar: true
 
-# бандлы сборки prepare-pack: <resources>/app-supervisor (локальная среда) и <resources>/app-server (VPS)
+# бандлы сборки prepare-pack: <resources>/app-supervisor (локальная среда), <resources>/app-server (VPS),
+# <resources>/v2 (хаб и хост v2 с node_modules JS Agent SDK — без платформенного CLI, его берём из PATH пользователя)
+# и <resources>/web (пульт v2); фильтр "**/*" берёт всё, включая node_modules и dot-файлы
 extraResources:
   - from: resources
     to: .

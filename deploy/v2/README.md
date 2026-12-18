@@ -86,6 +86,12 @@ Node убираются.
 шаблон прокси, прод-сборка пульта). Тег `v2.*` → `release-v2.yml`: тесты → сборка → живой прогон установщика →
 архив + `SHA256SUMS` → pre-release; теги v2 больше не запускают сборку беты.
 
+Вариант для приложения (`--app`, зовёт `apps/desktop/scripts/prepare-pack.mjs` в `apps/desktop/resources/v2` →
+`<resources>/v2`): только `hub.mjs`, `host.mjs`, `package.json`, `package-lock.json`, `manifest.json`; `npm ci --omit=dev
+--omit=optional` ставит туда один JS Agent SDK (5 МБ) — без платформенного CLI: на своём компьютере хост запускает `claude`
+пользователя из PATH (`packages/engine/src/session/claude-cli.ts`: `PERIMETER_CLI_PATH` → `PERIMETER_CLAUDE_BIN` →
+платформенный пакет рядом с бандлом → PATH → `~/.local/bin`; нет — сессия падает с внятной ошибкой старта).
+
 Проверено на этой машине без systemd (`packages/hub/scripts/e2e-install.ts`): настоящий Node, настоящий `npm ci`
 с Claude Code, настоящий Caddy — установка, службы ровно по написанным юнитам, настоящая сессия через
 установленный хост, спаривание командой, обновление с поддельного сервера релизов (в том числе «отложено» при идущих
