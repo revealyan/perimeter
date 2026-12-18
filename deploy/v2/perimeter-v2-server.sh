@@ -648,7 +648,9 @@ cmd_update() {
     return 0
   fi
   if [ "${busy:-0}" != 0 ]; then log "ВНИМАНИЕ: обновляю при идущих ходах (--yes): хост перезапустится, ходы будут остановлены"; fi
-  cmd_install "$BASE/.update" - -
+  # ставит установщик НОВОЙ версии: юниты, shim и их переменные — её (прежний знал бы только прежние: так после
+  # обновления юниты оставались без новых переменных, а shim — без новых команд); блокировку держит этот процесс
+  LOCK_HELD=1 sh "$BASE/.update/perimeter-v2-server.sh" install "$BASE/.update" - -
   rm -rf "$BASE/.update"
 }
 
@@ -754,6 +756,9 @@ reg.profiles = [...reg.profiles.filter((p) => p && p.name !== name), entry];
 fs.writeFileSync(file + '.new', JSON.stringify(reg, null, 2) + '\n', { mode: 0o644 });
 fs.renameSync(file + '.new', file);
 NODE
+  # юниты — с переменными профилей: их пишет установщик текущей версии (после update юниты могли остаться от прежней)
+  domain=$(domain_current); domain=${domain:--}
+  write_units "$ver" "$domain" -
   account_restart
   log "готово: профиль «$name» на сервере — сессии с ним заведутся"
 }
@@ -775,6 +780,8 @@ fs.writeFileSync(file + '.new', JSON.stringify(reg, null, 2) + '\n', { mode: 0o6
 fs.renameSync(file + '.new', file);
 NODE
   fi
+  domain=$(domain_current); domain=${domain:--}
+  write_units "$(readlink "$BASE/current" 2>/dev/null | sed 's|^app/||')" "$domain" -
   account_restart
   log "готово: профиль «$name» убран с сервера (сессии с ним больше не заводятся)"
 }
