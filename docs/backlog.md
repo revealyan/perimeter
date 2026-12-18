@@ -488,8 +488,12 @@ pre.6…pre.16 — живой режим без подставных, модел
   Открылось по ходу (пульт, `apps/web/src/data/live.ts`): `standSource()` зовёт `source.start()` один раз — открывайся
   webview раньше хаба, пульт оставался на подставной сессии из мока; в окне обойдено (webview при «запущен»), для VPS-v2
   при webview раньше туннеля — то же; чинить в пульте повтором `start()` после переподключения — в Э2-5.
-- [ ] **Э2-4. Проекты в v2 — сервер.** Проекты в хабе (`data/projects.json`), `cmd:project.*`, `event:projects`,
-  `cmd:session.new { projectId }` подставляет папку проекта; `projectId` в сводке.
+- [x] **Э2-4. Проекты в v2 — сервер — сделан 18.12 (журнал).** `ProjectStore` в хабе (`packages/hub/src/projects.ts`,
+  `storage.ts`): файл `<данные>/projects.json` формой беты, `cmd:project.*` и `cmd:storage.set` с ответами и кодами беты
+  (`UNKNOWN_PROJECT` и др. — добавлены в `ERROR_CODES_V2`), `event:projects` всем, hello уровня 1 с `projects`/`storage`;
+  `cmd:session.new { projectId }` — хаб подставляет `cwd` и дефолты `profile`/`model`/`permissionMode`; `hub-main`:
+  `PERIMETER_PROJECTS_FILE`/`ROOT`; локальная среда — `PERIMETER_PROJECTS_ROOT` как у беты. Не проверено: настоящий
+  git-клон (поддельный раннер), Windows, packaged. Пульт `event:projects` пока не потребляет — Э2-5.
 - [ ] **Э2-5. Проекты в v2 — пульт.** Список проектов из хаба, выбор проекта в новой сессии, группы по проектам в
   сайдбаре, экран проектов.
 - [ ] **Э2-6. Перенос сессий — сервер.** `cmd:session.export` / `cmd:session.import` в хосте (транскрипт, патч, HEAD;
