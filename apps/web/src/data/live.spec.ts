@@ -1,8 +1,10 @@
 // Источник живых данных: элементы ленты хаба → записи пульта, сводки → строки списка, кадры → состояние, команды;
-// проекты (список, event:projects, команды) и перезапуск после переподключения.
+// проекты (список, event:projects, команды) и перезапуск после переподключения; панели (Э3-1: файлы, git, порты,
+// нагрузка — команды хоста и разбор ответов, право по таблице протокола).
 import { describe, expect, it } from 'vitest';
 import type { DeviceRight, FeedItem as HubItem, SessionSummaryV2 } from '@perimeter/protocol';
 import { ClientError, type Blocked, type ClientFrame, type ClientState, type HelloDevice } from '../lib/client';
+import { FS_READ_MAX_BYTES, panelRight } from '../lib/panels';
 import { LiveSource, PROJECT_CREATE_TIMEOUT_MS, toConsoleItems } from './live';
 
 const item = (kind: string, id: string, seq: number, data: Record<string, unknown>, v = 1): HubItem => ({ id, v, seq, ts: seq * 1000, kind, data } as unknown as HubItem);
@@ -353,5 +355,74 @@ describe('LiveSource: проекты', () => {
     expect(f.sent.length).toBe(10);
     expect(source.loaded).toBe(true);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(2000);
+  });
+});
+
+describe('LiveSource: панели (Э3-1)', () => {
+  const fsList = { root: '/srv/demo', path: 'src', entries: [{ name: 'inner', kind: 'dir', size: 0, mtimeMs: 2 }, { name: 'a.ts', kind: 'file', size: 21, mtimeMs: 1 }], truncated: false, total: 2 };
+  const fsRead = { path: 'src/a.ts', size: 21, mtimeMs: 3, truncated: false, binary: false, content: 'export const a = 10;\n', encoding: 'utf-8' };
+  const git = { root: '/srv/demo', branch: 'main', files: [{ path: 'src/a.ts', status: 'M', xy: ' M' }, { path: 'src/new.txt', status: '??', xy: '??' }] };
+  const replies: Record<string, unknown> = {
+    'cmd:fs.list': fsList, 'cmd:fs.read': fsRead, 'cmd:git.status': git,
+    'cmd:net.ports': { ports: [{ port: 5173, host: '::1', process: 'node', pid: 1 }, { port: 3000, host: '127.0.0.1' }] },
+    'cmd:sys.stats': { load1: 0.5, cores: 4, memTotal: 1000, memFree: 400, uptimeSec: 7, diskFree: 123_456 },
+  };
+  function withPanels(o: { fail?: Record<string, Error> } = {}) {
+    const sent: ClientFrame[] = [];
+    const client = {
+      cmd: async (f: ClientFrame) => {
+        sent.push(f);
+        const e = o.fail?.[String(f['type'])];
+        if (e) throw e;
+        return { ok: true, data: replies[String(f['type'])] ?? {} };
+      },
+      subscribe: async () => ({ ok: true }), unsubscribe: async () => ({ ok: true }), lastSeq: () => -1,
+    };
+    return { client, sent, source: new LiveSource(client, { env: 'vps' }) };
+  }
+
+  it('файлы: cmd:fs.list с путём (по умолчанию — корень) и cmd:fs.read с лимитом — кадры и разбор ответов хоста', async () => {
+    const f = withPanels();
+    expect(await f.source.fsList('s-1')).toEqual(fsList);
+    expect(f.sent[0]).toEqual({ type: 'cmd:fs.list', sessionId: 's-1', path: '' });
+    expect(await f.source.fsList('s-1', 'src')).toEqual(fsList);
+    expect(f.sent[1]).toEqual({ type: 'cmd:fs.list', sessionId: 's-1', path: 'src' });
+    expect(await f.source.fsRead('s-1', 'src/a.ts')).toEqual(fsRead);
+    expect(f.sent[2]).toEqual({ type: 'cmd:fs.read', sessionId: 's-1', path: 'src/a.ts', maxBytes: FS_READ_MAX_BYTES });
+    await f.source.fsRead('s-1', 'src/a.ts', 1024);
+    expect(f.sent[3]).toMatchObject({ type: 'cmd:fs.read', maxBytes: 1024 });
+    // битый ответ — пустой, не исключение
+    expect(await new LiveSource({ cmd: async () => ({ ok: true, data: {} }), subscribe: async () => ({}), unsubscribe: async () => ({}), lastSeq: () => -1 }).fsList('s-1', 'x')).toEqual({ root: '', path: '', entries: [], truncated: false, total: 0 });
+  });
+
+  it('изменения, приложение, нагрузка: команды без лишних полей; порты — по возрастанию; отказ хоста — ClientError с его кодом', async () => {
+    const f = withPanels();
+    expect(await f.source.gitStatus('s-1')).toEqual(git);
+    expect(f.sent[0]).toEqual({ type: 'cmd:git.status', sessionId: 's-1' });
+    expect(await f.source.netPorts()).toEqual([{ port: 3000, host: '127.0.0.1' }, { port: 5173, host: '::1', process: 'node', pid: 1 }]);
+    expect(f.sent[1]).toEqual({ type: 'cmd:net.ports' });
+    expect(await f.source.sysStats()).toEqual({ load1: 0.5, cores: 4, memTotal: 1000, memFree: 400, uptimeSec: 7, diskFree: 123_456 });
+    expect(f.sent[2]).toEqual({ type: 'cmd:sys.stats' });
+    // отказ хоста (выход за корень, нет права) — как есть: карточка покажет словами по коду
+    const g = withPanels({ fail: { 'cmd:fs.list': new ClientError('OUTSIDE_ROOT', 'путь вне папки сессии: ..'), 'cmd:fs.read': new ClientError('UNAUTHORIZED', 'устройству не положено право «read»', { right: 'read' }) } });
+    await expect(g.source.fsList('s-1', '..')).rejects.toMatchObject({ code: 'OUTSIDE_ROOT' });
+    await expect(g.source.fsRead('s-1', 'a.ts')).rejects.toMatchObject({ code: 'UNAUTHORIZED', data: { right: 'read' } });
+  });
+
+  it('право на панели — по таблице протокола (чтение): локальному можно, устройству без read — нет, с read — да', () => {
+    for (const c of ['cmd:fs.list', 'cmd:fs.read', 'cmd:git.status', 'cmd:net.ports', 'cmd:sys.stats'] as const) expect(panelRight(c)).toBe('read');
+    const fp = 'ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12';
+    const local = new LiveSource({ cmd: async () => ({}), subscribe: async () => ({}), unsubscribe: async () => ({}), lastSeq: () => -1 });
+    expect(local.can(panelRight('cmd:fs.list')!)).toBe(true);
+    const phone = new LiveSource({
+      cmd: async () => ({}), subscribe: async () => ({}), unsubscribe: async () => ({}), lastSeq: () => -1,
+      state: { ready: true, generation: 1, blocked: null, rights: new Set(['read']) }, rights: new Set<DeviceRight>(['read']), device: { id: fp, name: 'Телефон', rights: ['read'] },
+    }, { keyed: true });
+    expect(phone.can(panelRight('cmd:net.ports')!)).toBe(true);
+    const writer = new LiveSource({
+      cmd: async () => ({}), subscribe: async () => ({}), unsubscribe: async () => ({}), lastSeq: () => -1,
+      state: { ready: true, generation: 1, blocked: null, rights: new Set(['write']) }, rights: new Set<DeviceRight>(['write']), device: { id: fp, name: 'Пульт', rights: ['write'] },
+    }, { keyed: true });
+    expect(writer.can(panelRight('cmd:fs.read')!)).toBe(false);
   });
 });

@@ -1,5 +1,6 @@
 // Шапка сессии: название, проект, статус, справа — режим доступа, колонка карточек, «развернуть»; в живом режиме —
-// удалить и «…» (перенос на другой сервер, Э2-7: цель — из сред, переданных приложением; право admin, возможность хоста).
+// удалить и «…» (перенос на другой сервер, Э2-7: цель — из сред, переданных приложением; право admin, возможность хоста);
+// колонка карточек в живом режиме открыта по умолчанию (Э3-1: «Изменения» и «Приложение» на данных хоста).
 import { useRef, useState } from 'react';
 import type { Mode } from '../data/types';
 import { PROJECTS } from '../data/sessions';
@@ -27,7 +28,7 @@ export function SessionHeader() {
   const mode = MODES.find(([id]) => id === c.mode)?.[1] ?? 'Normal';
   // живой режим: имя проекта — из списка хаба (у сводки только id)
   const project = (c.live && c.source ? c.source.projects : PROJECTS).find((p) => p.id === c.active?.project)?.name;
-  const cardsOn = c.view.kind === 'session' ? c.cardsOn[c.view.id] : false;
+  const cardsOn = c.view.kind === 'session' ? (c.cardsOn[c.view.id] ?? c.live) : false;
   const active = c.active;
   const transferable = active !== null && canTransfer(c);
   // перенос удался: сессия здесь — в архиве; открыта первая живая или «новая сессия»
@@ -43,7 +44,7 @@ export function SessionHeader() {
       {active?.state === 'run' && <span className="st"><i className="dot"></i>работает</span>}
       {active?.state === 'wait' && <span className="st w"><i className="dot"></i>ждёт разрешения</span>}
       <span className="sp"></span>
-      {/* живой режим: режим доступа хаб не переключает, колонки карточек (данные хаб не отдаёт) нет — кнопок не показываем */}
+      {/* живой режим: режим доступа хаб не переключает — кнопки нет; колонка карточек есть (Э3-1: файлы, изменения, приложение — с хоста) */}
       {!c.live && <button ref={ref} type="button" className="gbtn lite" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>{mode} <Icon n="d" /></button>}
       {!c.live && open && ref.current && (
         <AnchoredMenu anchor={ref.current} onClose={() => setOpen(false)} align="right" width={300} aria-label="Режим доступа">
@@ -55,9 +56,9 @@ export function SessionHeader() {
           <MenuHead>Для новой сессии — из настроек аккаунта</MenuHead>
         </AnchoredMenu>
       )}
-      {!c.live && <button type="button" className={cx('gbtn ic', cardsOn && 'on')} title="Колонка карточек" aria-label="Колонка карточек" aria-pressed={cardsOn} onClick={c.toggleCards}>
+      <button type="button" className={cx('gbtn ic', cardsOn && 'on')} title="Колонка карточек" aria-label="Колонка карточек" aria-pressed={cardsOn} onClick={c.toggleCards}>
         <Icon n="panel" />
-      </button>}
+      </button>
       {/* живой режим: сессию на сервере можно удалить (работающую хаб не отдаст — откажет) */}
       {c.live && active && (
         <button type="button" className="gbtn ic" title="Удалить сессию" aria-label="Удалить сессию" data-live="delete-session"

@@ -11,6 +11,10 @@
 
 // Перенос сессий между серверами (этап 2, Э2-6) — transfer.ts: v1-форма (транскрипт одним кадром, старое окно) и
 // v2-форма кусками через ручку; семантика и коды — бета (supervisor/src/wss.ts cmd:session.export / import).
+//
+// Панели (этап 3, Э3-1) — panels/: cmd:fs.list/read, cmd:git.status, cmd:net.ports и cmd:sys.stats исполняет хост
+// (операции на машине с папкой сессии), cwd сессии — из её seed; коды и форма ответа — бета, чтобы старому окну
+// (уровень 1) ничего не пришлось менять. Хост объявляет возможность `panels` хабу (host.attach.features).
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,6 +26,7 @@ import {
 } from '@perimeter/engine';
 import { FEED_QUEUE_TEXT_MAX, TRANSFER_CHUNK_MAX, type EffortLevel, type ExportMeta, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { EngineHost, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
+import { PanelError, PanelService, type PanelCmd } from './panels/index.js';
 import { Refusal } from './refusal.js';
 import type { SeedStore } from './registry.js';
 import { Transfers, decodeChunk, readTranscriptWhole } from './transfer.js';
@@ -82,6 +87,16 @@ export interface SessionDriverOptions {
   profiles?: { list(): string[] };
   /** папка Claude Code (<CLAUDE_CONFIG_DIR>) аккаунта сессии: экспорт читает транскрипт оттуда, импорт пишет туда (по умолчанию — env процесса, иначе ~/.claude) */
   claudeConfigDir?: (profile: string | undefined) => string;
+  /**
+   * Панели (Э3-1: cmd:fs.list/read, cmd:git.status, cmd:net.ports, cmd:sys.stats). По умолчанию — PanelService с cwd
+   * сессий драйвера (чужая сессия → SESSION_NOT_FOUND, без cwd → NO_CWD); тесты подставляют своё (порты, показатели).
+   */
+  panels?: PanelService;
+  /**
+   * Где мерить свободное место в cmd:sys.stats, когда в кадре нет сессии с cwd: корень хранилища проектов (host-main
+   * читает PERIMETER_PROJECTS_ROOT, как хаб); нет — рабочая папка процесса хоста.
+   */
+  diskRoot?: () => string | undefined;
   log?: (line: string) => void;
 }
 
@@ -132,6 +147,8 @@ const isBusy = (st: SessionState | undefined): boolean => st === 'working' || st
 const isCalmState = (st: SessionState | undefined): boolean => st === 'idle' || st === 'interrupted' || st === 'error';
 const needsOf = (req: { toolName: string; questions?: Array<{ question: string }> }): string =>
   Array.isArray(req.questions) && req.questions[0] ? req.questions[0].question : `разрешение: ${req.toolName}`;
+/** Возможность хоста в host.attach.features (и в ack на hello хаба): панели — файлы, git, порты, нагрузка. */
+export const PANELS_FEATURE = 'panels';
 
 /** Сводка из того, что хост знает о сессии (слова хоста: реестр хаба — зеркало). */
 function summaryOf(seed: SessionSeed, state: SessionState): SessionSummaryWithQueueV2 {
@@ -156,12 +173,14 @@ function summaryOf(seed: SessionSeed, state: SessionState): SessionSummaryWithQu
 }
 
 export class SessionDriver implements EngineDriver {
-  /** возможности уровня 2, которые хост объявит хабу (ack на hello): перенос сессий — и v1-формой, и кусками */
-  readonly features: readonly string[] = ['session.transfer'];
+  /** возможности уровня 2, которые хост объявит хабу (ack на hello): перенос сессий (v1 и кусками), панели (файлы, git, порты) */
+  readonly features: readonly string[] = ['session.transfer', PANELS_FEATURE];
   private host: EngineHost | null = null;
   private readonly sessions = new Map<string, Live>();
   /** ручки переносов: файлы экспорта и растущие файлы импорта */
   private readonly transfers: Transfers;
+  /** панели: файлы, git, порты, нагрузка — корень путей cwd сессии из её seed (null — сессии нет) */
+  private readonly panels: PanelService;
 
   constructor(private readonly o: SessionDriverOptions) {
     this.transfers = new Transfers({
@@ -170,6 +189,7 @@ export class SessionDriver implements EngineDriver {
       ...(o.git !== undefined ? { git: o.git } : {}),
       log: (l) => this.o.log?.(l),
     });
+    this.panels = o.panels ?? new PanelService({ sessionCwd: (id) => { const s = this.sessions.get(id); return s ? s.seed.cwd : null; } });
   }
 
   /** Хост, в который драйвер кладёт поток: вызывается после создания EngineHost с этим драйвером. */
@@ -253,7 +273,7 @@ export class SessionDriver implements EngineDriver {
     );
   }
 
-  /** Хост останавливается: погасить движки (висящие карточки харнес гасит с отказом сам), убрать файлы переносов. */
+  /** Хост останавливается: погасить движки (висящие карточки харнес гасит с отказом сам), убрать файлы переносов, остановить панели. */
   async stop(): Promise<void> {
     this.warmthOn = false;
     if (this.warmthTimer !== null) { clearTimeout(this.warmthTimer); this.warmthTimer = null; }
@@ -263,6 +283,7 @@ export class SessionDriver implements EngineDriver {
     }
     this.o.store?.flush();
     this.transfers.clear();
+    await this.panels.stop();
   }
 
   // ─── команды ───────────────────────────────────────────────────────────────
@@ -358,9 +379,34 @@ export class SessionDriver implements EngineDriver {
       case 'cmd:session.import.begin': return this.importBegin(f);
       case 'cmd:session.import.chunk': return this.transfers.append(handleOf(f), decodeChunk(String(f['data'] ?? '')));
       case 'cmd:session.import.commit': return this.importCommit(handleOf(f));
+      // ─── панели (panels/; семантика и форма — бета, кадры v1 идут и старому окну) ───
+      case 'cmd:fs.list':
+      case 'cmd:fs.read':
+      case 'cmd:git.status':
+      case 'cmd:net.ports':
+        return this.panel(f);
+      // нагрузка машины: сессия в шапке — диск там, где её cwd; без сессии — корень хранилища или рабочая папка хоста
+      case 'cmd:sys.stats': return this.panels.stats(this.diskRootOf(id));
       default:
         throw new Refusal('UNSUPPORTED', `хост движков не исполняет ${String(f['type'] ?? '—')}`);
     }
+  }
+
+  /** Команда панели: PanelError → Refusal с тем же кодом (клиенту — err с ним, как в бете); прочее — INTERNAL (command). */
+  private async panel(f: Record<string, unknown>): Promise<unknown> {
+    // путь — как в схеме: fs.list без path — корень (хаб разбирает кадр схемой и ставит умолчание; здесь — на случай прямого вызова)
+    const frame = { ...f, ...(typeof f['path'] !== 'string' && f['type'] === 'cmd:fs.list' ? { path: '' } : {}) } as PanelCmd;
+    try {
+      return await this.panels.handle(frame);
+    } catch (err) {
+      if (err instanceof PanelError) throw new Refusal(err.code, err.message);
+      throw err;
+    }
+  }
+
+  /** Где мерить диск в cmd:sys.stats: cwd сессии из шапки кадра; нет — корень хранилища (host-main), иначе process.cwd(). */
+  private diskRootOf(sessionId: string): string {
+    return this.sessions.get(sessionId)?.seed.cwd || this.o.diskRoot?.() || process.cwd();
   }
 
   private create(f: Record<string, unknown>): { sessionId: string } {

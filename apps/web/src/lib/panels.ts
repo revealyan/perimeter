@@ -1,0 +1,209 @@
+// Панели пульта (этап 3, Э3-1): «Файлы», «Изменения», «Приложение» на живых данных — их исполняет хост движков
+// (packages/engine-host/src/panels: cmd:fs.list/read, cmd:git.status, cmd:net.ports, cmd:sys.stats), формы ответов —
+// беты. Здесь: разбор ответов (провод — JSON, верим схеме, но не падаем), пути внутри корня, подписи и ошибки словами.
+// Чистые функции — карточки (components/Cards.tsx) и источник (data/live.ts) ими пользуются, тесты — без браузера.
+import { rightFor, type DeviceRight } from '@perimeter/protocol';
+import { ClientError } from './client';
+import { bytesText } from './transfer';
+
+export type FsKind = 'file' | 'dir' | 'link';
+export interface FsEntry { name: string; kind: FsKind; size: number; mtimeMs: number }
+/** Ответ cmd:fs.list: папка path внутри root (cwd сессии); path '' — корень. */
+export interface FsList { root: string; path: string; entries: FsEntry[]; truncated: boolean; total: number }
+/** Ответ cmd:fs.read: текст целиком или до лимита; бинарный — без текста. */
+export interface FsRead { path: string; size: number; mtimeMs: number; truncated: boolean; binary: boolean; content: string; encoding?: string }
+export interface GitFile { path: string; status: string; xy: string; from?: string }
+/** Ответ cmd:git.status: branch null — папка не в git (не ошибка); пути — от папки сессии, '/' — разделитель. */
+export interface GitStatus { root: string; branch: string | null; detached?: boolean; upstream?: string; ahead?: number; behind?: number; files: GitFile[]; truncated?: boolean }
+/** Слушающий порт машины хоста (cmd:net.ports): только loopback и «все интерфейсы». */
+export interface ListenPort { port: number; host: string; process?: string; pid?: number }
+/** Нагрузка машины (cmd:sys.stats): как в бете. */
+export interface SysStats { load1: number | null; cores: number; memTotal: number; memFree: number; uptimeSec: number; diskFree?: number }
+
+export type PanelCmd = 'cmd:fs.list' | 'cmd:fs.read' | 'cmd:git.status' | 'cmd:net.ports' | 'cmd:sys.stats';
+
+/** Право на команду панели — по таблице протокола (панели Э3-1 — чтение). */
+export function panelRight(cmd: PanelCmd): DeviceRight | null { return rightFor(cmd); }
+
+/** Сколько файла читаем в просмотр (хост по умолчанию 512 КБ; больше в карточке не нужно). */
+export const FS_READ_MAX_BYTES = 256 * 1024;
+
+// ─── разбор ответов ───
+
+type R = Record<string, unknown>;
+const obj = (d: unknown): R => (typeof d === 'object' && d !== null ? (d as R) : {});
+const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+const kinds: readonly FsKind[] = ['file', 'dir', 'link'];
+
+/** cmd:fs.list → FsList; битые записи отбрасываются. */
+export function parseFsList(d: unknown): FsList {
+  const r = obj(d);
+  const entries = (Array.isArray(r['entries']) ? r['entries'] : [])
+    .map((e) => obj(e))
+    .filter((e) => str(e['name']) !== '')
+    .map((e) => ({ name: str(e['name']), kind: (kinds.includes(e['kind'] as FsKind) ? e['kind'] : 'file') as FsKind, size: num(e['size']), mtimeMs: num(e['mtimeMs']) }));
+  return { root: str(r['root']), path: str(r['path']), entries, truncated: r['truncated'] === true, total: Math.max(num(r['total']), entries.length) };
+}
+
+/** cmd:fs.read → FsRead. */
+export function parseFsRead(d: unknown): FsRead {
+  const r = obj(d);
+  const binary = r['binary'] === true;
+  return {
+    path: str(r['path']), size: num(r['size']), mtimeMs: num(r['mtimeMs']), truncated: r['truncated'] === true, binary,
+    content: binary ? '' : str(r['content']),
+    ...(!binary && str(r['encoding']) !== '' ? { encoding: str(r['encoding']) } : {}),
+  };
+}
+
+/** cmd:git.status → GitStatus. */
+export function parseGitStatus(d: unknown): GitStatus {
+  const r = obj(d);
+  const files = (Array.isArray(r['files']) ? r['files'] : [])
+    .map((f) => obj(f))
+    .filter((f) => str(f['path']) !== '')
+    .map((f) => ({ path: str(f['path']), status: str(f['status']), xy: str(f['xy']), ...(str(f['from']) !== '' ? { from: str(f['from']) } : {}) }));
+  const opt = (k: string): Record<string, number> => (typeof r[k] === 'number' ? { [k]: r[k] as number } : {});
+  return {
+    root: str(r['root']),
+    branch: typeof r['branch'] === 'string' ? r['branch'] : null,
+    ...(r['detached'] === true ? { detached: true } : {}),
+    ...(str(r['upstream']) !== '' ? { upstream: str(r['upstream']) } : {}),
+    ...opt('ahead'), ...opt('behind'),
+    files,
+    ...(r['truncated'] === true ? { truncated: true } : {}),
+  };
+}
+
+/** cmd:net.ports → { ports } → порты по возрастанию (хост уже сортирует; чужой порядок — тоже выправим). */
+export function parsePorts(d: unknown): ListenPort[] {
+  const r = obj(d);
+  return (Array.isArray(r['ports']) ? r['ports'] : [])
+    .map((p) => obj(p))
+    .filter((p) => Number.isInteger(p['port']) && (p['port'] as number) > 0)
+    .map((p) => ({
+      port: p['port'] as number, host: str(p['host']),
+      ...(str(p['process']) !== '' ? { process: str(p['process']) } : {}),
+      ...(Number.isInteger(p['pid']) ? { pid: p['pid'] as number } : {}),
+    }))
+    .sort((a, b) => a.port - b.port);
+}
+
+/** cmd:sys.stats → SysStats. */
+export function parseSysStats(d: unknown): SysStats {
+  const r = obj(d);
+  return {
+    load1: typeof r['load1'] === 'number' ? r['load1'] : null, cores: num(r['cores']), memTotal: num(r['memTotal']), memFree: num(r['memFree']), uptimeSec: num(r['uptimeSec']),
+    ...(typeof r['diskFree'] === 'number' ? { diskFree: r['diskFree'] as number } : {}),
+  };
+}
+
+// ─── пути внутри корня ───
+
+/** Путь к записи папки: '' + имя → имя; без дублей слэшей. */
+export function joinPath(dir: string, name: string): string { return dir === '' ? name : `${dir.replace(/\/+$/, '')}/${name}`; }
+/** Родитель: на корне — тоже корень (выше cwd сессии хост не пустит). */
+export function parentPath(p: string): string { const parts = p.split('/').filter((x) => x !== ''); parts.pop(); return parts.join('/'); }
+/** Последний сегмент пути (имя файла или папки). */
+export function baseName(p: string): string { return p.split('/').filter((x) => x !== '').at(-1) ?? p; }
+/** Папка файла (путь без последнего сегмента): у файла в корне — ''. */
+export function dirName(p: string): string { return parentPath(p); }
+/** Имя корня для хлебных крошек: последний сегмент cwd сессии ('/srv/x/demo' → 'demo'). */
+export function rootLabel(root: string): string { return root.replace(/[\\/]+$/, '').split(/[\\/]/).filter((x) => x !== '').at(-1) || root || '.'; }
+/** Сегменты пути для крошек: [{ name, path }]. */
+export function crumbs(path: string): Array<{ name: string; path: string }> {
+  const parts = path.split('/').filter((x) => x !== '');
+  return parts.map((name, i) => ({ name, path: parts.slice(0, i + 1).join('/') }));
+}
+/** Это картинка по расширению (превью ответ не несёт — покажем пометку). */
+export const isImageName = (name: string): boolean => /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(name);
+
+// ─── подписи ───
+
+const GIT_LABEL: Record<string, string> = {
+  M: 'изменён', A: 'добавлен', D: 'удалён', R: 'переименован', C: 'скопирован', T: 'тип изменён', U: 'конфликт',
+  MM: 'изменён', AM: 'добавлен', RM: 'переименован', '??': 'новый', '!!': 'игнорируется',
+};
+/** Статус porcelain словами (для строки «Изменён» / «Новый»). */
+export function gitStatusLabel(status: string): string {
+  if (GIT_LABEL[status]) return GIT_LABEL[status]!;
+  if (status.includes('U')) return 'конфликт';
+  if (status === '??') return 'новый';
+  if (status.startsWith('R')) return 'переименован';
+  if (status.startsWith('D') || status.endsWith('D')) return 'удалён';
+  if (status.startsWith('A') || status.endsWith('A')) return 'добавлен';
+  return 'изменён';
+}
+/** Класс значка статуса: add (новое), del (удалённое), ren (переименование), mod (правка). */
+export function gitStatusClass(status: string): 'add' | 'del' | 'ren' | 'mod' {
+  if (status === '??' || status.startsWith('A') || status.endsWith('A')) return 'add';
+  if (status.startsWith('D') || status.endsWith('D')) return 'del';
+  if (status.startsWith('R') || status.startsWith('C')) return 'ren';
+  return 'mod';
+}
+/** Строка ветки: «main», «HEAD (без ветки)», «main ↑2 ↓1». */
+export function branchText(g: Pick<GitStatus, 'branch' | 'detached' | 'upstream' | 'ahead' | 'behind'>): string {
+  if (g.branch === null) return 'не в git';
+  const b = g.detached ? `${g.branch} (без ветки)` : g.branch;
+  const arrows = [g.ahead ? `↑${g.ahead}` : '', g.behind ? `↓${g.behind}` : ''].filter(Boolean).join(' ');
+  return arrows ? `${b} ${arrows}` : b;
+}
+
+/** Размер файла словами: «0 байт», «1,2 КБ», «3 МБ». */
+export const sizeText = bytesText;
+
+/** Адрес порта для человека: 127.0.0.1:<порт> — через туннель/проброс доступен только loopback. */
+export function portUrl(p: ListenPort): string { return `http://127.0.0.1:${p.port}`; }
+
+const DB = /postgres|pg|mysql|mariadb|redis|mongo|sqlite|clickhouse|memcached|elastic|rabbit|kafka|cockroach/i;
+const API = /api|backend|server|graphql|trpc/i;
+/** Значок строки порта по имени процесса: база данных, api, иначе приложение. */
+export function portIcon(name: string | undefined): 'db' | 'api' | 'app' {
+  if (name && DB.test(name)) return 'db';
+  if (name && API.test(name)) return 'api';
+  return 'app';
+}
+/** Подпись процесса порта: имя без « (vitest 1)»-хвостов и .exe; нет имени — «процесс <pid>» или «процесс». */
+export function portProcess(p: ListenPort): string {
+  // Node 24+ в ss называется «MainThread» (имя потока в /proc) — это node; «node (vitest 1)» — тот же node
+  const name = p.process?.replace(/\s*\(.*\)$/, '').replace(/\.exe$/i, '').trim();
+  if (name === 'MainThread') return 'node';
+  if (name) return name;
+  return p.pid !== undefined ? `процесс ${p.pid}` : 'процесс';
+}
+/** Хаб на этой машине (страница открыта с loopback не из приложения): адрес порта открывается новой вкладкой. */
+export function localHub(o: { desktop: boolean; hostname: string }): boolean {
+  return !o.desktop && /^(127\.\d+\.\d+\.\d+|localhost|\[::1\])$/.test(o.hostname);
+}
+
+// ─── ошибки словами ───
+
+/** Отказ панели словами: коды хоста (копия беты) + транспорт. */
+export function panelError(e: unknown): string {
+  if (!(e instanceof ClientError)) return String((e as Error)?.message ?? e);
+  const msg = e.message.replace(/^[A-Z_]+: /, '').trim();
+  switch (e.code) {
+    case 'SESSION_NOT_FOUND': return 'Сессии больше нет — обновите страницу.';
+    case 'NO_CWD': return 'У сессии нет папки — панели некуда смотреть.';
+    case 'OUTSIDE_ROOT': return msg || 'Вне папки сессии: путь за пределами cwd.';
+    case 'BAD_PATH': return msg || 'Путь не годится.';
+    case 'NOT_FOUND': return msg || 'Нет такого пути';
+    case 'NOT_A_DIR': return msg || 'Это не папка';
+    case 'NOT_A_FILE': return msg || 'Это не файл';
+    case 'ACCESS_DENIED': return msg || 'Нет доступа';
+    case 'ROOT_NOT_FOUND': return 'Папки сессии нет на диске — её удалили или переименовали.';
+    case 'GIT_UNAVAILABLE': return 'На сервере нет git.';
+    case 'GIT_TIMEOUT': return 'git не ответил вовремя — попробуйте ещё раз.';
+    case 'GIT_FAILED': return `git не удался: ${msg || 'ошибка'}`;
+    case 'PORTS_FAILED': return `Порты не узнать: ${msg || 'ss/netstat не ответили'}`;
+    case 'NOT_SUPPORTED': return `На этой машине не поддерживается: ${msg || 'список портов'}`;
+    case 'UNAUTHORIZED': return 'Недоступно по правам: устройству не положено чтение панелей.';
+    case 'UNSUPPORTED': return 'Хост не отдаёт панели — на этом сервере панелей нет.';
+    case 'HOST_UNAVAILABLE': return 'Хост движков не подключён — попробуйте позже.';
+    case 'HOST_TIMEOUT': return 'Хост не ответил вовремя.';
+    case 'TIMEOUT': return 'Сервер не ответил вовремя — связь медленная. Попробуйте ещё раз.';
+    case 'CLOSED': return 'Соединение с сервером оборвалось — попробуйте ещё раз.';
+    default: return msg || `Ошибка сервера: ${e.code}`;
+  }
+}

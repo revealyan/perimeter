@@ -3,14 +3,18 @@
 Половина supervisor'а v2, которая держит движки сессий. Хаб (`packages/hub`: сеть, реестр, журнал) — другой
 процесс: обновление и падение хаба сессий не обрывают (`docs/design/v2/scope-v1.md` §2).
 
-**Состояние — срез 1, шаги 4–7 (12.12), этап 2 Э2-6 (18.12):** в хосте настоящий движок — `SessionDriver` держит по
-`SessionEngine` (`@perimeter/engine`) на сессию и исполняет команды клиентов; проверено на настоящем Claude Code через
-подставной шлюз (`scripts/e2e-driver.ts`). Реестр хоста — на диске (`FileSeedStore`): после рестарта хоста сессии
+**Состояние — срез 1, шаги 4–7 (12.12), этап 2 Э2-6 (18.12), этап 3 Э3-1 (18.12):** в хосте настоящий движок — `SessionDriver`
+держит по `SessionEngine` (`@perimeter/engine`) на сессию и исполняет команды клиентов; проверено на настоящем Claude Code
+через подставной шлюз (`scripts/e2e-driver.ts`). Реестр хоста — на диске (`FileSeedStore`): после рестарта хоста сессии
 возвращаются остывшими и возрождаются по `claudeSessionId`. Хост и хаб умеют идти отдельными процессами
 (`scripts/host-main.ts`, `packages/hub/scripts/hub-main.ts`, шаблоны юнитов — `deploy/v2/`); проверено двумя настоящими
 процессами (`scripts/e2e-two-processes.ts`). Перенос сессий между серверами (`transfer.ts`, `git.ts`): экспорт/импорт
 одним кадром (v1, старое окно) и кусками через ручку (v2) — семантика и коды беты; проверено тестами на настоящих сокетах
 (`transfer.spec.ts`, 14 тестов) и живым прогоном двух хостов и двух хабов (`scripts/e2e-transfer.ts`, 27 проверок).
+Панели (`panels/`, Э3-1): файлы, git, порты, нагрузка машины — копия беты, `cmd:fs.list/read`, `cmd:git.status`,
+`cmd:net.ports`, `cmd:sys.stats` исполняет хост, форма и коды — беты (старому окну уровня 1 — без переделок); хост
+объявляет хабу возможность `panels`; проверено `panels.spec.ts` (9, настоящие сокеты и хаб) и `scripts/e2e-panels.ts`
+(двумя процессами, 18 проверок).
 Теплота — по памяти (`warmth.ts`): при нехватке гасятся спокойные по старшинству, занятые никогда. Своего релизного
 канала и установщика v2 ещё нет — юниты идут из исходников.
 
@@ -52,9 +56,10 @@ const hub = await startHub({ port: 8791, feedsDir: '<данные>/feeds', versi
 его место занимает подставной движок (`host.spec.ts`).
 
 ```
-npm test packages/engine-host   # 33 теста, на настоящих сокетах с настоящим хабом
+npm test packages/engine-host   # на настоящих сокетах с настоящим хабом (panels.spec.ts — панели)
 npx tsx packages/engine-host/scripts/e2e-driver.ts            # живая проверка: настоящий Claude Code через подставной шлюз
 npx tsx packages/engine-host/scripts/e2e-two-processes.ts     # то же двумя настоящими процессами: хост и хаб
+npx tsx packages/engine-host/scripts/e2e-panels.ts            # панели двумя процессами: файлы, git, порты, нагрузка — уровни 2 и 1
 ```
 
 ## Два процесса
@@ -113,7 +118,8 @@ driver.restore([{ id, cwd, claudeSessionId }]);                // известн
   `interrupt`, `session.settings` (модель, режим, усилие, окно; смена аккаунта — `UNSUPPORTED`), `session.context`,
   `session.wake` (`woken` | `alive`), `session.stop`, `session.rename`, `session.unqueue`, `session.delete`
   (запись `x`: хаб снимает сессию с реестра и убирает журнал), перенос сессий — `session.export` / `session.import`
-  (v1) и `session.export.begin|read|release` / `session.import.begin|chunk|commit` (v2, см. ниже). Остальное —
+  (v1) и `session.export.begin|read|release` / `session.import.begin|chunk|commit` (v2, см. ниже), панели —
+  `cmd:fs.list`, `cmd:fs.read`, `cmd:git.status`, `cmd:net.ports`, `cmd:sys.stats` (см. ниже). Остальное —
   `UNSUPPORTED`, чужая сессия — `SESSION_NOT_FOUND`, занятая — `SESSION_BUSY`.
 - **Порядок.** Записи, родившиеся командой, уходят хабу сразу, не дожидаясь окна батча (16 мс): ответ клиенту идёт
   после них — подписка вслед за `session.new` не получает `SESSION_NOT_FOUND`, очередь в ответе на реплику уже в
@@ -187,6 +193,41 @@ driver: { …,
 `HANDLE_EXPIRED`, `SIZE_MISMATCH`, `SHA256_MISMATCH` (все — в `ERROR_CODES_V2`); право на все команды переноса — `admin`,
 как в бете. Чего нет: содержимого untracked-файлов (только список), задач/todos сессии (бета везёт их пакетом переезда
 `migrate.*`, не здесь), проверки дубля по `claudeSessionId` (повторный v1-импорт заведёт вторую сессию — как в бете).
+## Панели (`panels/`, этап 3, Э3-1)
+
+Панели — операции на машине с папкой сессии, поэтому их исполняет хост, а не хаб: `packages/engine-host/src/panels/` —
+копия `packages/supervisor/src/panels/{fs,git,ports,paths,errors,textEncoding}.ts` беты со спеками (дублирование
+принято до этапа 4; терминал и браузер — Э3-2, Э3-3, здесь их нет). Корень путей — cwd сессии из её seed (`PanelService.
+rootOf`: чужая сессия — `SESSION_NOT_FOUND`, без cwd — `NO_CWD`), всё пришедшее в кадре — относительно корня
+(синтаксический и realpath-конфайнмент `paths.ts`: `..`, абсолютные пути, симлинк наружу — `OUTSIDE_ROOT`).
+
+| Кадр (v1, обоим уровням) | Ответ | Кто |
+|-|-|-|
+| `cmd:fs.list { sessionId, path = '' }` | `{ root, path, entries: [{ name, kind: file|dir|link, size, mtimeMs }], truncated, total }` — папки сначала, скрытые видны, до 2000 записей | `fs.ts · listDir` |
+| `cmd:fs.read { sessionId, path, maxBytes? ≤ 2 МБ }` | `{ path, size, mtimeMs, truncated, binary, content, encoding? }` — до 512 КБ по умолчанию; бинарный (нулевой байт в первых 8 КБ) — без текста; кодировка — BOM/UTF-8/Windows-1251/1252 (`textEncoding.ts`) | `fs.ts · readFileIn` |
+| `cmd:git.status { sessionId }` | `{ root, branch, detached?, upstream?, ahead?, behind?, files: [{ path, status, xy, from? }], truncated? }` — `git status --porcelain=v1 -z --branch`, пути от папки сессии; не репозиторий — `branch: null` (не ошибка); git нет — `GIT_UNAVAILABLE`, таймаут 5 с — `GIT_TIMEOUT` | `git.ts` |
+| `cmd:net.ports` | `{ ports: [{ port, host, process?, pid? }] }` — слушающие TCP машины хоста (Linux `ss -ltnpH` → `/proc/net/tcp`, Windows `netstat`/`tasklist`), только loopback и «все интерфейсы»; сессия в шапке не нужна | `ports.ts · listPorts` |
+| `cmd:sys.stats { sessionId? }` | `{ load1, cores, memTotal, memFree, uptimeSec, diskFree? }` — как в бете; диск — cwd сессии, без сессии — `diskRoot` (host-main: `PERIMETER_PROJECTS_ROOT`, иначе `~/projects` — как у хаба), иначе `process.cwd()` | `index.ts · machineStats`, `freeDiskBytes` |
+
+`PanelError` драйвер превращает в отказ `{ ok: false, code, message }` с тем же кодом (`driver.ts · panel`), прочее —
+`INTERNAL`. Права — таблица протокола (`rightFor`: все панели — чтение), их проверяет хаб до хоста. Хост объявляет
+возможность `panels` в `host.attach.features` (`SessionDriver.features = ['session.transfer', 'panels']`), хаб — в
+ack на hello уровням 1 и 2, когда хост прислал (уровню 1 — после `ping`, `delegate-settings`; старое окно незнакомые
+строки игнорирует). Остановка хоста — `panels.stop()` (пока пусто — терминалов в хосте нет).
+
+```ts
+driver: { …,
+  panels: new PanelService({ sessionCwd, ports, freeDisk, machine }),   // по умолчанию — свой, с cwd сессий драйвера; источники — для тестов
+  diskRoot: () => store,                                                 // где мерить диск cmd:sys.stats без сессии
+}
+```
+
+Проверено: `panels.spec.ts` (9, настоящие сокеты, настоящий хаб, подставная фабрика; папка сессии с настоящим git) —
+список/чтение/статус/порты/нагрузка, конфайнмент, чужая сессия, уровень 1 получает то же, `panels` в ack обоих
+уровней (и нет — когда хост без панелей), устройство с `read` читает / без — `UNAUTHORIZED`, свои источники и
+`stop()`; спеки копии — 41. Живой прогон двумя процессами (`scripts/e2e-panels.ts`, 18 проверок): `host-main.ts` +
+`hub-main.ts` во временных данных, клиент уровней 2 и 1. Пульт — `apps/web/README.md` («Панели»).
+
 ## Теплота по памяти (`warmth.ts`, `weight.ts`)
 
 Принцип 6 (`scope-v1.md`): не по таймеру, а по памяти. Раз в `checkMs` (по умолчанию 30 с) хост смотрит на свободную

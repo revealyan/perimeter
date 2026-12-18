@@ -1,6 +1,7 @@
 // Живой режим без подставного (рендер в строку — без браузера): композер без пикеров модели, усилия, доступа,
-// среды, вложений и кольца контекста; шапка сессии без режима доступа и колонки карточек; «Новая сессия» без
-// режима; на телефоне «Ещё» — права по-русски и «Уведомления» отдельным экраном. В подставном режиме всё на месте.
+// среды, вложений и кольца контекста; шапка сессии без режима доступа (колонка карточек в живом режиме открыта по
+// умолчанию — Э3-1); «Новая сессия» без режима; на телефоне «Ещё» — права по-русски и «Уведомления» отдельным
+// экраном. В подставном режиме всё на месте.
 import { renderToString } from 'react-dom/server';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { ConsoleProvider } from '../app/Console';
@@ -73,10 +74,11 @@ describe('композер в живом режиме', () => {
 });
 
 describe('окно сессии и «Новая сессия» в живом режиме', () => {
-  it('шапка без режима доступа и колонки карточек; «Новая сессия» без режима', () => {
+  it('шапка без режима доступа; колонка карточек в живом режиме открыта по умолчанию (Э3-1) с кнопкой в шапке; «Новая сессия» без режима', () => {
     const session = render(true, <SessionView />);
-    expect(session).toContain('class="main nocol"');
-    expect(session).not.toContain('aria-label="Карточки"');
+    expect(session).not.toContain('class="main nocol"');
+    expect(session).toContain('aria-label="Карточки"');
+    expect(session).toContain('aria-label="Колонка карточек" aria-pressed="true"');
     expect(session).not.toContain('aria-label="Режим доступа"');
     const fresh = render(true, <NewSession />);
     expect(fresh).toContain('data-live="server"');

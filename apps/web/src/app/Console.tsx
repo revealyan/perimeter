@@ -8,6 +8,7 @@ import { loadSettings, saveSettings } from '../lib/settings';
 import { parseTargets, parseView, viewParams, type TransferTarget, type View } from '../lib/url';
 import { usePrefs, type Prefs } from '../lib/theme';
 import { liveUrlParams, parsePick, serverLabel } from '../lib/liveUi';
+import { dirName } from '../lib/panels';
 import { permissionTurn, turn, youItem, type Beat } from '../lib/scripted';
 import type { LiveSource, PendingPermission } from '../data/live';
 
@@ -20,7 +21,7 @@ export type Popover = 'env' | 'ctx' | 'model' | 'effort' | 'access' | 'mode' | n
 type Picks = { model: Model; effort: Effort; access: Access; mode: Mode };
 type Draft = { project: string; env: Env };
 
-interface State {
+export interface State {
   view: View;
   filter: EnvFilter;
   sessions: SessionRow[];
@@ -52,6 +53,37 @@ interface State {
   targets: TransferTarget[];
   /** метка этой среды (параметр env от приложения, иначе — адрес сервера): подпись «переехала из …» на цели */
   env: string;
+  /** живой режим, карточка «Файлы» (Э3-1): по сессии — открытая папка (относительно cwd) и файл для просмотра */
+  files: Record<string, FilesView>;
+}
+
+/** Состояние «Файлов» сессии: папка относительно cwd ('' — корень), file — открытый для просмотра. */
+export interface FilesView {
+  path: string;
+  file: string | null;
+}
+
+/** Карточки живой сессии по умолчанию (Э3-1): «Изменения» и «Приложение» на данных хоста; «Файлы» — из палитры или кликом по файлу в «Изменениях». */
+export const LIVE_CARDS: Card[] = [{ id: 'diff', kind: 'diff' }, { id: 'app', kind: 'app' }];
+const liveCards = (): Card[] => LIVE_CARDS.map((c) => ({ ...c }));
+
+/** «Файлы» живой сессии: открыть папку (путь относительно cwd; '' — корень), просмотр закрывается. */
+export function openFolderIn(s: Pick<State, 'files'>, sessionId: string, path: string): Partial<State> {
+  return { files: { ...s.files, [sessionId]: { path, file: null } } };
+}
+/** «Файлы» живой сессии: открыть файл для просмотра — в его папке; карточки «Файлы» не было — добавляется (из «Изменений»). */
+export function openFileIn(s: Pick<State, 'files' | 'data'>, sessionId: string, path: string, now = Date.now()): Partial<State> {
+  const d = s.data[sessionId];
+  const cards = d && !d.cards.some((c) => c.kind === 'file') ? [...d.cards, { id: `c-file-${now.toString(36)}`, kind: 'file' as const }] : d?.cards;
+  return {
+    files: { ...s.files, [sessionId]: { path: dirName(path), file: path } },
+    ...(d && cards ? { data: { ...s.data, [sessionId]: { ...d, cards } } } : {}),
+  };
+}
+/** «Файлы» живой сессии: закрыть просмотр — остаёмся в папке файла. */
+export function closeFileIn(s: Pick<State, 'files'>, sessionId: string): Partial<State> | null {
+  const v = s.files[sessionId];
+  return v ? { files: { ...s.files, [sessionId]: { ...v, file: null } } } : null;
 }
 
 export interface Console extends State, Picks {
@@ -77,6 +109,12 @@ export interface Console extends State, Picks {
   toggleCollapse: (cardId: string) => void;
   addCard: (kind: CardKind) => void;
   moveCard: (from: number, to: number) => void;
+  /** живой режим, «Файлы»: открыть папку сессии (путь относительно cwd; '' — корень) */
+  openFolder: (sessionId: string, path: string) => void;
+  /** живой режим: открыть файл сессии для просмотра в «Файлах» (карточка «Файлы» добавляется, если её не было) */
+  openFile: (sessionId: string, path: string) => void;
+  /** живой режим: закрыть просмотр файла (остаёмся в его папке) */
+  closeFile: (sessionId: string) => void;
   moveHere: () => void;
   undoMove: () => void;
   showToast: (text: string, undoLabel?: string) => void;
@@ -164,7 +202,8 @@ function initialState(live: LiveSource | null): State {
     view,
     filter: parseFilter(q.get('filter')),
     sessions: live ? live.sessions.map((x) => ({ ...x })) : SESSIONS.map((x) => ({ ...x })),
-    data: live ? {} : initialData(),
+    // живой режим: у каждой известной сессии — стартовый набор карточек (Э3-1), ленты придут из источника
+    data: live ? Object.fromEntries(live.sessions.map((x) => [x.id, { feed: [], cards: liveCards() }])) : initialData(),
     cardsOn: live ? {} : Object.fromEntries(SESSIONS.map((x) => [x.id, true])),
     columnEdit: q.get('edit') === '1',
     picks: { model: 'sonnet', effort: 'mid', access: 'auto', mode: 'normal' },
@@ -182,6 +221,7 @@ function initialState(live: LiveSource | null): State {
     // цели переноса и метка этой среды — от приложения (адрес страницы); в подставном режиме целей нет
     targets: live ? parseTargets(q).targets : [],
     env: parseTargets(q).env ?? serverLabel(),
+    files: {},
   };
   // стенд: ?moved=1 — состояние «после переезда» (кадр 4b)
   if (q.get('moved') === '1' && view.kind === 'session') {
@@ -255,7 +295,8 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     const sync = () => patch((s) => {
       const sessions = live.sessions;
       const data = { ...s.data };
-      for (const x of sessions) data[x.id] = data[x.id] ?? { feed: [], cards: [] };
+      // новая для пульта сессия — со стартовым набором карточек (Э3-1: «Изменения» и «Приложение» на данных хоста)
+      for (const x of sessions) data[x.id] = data[x.id] ?? { feed: [], cards: liveCards() };
       // приехавшая с другого сервера (movedFrom сводки) — строка «переехала из …» над лентой
       for (const id of Object.keys(data)) {
         if (!live.isOpen(id)) continue;
@@ -348,6 +389,10 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
       cards.splice(to, 0, moved);
       return { data: { ...s.data, [s.view.id]: { ...s.data[s.view.id]!, cards } } };
     }),
+    // «Файлы» (живой режим, Э3-1): папка и просмотр файла — по сессии; открыть файл — значит открыть и карточку «Файлы»
+    openFolder: (sessionId, path) => patch((s) => openFolderIn(s, sessionId, path)),
+    openFile: (sessionId, path) => patch((s) => openFileIn(s, sessionId, path)),
+    closeFile: (sessionId) => patch((s) => closeFileIn(s, sessionId)),
     // тост — только если переезд действительно произошёл (сессия на VPS и ещё не переезжала)
     moveHere: () => {
       if (state.view.kind !== 'session' || !moveTransform(state, state.view.id)) return;

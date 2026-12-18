@@ -1,0 +1,134 @@
+// Панели пульта (Э3-1): разбор ответов хоста (формы беты), пути внутри корня, подписи статусов и портов, право по
+// таблице протокола, ошибки словами.
+import { describe, expect, it } from 'vitest';
+import { ClientError } from './client';
+import {
+  baseName, branchText, crumbs, dirName, gitStatusClass, gitStatusLabel, isImageName, joinPath, localHub, panelError, panelRight, parentPath, parseFsList, parseFsRead,
+  parseGitStatus, parsePorts, parseSysStats, portIcon, portProcess, portUrl, rootLabel,
+} from './panels';
+
+describe('разбор ответов панелей', () => {
+  it('fs.list: записи, вид, размеры; битые записи отбрасываются, total не меньше entries', () => {
+    expect(parseFsList({ root: '/srv/demo', path: 'src', entries: [{ name: 'a.ts', kind: 'file', size: 21, mtimeMs: 1.5 }, { name: 'inner', kind: 'dir', size: 0, mtimeMs: 2 }, { kind: 'file' }, { name: 'x', kind: 'weird' }], truncated: true, total: 40 })).toEqual({
+      root: '/srv/demo', path: 'src', entries: [{ name: 'a.ts', kind: 'file', size: 21, mtimeMs: 1.5 }, { name: 'inner', kind: 'dir', size: 0, mtimeMs: 2 }, { name: 'x', kind: 'file', size: 0, mtimeMs: 0 }], truncated: true, total: 40,
+    });
+    expect(parseFsList(undefined)).toEqual({ root: '', path: '', entries: [], truncated: false, total: 0 });
+    expect(parseFsList({ entries: [{ name: 'a' }] }).total).toBe(1);
+  });
+  it('fs.read: текст с кодировкой; бинарный — без текста и без encoding; не число — 0', () => {
+    expect(parseFsRead({ path: 'a.md', size: 12, mtimeMs: 3, truncated: false, binary: false, content: 'Привет', encoding: 'utf-8' })).toEqual({ path: 'a.md', size: 12, mtimeMs: 3, truncated: false, binary: false, content: 'Привет', encoding: 'utf-8' });
+    expect(parseFsRead({ path: 'a.png', size: 7, binary: true, content: 'мимо', encoding: 'utf-8' })).toEqual({ path: 'a.png', size: 7, mtimeMs: 0, truncated: false, binary: true, content: '' });
+    expect(parseFsRead({ path: 'a.md' })).toMatchObject({ size: 0, content: '' });
+    expect(parseFsRead({}).encoding).toBeUndefined();
+  });
+  it('git.status: ветка, апстрим, расхождение, файлы (from у переименования); detached, truncated — только когда есть', () => {
+    const g = parseGitStatus({ root: '/r', branch: 'main', upstream: 'origin/main', ahead: 2, behind: 1, files: [{ path: 'a.ts', status: 'M', xy: ' M' }, { path: 'b.ts', status: 'R', xy: 'R ', from: 'old.ts' }, { path: '' }], truncated: true });
+    expect(g).toEqual({ root: '/r', branch: 'main', upstream: 'origin/main', ahead: 2, behind: 1, files: [{ path: 'a.ts', status: 'M', xy: ' M' }, { path: 'b.ts', status: 'R', xy: 'R ', from: 'old.ts' }], truncated: true });
+    expect(parseGitStatus({ branch: null, files: [] })).toEqual({ root: '', branch: null, files: [] });
+    expect(parseGitStatus({ branch: 'HEAD', detached: true })).toMatchObject({ branch: 'HEAD', detached: true });
+    expect(parseGitStatus({ branch: 7 }).branch).toBeNull();
+  });
+  it('net.ports: { ports } → по возрастанию порта, без битых; sys.stats: форма беты, diskFree — только числом', () => {
+    expect(parsePorts({ ports: [{ port: 3000, host: '127.0.0.1', process: 'vite', pid: 5 }, { port: 22, host: '0.0.0.0' }, { host: 'x' }, { port: 'x' }] })).toEqual([{ port: 22, host: '0.0.0.0' }, { port: 3000, host: '127.0.0.1', process: 'vite', pid: 5 }]);
+    expect(parsePorts({})).toEqual([]);
+    expect(parseSysStats({ load1: 0.5, cores: 4, memTotal: 1000, memFree: 400, uptimeSec: 7, diskFree: 123 })).toEqual({ load1: 0.5, cores: 4, memTotal: 1000, memFree: 400, uptimeSec: 7, diskFree: 123 });
+    expect(parseSysStats({ load1: null, cores: 1 })).toEqual({ load1: null, cores: 1, memTotal: 0, memFree: 0, uptimeSec: 0 });
+    expect(parseSysStats({ diskFree: 'x' }).diskFree).toBeUndefined();
+  });
+});
+
+describe('пути внутри корня', () => {
+  it('join/parent/base/dir: корень — пустая строка, выше корня — корень', () => {
+    expect(joinPath('', 'src')).toBe('src');
+    expect(joinPath('src/', 'a.ts')).toBe('src/a.ts');
+    expect(joinPath('src/inner', 'x')).toBe('src/inner/x');
+    expect(parentPath('')).toBe('');
+    expect(parentPath('src')).toBe('');
+    expect(parentPath('src/inner/x.ts')).toBe('src/inner');
+    expect(baseName('src/inner/x.ts')).toBe('x.ts');
+    expect(baseName('src')).toBe('src');
+    expect(dirName('a.ts')).toBe('');
+    expect(dirName('src/a.ts')).toBe('src');
+  });
+  it('крошки и имя корня', () => {
+    expect(crumbs('')).toEqual([]);
+    expect(crumbs('src/inner/x.ts')).toEqual([{ name: 'src', path: 'src' }, { name: 'inner', path: 'src/inner' }, { name: 'x.ts', path: 'src/inner/x.ts' }]);
+    expect(rootLabel('/srv/projects/demo/')).toBe('demo');
+    expect(rootLabel('C:\\work\\demo')).toBe('demo');
+    expect(rootLabel('/')).toBe('/');
+    expect(rootLabel('')).toBe('.');
+    expect(isImageName('a.PNG')).toBe(true);
+    expect(isImageName('a.txt')).toBe(false);
+  });
+});
+
+describe('подписи', () => {
+  it('статус porcelain словами и классом; ветка с расхождением, detached, не в git', () => {
+    expect(gitStatusLabel('M')).toBe('изменён');
+    expect(gitStatusLabel('MM')).toBe('изменён');
+    expect(gitStatusLabel('A')).toBe('добавлен');
+    expect(gitStatusLabel('??')).toBe('новый');
+    expect(gitStatusLabel('R')).toBe('переименован');
+    expect(gitStatusLabel('D')).toBe('удалён');
+    expect(gitStatusLabel('!!')).toBe('игнорируется');
+    expect(gitStatusLabel('UU')).toBe('конфликт');
+    expect(gitStatusClass('??')).toBe('add');
+    expect(gitStatusClass('A ')).toBe('add');
+    expect(gitStatusClass('AM')).toBe('add');
+    expect(gitStatusClass(' D')).toBe('del');
+    expect(gitStatusClass('R ')).toBe('ren');
+    expect(gitStatusClass(' M')).toBe('mod');
+    expect(branchText({ branch: 'main' })).toBe('main');
+    expect(branchText({ branch: 'main', upstream: 'o', ahead: 2, behind: 1 })).toBe('main ↑2 ↓1');
+    expect(branchText({ branch: 'HEAD', detached: true })).toBe('HEAD (без ветки)');
+    expect(branchText({ branch: null })).toBe('не в git');
+  });
+  it('порты: адрес, значок по имени процесса, подпись процесса без хвостов', () => {
+    expect(portUrl({ port: 5173, host: '::1' })).toBe('http://127.0.0.1:5173');
+    expect(portIcon('postgres')).toBe('db');
+    expect(portIcon('api-server')).toBe('api');
+    expect(portIcon('vite')).toBe('app');
+    expect(portIcon(undefined)).toBe('app');
+    expect(portProcess({ port: 1, host: '127.0.0.1', process: 'node (vitest 1)', pid: 42 })).toBe('node');
+    expect(portProcess({ port: 1, host: '127.0.0.1', process: 'node.exe' })).toBe('node');
+    expect(portProcess({ port: 1, host: '127.0.0.1', pid: 42 })).toBe('процесс 42');
+    expect(portProcess({ port: 1, host: '127.0.0.1' })).toBe('процесс');
+  });
+  it('локальный хаб: страница с loopback не в приложении; приложение (app://) и публичный адрес — нет', () => {
+    expect(localHub({ desktop: false, hostname: '127.0.0.1' })).toBe(true);
+    expect(localHub({ desktop: false, hostname: 'localhost' })).toBe(true);
+    expect(localHub({ desktop: true, hostname: '127.0.0.1' })).toBe(false);
+    expect(localHub({ desktop: false, hostname: 'perimeter.example' })).toBe(false);
+  });
+  it('право панели — по таблице протокола: чтение', () => {
+    for (const c of ['cmd:fs.list', 'cmd:fs.read', 'cmd:git.status', 'cmd:net.ports', 'cmd:sys.stats'] as const) expect(panelRight(c), c).toBe('read');
+  });
+});
+
+describe('ошибки словами', () => {
+  // сообщение — как у клиента: слова сервера без кода (код — отдельно); код в начале строки тоже терпим
+  const err = (code: string, message: string) => new ClientError(code, message);
+  it('коды хоста (копия беты) и транспорта — словами; неизвестный код — слова сервера', () => {
+    expect(panelError(err('OUTSIDE_ROOT', 'путь вне папки сессии: ..'))).toBe('путь вне папки сессии: ..');
+    expect(panelError(err('OUTSIDE_ROOT', ''))).toBe('Вне папки сессии: путь за пределами cwd.');
+    expect(panelError(err('SESSION_NOT_FOUND', 'нет сессии x'))).toBe('Сессии больше нет — обновите страницу.');
+    expect(panelError(err('NO_CWD', 'x'))).toBe('У сессии нет папки — панели некуда смотреть.');
+    expect(panelError(err('NOT_FOUND', 'нет такого пути: nope'))).toBe('нет такого пути: nope');
+    expect(panelError(err('NOT_A_DIR', 'не папка: z'))).toBe('не папка: z');
+    expect(panelError(err('NOT_A_FILE', 'x'))).toBe('x');
+    expect(panelError(err('ROOT_NOT_FOUND', 'x'))).toContain('Папки сессии нет на диске');
+    expect(panelError(err('GIT_UNAVAILABLE', 'x'))).toBe('На сервере нет git.');
+    expect(panelError(err('GIT_TIMEOUT', 'x'))).toContain('git не ответил вовремя');
+    expect(panelError(err('GIT_FAILED', 'fatal'))).toBe('git не удался: fatal');
+    expect(panelError(err('PORTS_FAILED', 'x'))).toContain('Порты не узнать');
+    expect(panelError(err('NOT_SUPPORTED', 'список портов не реализован для darwin'))).toBe('На этой машине не поддерживается: список портов не реализован для darwin');
+    expect(panelError(err('UNAUTHORIZED', 'устройству не положено право «read»'))).toContain('Недоступно по правам');
+    expect(panelError(err('UNSUPPORTED', 'хост движков не исполняет cmd:fs.list'))).toContain('Хост не отдаёт панели');
+    expect(panelError(err('HOST_UNAVAILABLE', 'x'))).toContain('Хост движков не подключён');
+    expect(panelError(err('TIMEOUT', 'x'))).toContain('Сервер не ответил вовремя');
+    expect(panelError(err('CLOSED', 'x'))).toContain('Соединение с сервером оборвалось');
+    expect(panelError(err('WHATEVER', 'странное'))).toBe('странное');
+    expect(panelError(new Error('не ClientError'))).toBe('не ClientError');
+    expect(panelError('строка')).toBe('строка');
+  });
+});

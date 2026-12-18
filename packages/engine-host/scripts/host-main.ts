@@ -9,6 +9,7 @@
 //   PERIMETER_WARM_HEAVY_MB   M: легче этого — не кандидат, когда вес известен (по умолчанию 0 — вес не смотрим)
 //   PERIMETER_PROFILES_FILE    реестр профилей аккаунта (data/profiles.json); PERIMETER_PROFILES_DIR — их env (data/profiles)
 //   PERIMETER_TRANSFERS_DIR    файлы ручек переноса сессий (по умолчанию data/transfers; 0700, очищаются на старте и при SIGTERM)
+//   PERIMETER_PROJECTS_ROOT    корень хранилища проектов — где cmd:sys.stats мерит диск без сессии (тот же, что у хаба; по умолчанию ~/projects)
 // Аккаунт — окружение самого процесса (как у службы беты); профиль сессии подменяет его своим env (z.ai и т. п.).
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -73,6 +74,10 @@ const { host, driver, url } = await startEngineHost({
     transfersDir: env['PERIMETER_TRANSFERS_DIR'] ?? join(dataDir, 'transfers'),
     profiles,
     claudeConfigDir,
+    // панели (Э3-1): свободное место cmd:sys.stats без сессии в кадре — в корне хранилища проектов (тот же
+    // PERIMETER_PROJECTS_ROOT, что у хаба, иначе ~/projects — как defaultProjectsRoot хаба); смена корня через
+    // storage.set хост не видит — сессия в шапке даёт точный диск её cwd
+    diskRoot: () => env['PERIMETER_PROJECTS_ROOT'] ?? join(homedir(), 'projects'),
   },
 });
 driverRef = driver;

@@ -1,7 +1,7 @@
 // Хост движков: движки сессий — здесь, сеть и журнал — в @perimeter/hub. Канал — protocol/host-link.ts.
 export { EngineHost, type EngineHostOptions, type EngineDriver, type HostSession, type CommandResult } from './host.js';
 export { SessionOutbox, type OutboxOptions } from './outbox.js';
-export { SessionDriver, startEngineHost, type SessionDriverOptions, type SessionSeed, type EngineQueryFactory, type ImportSpec } from './driver.js';
+export { SessionDriver, startEngineHost, PANELS_FEATURE, type SessionDriverOptions, type SessionSeed, type EngineQueryFactory, type ImportSpec } from './driver.js';
 export { FileSeedStore, normalizeSeed, type SeedStore } from './registry.js';
 export { pickForEviction, evictUntilFree, type WarmthOptions, type WarmthCandidate } from './warmth.js';
 export { rssOfPid, pidOfSession, sessionWeight, freeBytes } from './weight.js';
@@ -9,3 +9,5 @@ export { ProfileEnvs, parseEnvFile } from './profiles.js';
 export { Refusal } from './refusal.js';
 export { Transfers, sha256File, type TransfersOptions } from './transfer.js';
 export { realGit, gitTail, GIT_INFO_TIMEOUT_MS, type GitRunner, type GitResult } from './git.js';
+// панели (этап 3, Э3-1): файлы, git, порты, нагрузка — копия беты, исполняет хост
+export { PanelService, PanelError, PANEL_CMD_TYPES, machineStats, freeDiskBytes, type PanelServiceOptions, type PanelCmd, type SysStats, type ListenPort, type FsEntry, type FsListResult, type FsReadResult, type GitFile, type GitStatus } from './panels/index.js';

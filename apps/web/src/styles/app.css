@@ -47,6 +47,40 @@ textarea{resize:none}
 .card .urlbar .ic{width:12px;height:12px}
 .card .shot{display:block;width:calc(100% - 24px);margin:8px 12px 10px;border-radius:10px;border:1px solid var(--line);aspect-ratio:1440/860;object-fit:cover;object-position:top center}
 .card .term-b.log{height:154px;white-space:pre;overflow:hidden}
+/* --- карточки на живых данных (Э3-1): строка над списком (крошки, ветка, счётчик), список-кнопки, заметки --- */
+.card .cbar{display:flex;align-items:center;gap:6px;min-height:38px;padding:0 10px 0 16px;font-size:13.5px;color:var(--fg2);white-space:nowrap;min-width:0}
+.card .cbar>.ic{width:15px;height:15px;color:var(--dim);flex:none}
+.card .cbar .lnk{font-weight:500;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.card .cbar .n{color:var(--dim);font-size:13px}
+.card .crumb-i{font-size:13.5px;color:var(--link);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;border-radius:6px;padding:2px 4px}
+.card .crumb-i:hover{background:var(--hover)}
+.card .crumb-i.back{display:inline-flex;align-items:center;gap:5px;color:var(--fg);font-weight:500}
+.card .crumb-i.back .ic{width:12px;height:12px;color:var(--dim)}
+.card .crumb-seg{display:inline-flex;align-items:center;gap:2px;min-width:0}
+.card .crumb-sep{color:var(--dim)}
+.card .flist{max-height:300px;overflow:auto;padding:2px 0 4px}
+.card .plist{max-height:264px;overflow:auto;padding:2px 0}
+/* живая колонка: карточек с данными много — колонка прокручивается (в подставном режиме всё влезает, там обрезано макетом) */
+.colc.live{overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}
+.card .frow{display:flex;align-items:center;gap:7px;height:34px;padding:0 16px;font-size:14px;color:var(--fg2);white-space:nowrap;border-radius:0}
+.card .frow:hover{background:var(--hover)}
+.card .frow>.ic{width:15px;height:15px;color:var(--dim);flex:none}
+.card .frow .lnk{font-weight:500;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.card .frow .dir{color:var(--dim);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.card .frow .r{margin-left:auto;display:flex;gap:8px;align-items:center;font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums;flex:none}
+.card .frow .st{font-size:12.5px;flex:none;font-weight:500}
+.card .frow .st.mod{color:var(--warn)}
+.card .frow .st.add{color:var(--ok)}
+.card .frow .st.del{color:var(--err)}
+.card .frow .st.ren{color:var(--link)}
+.card .fnote{padding:6px 16px;font-size:13px;line-height:1.45;color:var(--dim)}
+.card .fnote.strong{color:var(--fg);font-weight:600;padding-top:10px}
+.card .fnote[role=alert]{color:var(--err)}
+.card .fmeta{padding:0 16px 4px;font-size:12.5px;color:var(--dim)}
+.card .code-b.file-b{max-height:300px;overflow:auto;white-space:pre-wrap;word-break:break-word;margin-top:6px}
+.card .c-h .n.mock{font-size:12px;opacity:.85}
+.card .arow .lnk2{color:var(--link)}
+.card .arow .lnk2 .ic{width:11px;height:11px}
 .mi.danger b{color:var(--err)}
 
 /* --- «Внешний вид»: без стекла — без размытия; ровный цвет вместо обоёв --- */

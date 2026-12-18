@@ -5,11 +5,14 @@
 // Проекты среды (этап 2, Э2-5): список — cmd:project.list при подключении и event:projects; сессии группируются по
 // projectId сводки; создание/переименование/удаление, inspect, storage — методами источника (права проверяет хаб).
 // После обрыва соединения список перечитывается сам: готовность клиента вернулась с новым поколением — снова start().
+// Панели (этап 3, Э3-1): файлы, git, порты, нагрузка — исполняет хост движков (кадры v1 беты); источник только
+// вызывает команды и разбирает ответы (lib/panels.ts), права — по таблице протокола (чтение).
 import { deviceListDataSchema, devicePairDataSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type ProjectInfoFrame, type SessionSummaryV2 } from '@perimeter/protocol';
 import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, ProfileInfo, ServerInfo } from '../lib/client';
 import type { TransferSide } from '../lib/transfer';
 import type { DiffLine, Env, FeedItem as ConsoleItem, FeedPermission, FeedStep, SessionRow, SessionState as RowState } from './types';
 import { parseProject, parseProjects, parseStorage, type CreateData, type CreateQuery, type InspectData, type InspectQuery, type ScanData, type StorageInfo } from '../lib/projects';
+import { FS_READ_MAX_BYTES, parseFsList, parseFsRead, parseGitStatus, parsePorts, parseSysStats, type FsList, type FsRead, type GitStatus, type ListenPort, type SysStats } from '../lib/panels';
 import { rich } from '../lib/rich';
 
 type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'> & Partial<Pick<HubClient, 'state' | 'onState' | 'rights' | 'device' | 'features' | 'server' | 'models' | 'defaultModel' | 'profiles'>>;
@@ -431,6 +434,34 @@ export class LiveSource {
     const storage = parseStorage((r['data'] as { storage?: unknown } | undefined)?.storage);
     this.storage = storage;
     return storage;
+  }
+
+  /* ─── панели (Э3-1: исполняет хост движков; право — read, иначе хаб откажет UNAUTHORIZED) ─── */
+
+  /** Список папки сессии: путь относительно её cwd ('' — корень); выход за корень — OUTSIDE_ROOT. */
+  async fsList(sessionId: string, path = ''): Promise<FsList> {
+    const r = await this.client.cmd({ type: 'cmd:fs.list', sessionId, path });
+    return parseFsList(r['data']);
+  }
+  /** Текст файла внутри папки сессии: до maxBytes (по умолчанию 256 КБ), обрезанный — truncated; бинарный — без текста. */
+  async fsRead(sessionId: string, path: string, maxBytes = FS_READ_MAX_BYTES): Promise<FsRead> {
+    const r = await this.client.cmd({ type: 'cmd:fs.read', sessionId, path, maxBytes });
+    return parseFsRead(r['data']);
+  }
+  /** git-статус папки сессии: ветка, изменённые и новые файлы (пути от cwd); не репозиторий — branch null, не ошибка. */
+  async gitStatus(sessionId: string): Promise<GitStatus> {
+    const r = await this.client.cmd({ type: 'cmd:git.status', sessionId });
+    return parseGitStatus(r['data']);
+  }
+  /** Слушающие порты машины хоста — свойство машины, сессия не нужна. */
+  async netPorts(): Promise<ListenPort[]> {
+    const r = await this.client.cmd({ type: 'cmd:net.ports' });
+    return parsePorts(r['data']);
+  }
+  /** Нагрузка машины хоста: процессор, память, время в работе, свободное место. */
+  async sysStats(): Promise<SysStats> {
+    const r = await this.client.cmd({ type: 'cmd:sys.stats' });
+    return parseSysStats(r['data']);
   }
 
   // ─── команды пульта → хаб ───────────────────────────────────────────────

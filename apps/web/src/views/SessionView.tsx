@@ -9,8 +9,9 @@ import { cx } from '../lib/cx';
 
 export function SessionView() {
   const c = useConsole();
-  // живой режим: колонки карточек нет — данные для неё (файлы, терминал, контекст) хаб пока не отдаёт
-  const cardsOn = !c.live && (c.view.kind === 'session' ? c.cardsOn[c.view.id] : true);
+  // колонка карточек: в подставном режиме — по cardsOn строки (как в макете); в живом — открыта по умолчанию (Э3-1:
+  // «Изменения» и «Приложение» на данных хоста, «Файлы» — из палитры), кнопкой в шапке закрывается
+  const cardsOn = c.view.kind === 'session' ? (c.cardsOn[c.view.id] ?? c.live) : true;
   return (
     <div className={cx('main', !cardsOn && 'nocol')}>
       <section className="chat">

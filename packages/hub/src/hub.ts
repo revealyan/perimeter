@@ -6,6 +6,9 @@
 // Перенос сессий (этап 2, Э2-6) исполняет хост (transfer.ts): хаб пропускает тяжёлый кадр импорта одним куском (v1),
 // разрешает проект по имени в кадре импорта (старое окно шлёт имя, хост знает только id) и объявляет возможность
 // session.transfer, когда её объявил хост (host.attach.features).
+// Панели (этап 3, Э3-1: cmd:fs.list/read, cmd:git.status, cmd:net.ports, cmd:sys.stats) — тоже хост (panels/): это
+// операции на машине с папкой сессии; кадры v1 проходят парсером v1 и уходят хосту через dispatch обоим уровням,
+// возможность `panels` хаб объявляет в ack на hello (уровням 1 и 2), когда её прислал хост.
 import {
   CLOSE_CODES, DEVICE_RIGHTS, ENVELOPE_VERSION, FEED_QUEUE_TEXT_MAX, HELLO_FEATURES, PROTOCOL_LEVEL, SERVER_FEATURES, SUBSCRIPTION_MAX,
   negotiateLevel, parseFrame, parseFrameV2, rightFor, verifyDeviceNonce,
@@ -582,7 +585,9 @@ export class Hub {
     const am = acc?.models ?? this.o.models;
     const models = am && am.models.length ? { models: am.models, ...(am.defaultModel ? { defaultModel: am.defaultModel } : {}) } : {};
     const accProfiles = acc?.profiles.length ? { profiles: acc.profiles } : {};
-    client.send(level === 2 ? ack(ts, cmd.id, { proto: level, features: this.features(), ...me, ...models, ...accProfiles }) : ack(ts, cmd.id, { features: [...HELLO_FEATURES] }));
+    // уровню 1 — как в v1 (ping, delegate-settings) плюс возможности хоста (panels, rb, session.transfer — их кадры v1 идут
+    // и по уровню 1): старое окно незнакомые строки игнорирует (helloFeatures), панели шлёт не глядя
+    client.send(level === 2 ? ack(ts, cmd.id, { proto: level, features: this.features(), ...me, ...models, ...accProfiles }) : ack(ts, cmd.id, { features: [...HELLO_FEATURES, ...this.hostFeatures] }));
   }
 
   /** Список сессий в форме уровня: уровню 1 — с очередью, как в v1 (окно 0.3.x читает очередь из списка). */
