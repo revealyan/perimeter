@@ -195,6 +195,12 @@ code.inl{font-size:14px;background:var(--inline);color:var(--fg2);padding:1px 7p
 .term-b .g{color:#8fe3a0}
 .term-b .d{color:#8e8e93}
 .term-b .p{color:#8fc2ff}
+/* живой терминал (Э3-2): xterm в карточке — экран фиксированной высоты, фон и текст — токены «Стекла» (тёмный в обеих темах); */
+/* чужая прокрутка страницы по колесу над терминалом не нужна — xterm прокручивает свой буфер */
+.term-live{height:300px;padding:4px 4px 2px;background:var(--term);color:var(--term-fg);overflow:hidden}
+.term-live .xterm{height:100%;padding:4px 8px}
+.term-live .xterm-viewport{background:transparent!important;border-radius:8px}
+.term-card .cbar .lnk{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .arow{display:flex;align-items:center;gap:9px;height:36px;padding:0 16px;font-size:14.5px;color:var(--fg)}
 .arow>.ic{width:16px;height:16px;color:var(--dim)}
 .arow b{font-weight:600}

@@ -1,6 +1,7 @@
 // Источник живых данных: элементы ленты хаба → записи пульта, сводки → строки списка, кадры → состояние, команды;
 // проекты (список, event:projects, команды) и перезапуск после переподключения; панели (Э3-1: файлы, git, порты,
-// нагрузка — команды хоста и разбор ответов, право по таблице протокола).
+// нагрузка — команды хоста и разбор ответов, право по таблице протокола); терминал (Э3-2: команды term.*, поток
+// event:term.output/exit — подписчикам onTerm без рендера, пришедшее до подписки — первым делом).
 import { describe, expect, it } from 'vitest';
 import type { DeviceRight, FeedItem as HubItem, SessionSummaryV2 } from '@perimeter/protocol';
 import { ClientError, type Blocked, type ClientFrame, type ClientState, type HelloDevice } from '../lib/client';
@@ -424,5 +425,97 @@ describe('LiveSource: панели (Э3-1)', () => {
       state: { ready: true, generation: 1, blocked: null, rights: new Set(['write']) }, rights: new Set<DeviceRight>(['write']), device: { id: fp, name: 'Пульт', rights: ['write'] },
     }, { keyed: true });
     expect(writer.can(panelRight('cmd:fs.read')!)).toBe(false);
+  });
+});
+
+describe('LiveSource: терминал (Э3-2)', () => {
+  const info = { termId: 't-1', shell: '/bin/bash', cwd: '', mode: 'pipe', alive: true };
+  function withTerm(o: { replies?: Record<string, unknown>; fail?: Record<string, Error> } = {}) {
+    const sent: ClientFrame[] = [];
+    let notified = 0;
+    const client = {
+      cmd: async (f: ClientFrame) => {
+        sent.push(f);
+        const e = o.fail?.[String(f['type'])];
+        if (e) throw e;
+        return { ok: true, data: o.replies?.[String(f['type'])] ?? (String(f['type']) === 'cmd:term.open' ? info : String(f['type']) === 'cmd:term.list' ? { terms: [info] } : String(f['type']) === 'cmd:term.attach' ? { ...info, scrollback: 'старое' } : {}) };
+      },
+      subscribe: async () => ({ ok: true }), unsubscribe: async () => ({ ok: true }), lastSeq: () => -1,
+    };
+    const source = new LiveSource(client, { env: 'vps' });
+    source.subscribe(() => { notified++; });
+    return { source, sent, notified: () => notified };
+  }
+  const out = (termId: string, data: string, seq = 0): ClientFrame => ({ v: 1, ts: 1, seq, type: 'event:term.output', termId, data });
+  const exit = (termId: string, code: number | null): ClientFrame => ({ v: 1, ts: 1, seq: 0, type: 'event:term.exit', termId, code });
+
+  it('команды: open (cols/rows, cwd — только когда задан), attach, list, input, resize, close — кадры хосту и разбор ответов; отказ — ClientError с кодом', async () => {
+    const f = withTerm();
+    expect(await f.source.termOpen('s-1', 100, 30)).toEqual(info);
+    expect(f.sent[0]).toEqual({ type: 'cmd:term.open', sessionId: 's-1', cols: 100, rows: 30 });
+    await f.source.termOpen('s-1', 80, 24, 'src');
+    expect(f.sent[1]).toEqual({ type: 'cmd:term.open', sessionId: 's-1', cols: 80, rows: 24, cwd: 'src' });
+    expect(await f.source.termAttach('s-1', 't-1')).toEqual({ ...info, scrollback: 'старое' });
+    expect(f.sent[2]).toEqual({ type: 'cmd:term.attach', sessionId: 's-1', termId: 't-1' });
+    expect(await f.source.termList('s-1')).toEqual([info]);
+    expect(f.sent[3]).toEqual({ type: 'cmd:term.list', sessionId: 's-1' });
+    await f.source.termInput('s-1', 't-1', 'echo hi\r');
+    expect(f.sent[4]).toEqual({ type: 'cmd:term.input', sessionId: 's-1', termId: 't-1', data: 'echo hi\r' });
+    await f.source.termResize('s-1', 't-1', 120, 40);
+    expect(f.sent[5]).toEqual({ type: 'cmd:term.resize', sessionId: 's-1', termId: 't-1', cols: 120, rows: 40 });
+    await f.source.termClose('s-1', 't-1');
+    expect(f.sent[6]).toEqual({ type: 'cmd:term.close', sessionId: 's-1', termId: 't-1' });
+    // ответ без termId — ошибка (хаб не вернул терминал); отказ хоста — как есть
+    const bad = withTerm({ replies: { 'cmd:term.open': { mode: 'pipe' } } });
+    await expect(bad.source.termOpen('s-1', 80, 24)).rejects.toThrow(/не вернул терминал/);
+    const gone = withTerm({ fail: { 'cmd:term.attach': new ClientError('TERM_NOT_FOUND', 'нет терминала t-1') } });
+    await expect(gone.source.termAttach('s-1', 't-1')).rejects.toMatchObject({ code: 'TERM_NOT_FOUND' });
+    // список без сессии — как есть (cmd:term.list без sessionId — уровень 1)
+    const bare = withTerm();
+    await bare.source.termList('');
+    expect(bare.sent[0]).toEqual({ type: 'cmd:term.list', sessionId: '' });
+  });
+
+  it('поток: output/exit уходят подписчикам onTerm(termId) без уведомления рендера; до подписки — копится и отдаётся первым; отписка', () => {
+    const f = withTerm();
+    const got: Array<Record<string, unknown>> = [];
+    // ещё до подписки: output копится (не более лимита), exit без подписчика — просто убирает копию
+    f.source.ingest(out('t-1', 'приглашение'));
+    f.source.ingest(out('t-2', 'чужой'));
+    f.source.ingest(out('t-1', ' хвост', 0));
+    expect(f.notified()).toBe(0);
+    const off = f.source.onTerm('t-1', (ev) => got.push(ev as Record<string, unknown>));
+    expect(got).toEqual([{ type: 'output', termId: 't-1', data: 'приглашение' }, { type: 'output', termId: 't-1', data: ' хвост' }]); // пришедшее до подписки — первым делом
+    f.source.ingest(out('t-1', 'дальше'));
+    f.source.ingest(exit('t-1', 3));
+    expect(got.slice(-2)).toEqual([{ type: 'output', termId: 't-1', data: 'дальше' }, { type: 'exit', termId: 't-1', code: 3 }]);
+    expect(f.notified()).toBe(0); // поток терминала — не состояние React
+    // второй подписчик того же терминала получает тоже; чужой termId — не получает
+    const other: unknown[] = [];
+    f.source.onTerm('t-1', (ev) => other.push(ev));
+    const stranger: unknown[] = [];
+    f.source.onTerm('t-9', (ev) => stranger.push(ev));
+    f.source.ingest(out('t-1', 'всем'));
+    expect(other).toEqual([{ type: 'output', termId: 't-1', data: 'всем' }]);
+    expect(stranger).toEqual([]);
+    expect(got.at(-1)).toEqual({ type: 'output', termId: 't-1', data: 'всем' });
+    off();
+    f.source.ingest(out('t-1', 'после отписки'));
+    expect(got).toHaveLength(5);
+    expect(other.at(-1)).toEqual({ type: 'output', termId: 't-1', data: 'после отписки' });
+    // кадр без termId — не наш; exit до подписки не копится, но и не роняет
+    f.source.ingest({ type: 'event:term.output', data: 'x' });
+    f.source.ingest(exit('t-3', null));
+    const late: unknown[] = [];
+    f.source.onTerm('t-3', (ev) => late.push(ev));
+    expect(late).toEqual([]);
+    expect(f.notified()).toBe(0);
+  });
+
+  it('поколение соединения — из состояния клиента: после обрыва карточка переподключается (ключ тела)', () => {
+    const client = { cmd: async () => ({ ok: true, data: {} }), subscribe: async () => ({}), unsubscribe: async () => ({}), lastSeq: () => -1 };
+    expect(new LiveSource(client, { env: 'vps' }).connGeneration).toBe(0);
+    const st = { ready: true, generation: 3, blocked: null, rights: new Set<DeviceRight>() };
+    expect(new LiveSource({ ...client, state: st }, { env: 'vps' }).connGeneration).toBe(3);
   });
 });

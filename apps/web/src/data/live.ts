@@ -7,12 +7,15 @@
 // После обрыва соединения список перечитывается сам: готовность клиента вернулась с новым поколением — снова start().
 // Панели (этап 3, Э3-1): файлы, git, порты, нагрузка — исполняет хост движков (кадры v1 беты); источник только
 // вызывает команды и разбирает ответы (lib/panels.ts), права — по таблице протокола (чтение).
+// Терминал (Э3-2) — панель с потоком: termOpen/termAttach/termInput/termResize/termClose/termList — команды хосту,
+// события event:term.output/exit (seq 0, без sessionId — мимо потока сессий) разносятся подписчикам onTerm(termId)
+// прямо в xterm карточки, минуя состояние React; пришедшее до подписки — копится и отдаётся при onTerm.
 import { deviceListDataSchema, devicePairDataSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type ProjectInfoFrame, type SessionSummaryV2 } from '@perimeter/protocol';
 import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, ProfileInfo, ServerInfo } from '../lib/client';
 import type { TransferSide } from '../lib/transfer';
 import type { DiffLine, Env, FeedItem as ConsoleItem, FeedPermission, FeedStep, SessionRow, SessionState as RowState } from './types';
 import { parseProject, parseProjects, parseStorage, type CreateData, type CreateQuery, type InspectData, type InspectQuery, type ScanData, type StorageInfo } from '../lib/projects';
-import { FS_READ_MAX_BYTES, parseFsList, parseFsRead, parseGitStatus, parsePorts, parseSysStats, type FsList, type FsRead, type GitStatus, type ListenPort, type SysStats } from '../lib/panels';
+import { FS_READ_MAX_BYTES, parseFsList, parseFsRead, parseGitStatus, parsePorts, parseSysStats, parseTermAttach, parseTermEvent, parseTermInfo, parseTermList, type FsList, type FsRead, type GitStatus, type ListenPort, type SysStats, type TermAttached, type TermEvent, type TermInfo } from '../lib/panels';
 import { rich } from '../lib/rich';
 
 type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'> & Partial<Pick<HubClient, 'state' | 'onState' | 'rights' | 'device' | 'features' | 'server' | 'models' | 'defaultModel' | 'profiles'>>;
@@ -21,6 +24,8 @@ type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'
 export const PROJECT_CREATE_TIMEOUT_MS = 11 * 60_000;
 /** Список не получен при готовом соединении (таймаут) — повтор с паузой, не больше стольких раз. */
 const START_RETRIES = 5;
+/** События терминала, пришедшие раньше подписки onTerm (ответ open/attach ещё не разобран): копим не больше стольких. */
+const TERM_EARLY_MAX = 64;
 
 /** Как пульт вошёл: локальное соединение (туннель, стенд) — все права; снаружи — по ключу устройства или никак. */
 export type AccessState = 'local' | 'connecting' | 'ready' | 'offline' | 'no-key' | 'unauthorized' | 'revoked';
@@ -148,6 +153,10 @@ export class LiveSource {
   private readonly cards = new Map<string, Map<string, PendingPermission>>();
   private readonly listeners = new Set<() => void>();
   private readonly opened = new Set<string>();
+  /** подписчики потока терминалов: termId → слушатели (карточка «Терминал») */
+  private readonly termFans = new Map<string, Set<(ev: TermEvent) => void>>();
+  /** вывод терминала до подписки — отдаётся первому onTerm(termId) */
+  private readonly termEarly = new Map<string, TermEvent[]>();
   private projectList: ProjectInfoFrame[] = [];
   private storage: StorageInfo | undefined;
   private notifyQueued = false;
@@ -207,6 +216,8 @@ export class LiveSource {
   get profiles(): readonly ProfileInfo[] { return this.client.profiles ?? []; }
   /** Возможности сервера из ack на hello: `device.auth` — вход по ключу включён. */
   get features(): readonly string[] { return this.client.features ?? []; }
+  /** Поколение соединения (растёт на каждом переподключении): подписки терминалов после обрыва — заново (attach). */
+  get connGeneration(): number { return this.client.state?.generation ?? 0; }
 
   /** Есть ли право у этого соединения: локальному — все, устройству — его. */
   can = (right: DeviceRight): boolean => {
@@ -392,10 +403,59 @@ export class LiveSource {
         // полный список — всем при любом изменении (создан, переименован, удалён; и из другого окна пульта)
         this.projectList = parseProjects(f['projects']);
         break;
+      case 'event:term.output':
+      case 'event:term.exit': {
+        // поток терминала — не состояние React: прямо подписчикам (xterm карточки), рендер не вызывает
+        const ev = parseTermEvent(f);
+        if (!ev) return;
+        const fans = this.termFans.get(ev.termId);
+        if (fans?.size) { for (const fn of fans) fn(ev); return; }
+        if (ev.type === 'exit') { this.termEarly.delete(ev.termId); return; }
+        const early = this.termEarly.get(ev.termId) ?? [];
+        if (early.length < TERM_EARLY_MAX) early.push(ev);
+        this.termEarly.set(ev.termId, early);
+        return;
+      }
       default:
         return;
     }
     this.notify();
+  }
+
+  /* ─── терминал (Э3-2: исполняет хост, право — по таблице протокола; поток — onTerm) ─── */
+
+  /** Открыть терминал в папке сессии (cwd — подпапка относительно cwd сессии): снаряд хоста, подписчик — это соединение. */
+  async termOpen(sessionId: string, cols: number, rows: number, cwd?: string): Promise<TermInfo> {
+    const r = await this.client.cmd({ type: 'cmd:term.open', sessionId, cols, rows, ...(cwd !== undefined ? { cwd } : {}) });
+    const t = parseTermInfo(r['data']);
+    if (!t) throw new Error('хаб не вернул терминал');
+    return t;
+  }
+  /** Подключиться к открытому терминалу (второе окно, после обрыва): scrollback — всё, что было до подписки. */
+  async termAttach(sessionId: string, termId: string): Promise<TermAttached> {
+    const r = await this.client.cmd({ type: 'cmd:term.attach', sessionId, termId });
+    return parseTermAttach(r['data']);
+  }
+  /** Терминалы сессии на хосте (закрываемые не видны). */
+  async termList(sessionId: string): Promise<TermInfo[]> {
+    const r = await this.client.cmd({ type: 'cmd:term.list', sessionId });
+    return parseTermList(r['data']);
+  }
+  async termInput(sessionId: string, termId: string, data: string): Promise<void> { await this.client.cmd({ type: 'cmd:term.input', sessionId, termId, data }); }
+  async termResize(sessionId: string, termId: string, cols: number, rows: number): Promise<void> { await this.client.cmd({ type: 'cmd:term.resize', sessionId, termId, cols, rows }); }
+  /** Закрыть терминал (убить снаряд): подписчики получат exit. */
+  async termClose(sessionId: string, termId: string): Promise<void> { await this.client.cmd({ type: 'cmd:term.close', sessionId, termId }); }
+  /**
+   * Подписаться на поток терминала: вывод и выход процесса. Пришедшее до подписки (пока ехал ответ open/attach) —
+   * первым делом. Возвращает отписку.
+   */
+  onTerm(termId: string, fn: (ev: TermEvent) => void): () => void {
+    let set = this.termFans.get(termId);
+    if (!set) { set = new Set(); this.termFans.set(termId, set); }
+    set.add(fn);
+    const early = this.termEarly.get(termId);
+    if (early) { this.termEarly.delete(termId); for (const ev of early) fn(ev); }
+    return () => { const s = this.termFans.get(termId); s?.delete(fn); if (s?.size === 0) this.termFans.delete(termId); };
   }
 
   /* ─── проекты (настройки → «Проекты», новая сессия) ─── */

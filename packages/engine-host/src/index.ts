@@ -9,5 +9,6 @@ export { ProfileEnvs, parseEnvFile } from './profiles.js';
 export { Refusal } from './refusal.js';
 export { Transfers, sha256File, type TransfersOptions } from './transfer.js';
 export { realGit, gitTail, GIT_INFO_TIMEOUT_MS, type GitRunner, type GitResult } from './git.js';
-// панели (этап 3, Э3-1): файлы, git, порты, нагрузка — копия беты, исполняет хост
-export { PanelService, PanelError, PANEL_CMD_TYPES, machineStats, freeDiskBytes, type PanelServiceOptions, type PanelCmd, type SysStats, type ListenPort, type FsEntry, type FsListResult, type FsReadResult, type GitFile, type GitStatus } from './panels/index.js';
+// панели (этап 3, Э3-1): файлы, git, порты, нагрузка — копия беты, исполняет хост; терминал (Э3-2) — панель с потоком
+export { PanelService, PanelError, ClientSink, PANEL_CMD_TYPES, machineStats, freeDiskBytes, type PanelServiceOptions, type PanelCmd, type TermCmd, type SysStats, type ListenPort, type FsEntry, type FsListResult, type FsReadResult, type GitFile, type GitStatus } from './panels/index.js';
+export { TerminalManager, loadNodePty, resolveShell, loginShellOf, killTree, LineDiscipline, TextRing, spawnProcAuto, type TermSubscriber, type TermInfo, type TerminalManagerOptions, type TermMode, type TermBackendPref } from './panels/terminal.js';

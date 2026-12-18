@@ -1,7 +1,8 @@
-// Панели пульта (этап 3, Э3-1): «Файлы», «Изменения», «Приложение» на живых данных — их исполняет хост движков
-// (packages/engine-host/src/panels: cmd:fs.list/read, cmd:git.status, cmd:net.ports, cmd:sys.stats), формы ответов —
-// беты. Здесь: разбор ответов (провод — JSON, верим схеме, но не падаем), пути внутри корня, подписи и ошибки словами.
-// Чистые функции — карточки (components/Cards.tsx) и источник (data/live.ts) ими пользуются, тесты — без браузера.
+// Панели пульта (этап 3, Э3-1: «Файлы», «Изменения», «Приложение»; Э3-2: «Терминал») на живых данных — их исполняет
+// хост движков (packages/engine-host/src/panels: cmd:fs.list/read, cmd:git.status, cmd:net.ports, cmd:sys.stats,
+// cmd:term.*), формы ответов — беты. Здесь: разбор ответов (провод — JSON, верим схеме, но не падаем), пути внутри
+// корня, подписи и ошибки словами. Чистые функции — карточки (components/LiveCards.tsx, LiveTermCard.tsx) и источник
+// (data/live.ts) ими пользуются, тесты — без браузера.
 import { rightFor, type DeviceRight } from '@perimeter/protocol';
 import { ClientError } from './client';
 import { bytesText } from './transfer';
@@ -20,10 +21,21 @@ export interface ListenPort { port: number; host: string; process?: string; pid?
 /** Нагрузка машины (cmd:sys.stats): как в бете. */
 export interface SysStats { load1: number | null; cores: number; memTotal: number; memFree: number; uptimeSec: number; diskFree?: number }
 
-export type PanelCmd = 'cmd:fs.list' | 'cmd:fs.read' | 'cmd:git.status' | 'cmd:net.ports' | 'cmd:sys.stats';
+/** Терминал хоста (cmd:term.open/attach/list, формы беты): mode pipe — эхо и правку строки делает хост, клиенту — только писать в xterm. */
+export type TermMode = 'pty' | 'pipe';
+export interface TermInfo { termId: string; shell: string; cwd: string; mode: TermMode; alive: boolean; exitCode?: number | null }
+/** Ответ cmd:term.attach: терминал и scrollback — всё, что было до подписки. */
+export interface TermAttached extends TermInfo { scrollback: string }
+/** Событие потока терминала (event:term.output / event:term.exit, seq 0, адресация по termId). */
+export type TermEvent = { type: 'output'; termId: string; data: string } | { type: 'exit'; termId: string; code: number | null };
 
-/** Право на команду панели — по таблице протокола (панели Э3-1 — чтение). */
+export type PanelCmd = 'cmd:fs.list' | 'cmd:fs.read' | 'cmd:git.status' | 'cmd:net.ports' | 'cmd:sys.stats' | 'cmd:term.open' | 'cmd:term.attach' | 'cmd:term.list' | 'cmd:term.input' | 'cmd:term.resize' | 'cmd:term.close';
+
+/** Право на команду панели — по таблице протокола (панели Э3-1 — чтение; терминал — что даст rightFor). */
 export function panelRight(cmd: PanelCmd): DeviceRight | null { return rightFor(cmd); }
+
+/** Право словами для строки «недоступно по правам». */
+export const rightLabel = (right: string): string => (right === 'read' ? 'чтение' : right === 'write' ? 'запись' : right === 'perm' ? 'разрешение' : right === 'admin' ? 'администрирование' : right);
 
 /** Сколько файла читаем в просмотр (хост по умолчанию 512 КБ; больше в карточке не нужно). */
 export const FS_READ_MAX_BYTES = 256 * 1024;
@@ -97,6 +109,34 @@ export function parseSysStats(d: unknown): SysStats {
     load1: typeof r['load1'] === 'number' ? r['load1'] : null, cores: num(r['cores']), memTotal: num(r['memTotal']), memFree: num(r['memFree']), uptimeSec: num(r['uptimeSec']),
     ...(typeof r['diskFree'] === 'number' ? { diskFree: r['diskFree'] as number } : {}),
   };
+}
+
+/** cmd:term.open / запись cmd:term.list → TermInfo; битые (без termId) — null. */
+export function parseTermInfo(d: unknown): TermInfo | null {
+  const r = obj(d);
+  if (str(r['termId']) === '') return null;
+  return {
+    termId: str(r['termId']), shell: str(r['shell']), cwd: str(r['cwd']), mode: r['mode'] === 'pty' ? 'pty' : 'pipe', alive: r['alive'] !== false,
+    ...(r['exitCode'] === null || typeof r['exitCode'] === 'number' ? { exitCode: r['exitCode'] as number | null } : {}),
+  };
+}
+/** cmd:term.attach → TermAttached (scrollback — строка, битая — пустая). */
+export function parseTermAttach(d: unknown): TermAttached {
+  const t = parseTermInfo(d) ?? { termId: '', shell: '', cwd: '', mode: 'pipe' as TermMode, alive: true };
+  return { ...t, scrollback: str(obj(d)['scrollback']) };
+}
+/** cmd:term.list → { terms } → TermInfo[] (битые отброшены). */
+export function parseTermList(d: unknown): TermInfo[] {
+  const arr = obj(d)['terms'];
+  return (Array.isArray(arr) ? arr : []).map(parseTermInfo).filter((t): t is TermInfo => t !== null);
+}
+/** event:term.output / event:term.exit → TermEvent; без termId — null (кадр не наш). */
+export function parseTermEvent(f: Record<string, unknown>): TermEvent | null {
+  const termId = str(f['termId']);
+  if (termId === '') return null;
+  if (f['type'] === 'event:term.output') return { type: 'output', termId, data: str(f['data']) };
+  if (f['type'] === 'event:term.exit') return { type: 'exit', termId, code: typeof f['code'] === 'number' ? f['code'] : null };
+  return null;
 }
 
 // ─── пути внутри корня ───
@@ -198,7 +238,14 @@ export function panelError(e: unknown): string {
     case 'GIT_FAILED': return `git не удался: ${msg || 'ошибка'}`;
     case 'PORTS_FAILED': return `Порты не узнать: ${msg || 'ss/netstat не ответили'}`;
     case 'NOT_SUPPORTED': return `На этой машине не поддерживается: ${msg || 'список портов'}`;
-    case 'UNAUTHORIZED': return 'Недоступно по правам: устройству не положено чтение панелей.';
+    // терминал (Э3-2)
+    case 'TERM_NOT_FOUND': return 'Терминала больше нет на сервере — он закрыт или сервер перезапускался.';
+    case 'TERM_EXITED': return 'Процесс терминала уже завершился.';
+    case 'TOO_MANY_TERMS': return 'На сервере открыто слишком много терминалов — закройте лишние.';
+    case 'PTY_UNAVAILABLE': return 'На сервере нет настоящего pty — терминал работает запасным путём.';
+    case 'TERM_SPAWN_FAILED': return `Не удалось запустить оболочку: ${msg || 'ошибка'}`;
+    case 'BAD_REQUEST': return msg || 'Некорректный запрос.';
+    case 'UNAUTHORIZED': { const r = (e.data as { right?: unknown } | undefined)?.right; return typeof r === 'string' && r ? `Недоступно по правам: устройству не положено право «${rightLabel(r)}».` : 'Недоступно по правам: у этого соединения нет нужного права.'; }
     case 'UNSUPPORTED': return 'Хост не отдаёт панели — на этом сервере панелей нет.';
     case 'HOST_UNAVAILABLE': return 'Хост движков не подключён — попробуйте позже.';
     case 'HOST_TIMEOUT': return 'Хост не ответил вовремя.';

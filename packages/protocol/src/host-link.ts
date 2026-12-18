@@ -8,8 +8,15 @@
 // Удаление сессии — запись x, последняя (срез 1, шаг 4). Хост — ещё и менеджер сессий: команда клиента
 // (реплика, карточка, стоп, создание) идёт хабом к хосту — hub.command.
 //
+// Панели с потоком (этап 3, Э3-2: терминал; далее браузер) — вне потока сессий и журнала (protocol-v2.md §1.1):
+// команда панели уходит хосту с подписчиком — hub.command {id, frame, client}, где client — id соединения клиента
+// хаба; хост шлёт кадры события (v1, seq 0, адресация по termId) записью host.panel {client, frame}, хаб
+// маршрутизирует её соединению client, пока оно живо; клиент ушёл — hub.detach {client}, хост отписывает его
+// от всех потоков панелей. Сменилось воплощение хаба (hub.hello {hubId}) — прежних клиентов нет, хост отписывает всех.
+//
 // Транспорт: WebSocket на 127.0.0.1, хост — сервер, хаб — клиент (переподключается сам). Пароль общий.
 import { z } from 'zod';
+import { eventRbExit, eventRbFrame, eventRbState, eventTermExit, eventTermOutput } from './frames.js';
 import { sessionSummaryWithQueueSchemaV2 } from './frames.v2.js';
 
 const base = z.object({ v: z.literal(1), ts: z.number().int().nonnegative() });
@@ -36,11 +43,26 @@ export const hostRecordSchema = z.discriminatedUnion('k', [
 ]);
 export type HostRecord = z.infer<typeof hostRecordSchema>;
 
+/**
+ * Кадр панели вне потока сессий (protocol-v2.md §1.1, §4.2): события v1 терминала и удалённого браузера —
+ * `seq: 0` (здесь — строго 0: кадр с номером в канал панелей не входит), без sessionId, адресация по termId/rbId.
+ * Таким кадром хост шлёт подписчику вывод терминала (host.panel).
+ */
+const panelSeq = { seq: z.literal(0) };
+export const hostPanelEventSchema = z.union([
+  eventTermOutput.extend(panelSeq), eventTermExit.extend(panelSeq), eventRbFrame.extend(panelSeq), eventRbState.extend(panelSeq), eventRbExit.extend(panelSeq),
+]);
+export type HostPanelEvent = z.infer<typeof hostPanelEventSchema>;
+
 export const hostLinkFrameSchema = z.discriminatedUnion('type', [
-  base.extend({ type: z.literal('hub.hello'), token: z.string().min(1).max(400), version: z.string().max(80) }),
+  /** hubId — воплощение хаба (свежее при каждом старте процесса): сменилось — прежних клиентов нет, хост отписывает всех подписчиков панелей */
+  base.extend({ type: z.literal('hub.hello'), token: z.string().min(1).max(400), version: z.string().max(80), hubId: z.string().min(1).max(40).optional() }),
   /** хаб знает журнал: по каждой сессии — последний номер источника, который в нём есть (для этого воплощения хоста) */
   base.extend({ type: z.literal('hub.resume'), cursors: z.record(sid, n) }),
-  base.extend({ type: z.literal('hub.command'), id, frame: z.record(z.unknown()) }),
+  /** client — соединение клиента хаба, от которого пришла команда: подписчик потока панели (cmd:term.*), остальным командам не нужен */
+  base.extend({ type: z.literal('hub.command'), id, frame: z.record(z.unknown()), client: id.optional() }),
+  /** соединение клиента хаба ушло: хост отписывает его от всех потоков панелей (терминалы живут дальше) */
+  base.extend({ type: z.literal('hub.detach'), client: id }),
   /** записи по n включительно применены и в журнале */
   base.extend({ type: z.literal('hub.ack'), sessionId: sid, n }),
   base.extend({
@@ -55,6 +77,8 @@ export const hostLinkFrameSchema = z.discriminatedUnion('type', [
   /** записи сессии по порядку; live — буфер исчерпан, дальше пойдёт сразу */
   base.extend({ type: z.literal('host.batch'), sessionId: sid, live: z.boolean(), items: z.array(hostRecordSchema).max(2000) }),
   base.extend({ type: z.literal('host.reply'), id, ok: z.boolean(), data: z.unknown().optional(), code: z.string().max(80).optional(), message: z.string().max(2000).optional() }),
+  /** кадр панели подписчику: вне потока сессий и журнала, seq 0 внутри frame; хаб маршрутизирует соединению client, пока оно живо */
+  base.extend({ type: z.literal('host.panel'), client: id, frame: hostPanelEventSchema }),
 ]);
 export type HostLinkFrame = z.infer<typeof hostLinkFrameSchema>;
 

@@ -1,10 +1,10 @@
-// Панели пульта (Э3-1): разбор ответов хоста (формы беты), пути внутри корня, подписи статусов и портов, право по
-// таблице протокола, ошибки словами.
+// Панели пульта (Э3-1: разбор ответов хоста — формы беты, пути внутри корня, подписи статусов и портов, право по
+// таблице протокола, ошибки словами; Э3-2: терминал — сведения, scrollback, события потока, коды ошибок).
 import { describe, expect, it } from 'vitest';
 import { ClientError } from './client';
 import {
   baseName, branchText, crumbs, dirName, gitStatusClass, gitStatusLabel, isImageName, joinPath, localHub, panelError, panelRight, parentPath, parseFsList, parseFsRead,
-  parseGitStatus, parsePorts, parseSysStats, portIcon, portProcess, portUrl, rootLabel,
+  parseGitStatus, parsePorts, parseSysStats, parseTermAttach, parseTermEvent, parseTermInfo, parseTermList, portIcon, portProcess, portUrl, rightLabel, rootLabel,
 } from './panels';
 
 describe('разбор ответов панелей', () => {
@@ -130,5 +130,54 @@ describe('ошибки словами', () => {
     expect(panelError(err('WHATEVER', 'странное'))).toBe('странное');
     expect(panelError(new Error('не ClientError'))).toBe('не ClientError');
     expect(panelError('строка')).toBe('строка');
+  });
+});
+
+describe('терминал (Э3-2): сведения, scrollback, события, права, ошибки', () => {
+  const err = (code: string, message: string) => new ClientError(code, message);
+  it('parseTermInfo/Attach/List: формы беты; без termId — null и в список не попадает; exitCode — число или null', () => {
+    const info = { termId: 't-1', shell: '/bin/bash', cwd: 'src', mode: 'pipe', alive: true };
+    expect(parseTermInfo(info)).toEqual(info);
+    expect(parseTermInfo({ ...info, alive: false, exitCode: 3 })).toEqual({ ...info, alive: false, exitCode: 3 });
+    expect(parseTermInfo({ ...info, exitCode: null })).toEqual({ ...info, exitCode: null });
+    expect(parseTermInfo({ ...info, exitCode: 'x' })).toEqual(info);
+    expect(parseTermInfo({ ...info, mode: 'pty' })).toMatchObject({ mode: 'pty' });
+    expect(parseTermInfo({ ...info, mode: 'weird' })).toMatchObject({ mode: 'pipe' });
+    expect(parseTermInfo({})).toBeNull();
+    expect(parseTermInfo(undefined)).toBeNull();
+    expect(parseTermAttach({ ...info, scrollback: 'привет\r\n$ ' })).toEqual({ ...info, scrollback: 'привет\r\n$ ' });
+    expect(parseTermAttach({ termId: 't-2', scrollback: 5 })).toEqual({ termId: 't-2', shell: '', cwd: '', mode: 'pipe', alive: true, scrollback: '' });
+    expect(parseTermList({ terms: [info, { nope: 1 }, { ...info, termId: 't-2', alive: false }] })).toEqual([info, { ...info, termId: 't-2', alive: false }]);
+    expect(parseTermList({})).toEqual([]);
+    expect(parseTermList(undefined)).toEqual([]);
+  });
+
+  it('parseTermEvent: output/exit по termId, код — число или null; без termId или чужой тип — null', () => {
+    expect(parseTermEvent({ type: 'event:term.output', termId: 't-1', data: 'hi\r\n' })).toEqual({ type: 'output', termId: 't-1', data: 'hi\r\n' });
+    expect(parseTermEvent({ type: 'event:term.output', termId: 't-1' })).toEqual({ type: 'output', termId: 't-1', data: '' });
+    expect(parseTermEvent({ type: 'event:term.exit', termId: 't-1', code: 3 })).toEqual({ type: 'exit', termId: 't-1', code: 3 });
+    expect(parseTermEvent({ type: 'event:term.exit', termId: 't-1', code: null })).toEqual({ type: 'exit', termId: 't-1', code: null });
+    expect(parseTermEvent({ type: 'event:term.exit', termId: 't-1', code: '3' })).toEqual({ type: 'exit', termId: 't-1', code: null });
+    expect(parseTermEvent({ type: 'event:term.output', data: 'x' })).toBeNull();
+    expect(parseTermEvent({ type: 'event:session.state', termId: 't-1' })).toBeNull();
+    expect(parseTermEvent({})).toBeNull();
+  });
+
+  it('право на терминал — по таблице протокола (term.* — admin, как в §3.4); подписи прав; ошибки терминала словами', () => {
+    for (const c of ['cmd:term.open', 'cmd:term.attach', 'cmd:term.list', 'cmd:term.input', 'cmd:term.resize', 'cmd:term.close'] as const) expect(panelRight(c)).toBe('admin');
+    expect(rightLabel('read')).toBe('чтение');
+    expect(rightLabel('admin')).toBe('администрирование');
+    expect(rightLabel('write')).toBe('запись');
+    expect(rightLabel('perm')).toBe('разрешение');
+    expect(rightLabel('custom')).toBe('custom');
+    expect(panelError(err('TERM_NOT_FOUND', 'нет терминала x'))).toContain('Терминала больше нет на сервере');
+    expect(panelError(err('TERM_EXITED', 'x'))).toContain('уже завершился');
+    expect(panelError(err('TOO_MANY_TERMS', 'x'))).toContain('слишком много терминалов');
+    expect(panelError(err('PTY_UNAVAILABLE', 'x'))).toContain('запасным путём');
+    expect(panelError(err('TERM_SPAWN_FAILED', 'ENOENT'))).toBe('Не удалось запустить оболочку: ENOENT');
+    expect(panelError(err('BAD_REQUEST', 'нет подписчика'))).toBe('нет подписчика');
+    expect(panelError(new ClientError('UNAUTHORIZED', 'устройству «Телефон» не положено право «admin»', { right: 'admin', command: 'cmd:term.open' }))).toBe('Недоступно по правам: устройству не положено право «администрирование».');
+    expect(panelError(new ClientError('UNAUTHORIZED', 'x', { right: 'read' }))).toBe('Недоступно по правам: устройству не положено право «чтение».');
+    expect(panelError(err('UNAUTHORIZED', 'x'))).toBe('Недоступно по правам: у этого соединения нет нужного права.');
   });
 });

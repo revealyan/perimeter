@@ -2,6 +2,10 @@
 // применяет записи потока к журналам сессий по номеру источника и подтверждает их: хаб — арбитр seq и писатель
 // журнала (§7.2, §14.2 вопрос 5), хост — источник событий. Реестр сессий — зеркало слов хоста: сводки и очереди
 // приходят записями m и списком attach, lastSeq хаб запоминает сам.
+// Панели с потоком (Э3-2, терминал): команда уходит хосту с id соединения клиента (hub.command.client); кадры
+// event:term.output/exit хост шлёт записью host.panel — хаб маршрутизирует их тому соединению (Hub.panel); клиент
+// ушёл — Hub.remove зовёт detach(id) → hub.detach хосту (канал оборван — уйдёт после переподключения).
+import { randomBytes } from 'node:crypto';
 import { WebSocket } from 'ws';
 import {
   HOST_LINK_ERRORS, hostLinkFrameSchema,
@@ -48,6 +52,8 @@ export class HostLink {
   private hostId = '';
   /** воплощение хоста, для которого держим applied: номера источника у нового начинаются с 1 */
   private appliedHostId = '';
+  /** воплощение этого хаба — в hub.hello: сменилось с точки зрения хоста — прежних клиентов нет, он отписывает всех подписчиков панелей */
+  private readonly hubId = randomBytes(6).toString('hex');
   private resumed = false;
   private stopped = true;
   private attempt = 0;
@@ -55,6 +61,8 @@ export class HostLink {
   private readonly pending = new Map<string, Pending>();
   /** по сессии — последний применённый номер источника (в памяти): запись не применяется дважды */
   private readonly applied = new Map<string, number>();
+  /** ушедшие клиенты панелей, о которых хост ещё не узнал (канал был оборван): hub.detach уйдёт после переподключения */
+  private readonly detached = new Set<string>();
   private readonly retry: [number, number];
   private readonly log: (line: string) => void;
 
@@ -80,8 +88,8 @@ export class HostLink {
     this.failPending(HOST_LINK_ERRORS.HOST_UNAVAILABLE, 'хаб останавливается');
   }
 
-  /** Команда клиента — хосту; хоста нет или он молчит — честная ошибка, команда не теряется молча. */
-  readonly dispatch: Dispatch = (frame): Promise<ReplyData> => {
+  /** Команда клиента — хосту; хоста нет или он молчит — честная ошибка, команда не теряется молча. Панели с потоком хост адресует соединению client. */
+  readonly dispatch: Dispatch = (frame, client): Promise<ReplyData> => {
     if (!this.connected || !this.ws) return Promise.resolve({ ok: false, code: HOST_LINK_ERRORS.HOST_UNAVAILABLE, message: 'хост движков не подключён' });
     return new Promise<ReplyData>((resolve) => {
       const id = `h${++this.nextId}`;
@@ -90,9 +98,21 @@ export class HostLink {
         resolve({ ok: false, code: HOST_LINK_ERRORS.HOST_TIMEOUT, message: 'хост не ответил на команду' });
       }, this.o.commandTimeoutMs ?? COMMAND_TIMEOUT_MS);
       this.pending.set(id, { resolve, timer });
-      this.ws!.send(JSON.stringify({ v: 1, ts: Date.now(), type: 'hub.command', id, frame }));
+      this.ws!.send(JSON.stringify({ v: 1, ts: Date.now(), type: 'hub.command', id, frame, client: client.id }));
     });
   };
+
+  /** Клиент панелей ушёл (Hub.remove): хост отписывает его от всех потоков; канал оборван — запомним и ушлём после переподключения. */
+  detach(clientId: string): void {
+    this.detached.add(clientId);
+    this.flushDetach();
+  }
+
+  private flushDetach(): void {
+    if (!this.connected || this.detached.size === 0) return;
+    for (const client of this.detached) this.send({ v: 1, ts: Date.now(), type: 'hub.detach', client });
+    this.detached.clear();
+  }
 
   private async connect(): Promise<void> {
     while (!this.stopped) {
@@ -111,7 +131,7 @@ export class HostLink {
           this.failPending(HOST_LINK_ERRORS.HOST_UNAVAILABLE, 'связь с хостом оборвалась');
           if (!this.stopped) setTimeout(() => void this.connect(), this.retry[0]).unref?.();
         });
-        ws.send(JSON.stringify({ v: 1, ts: Date.now(), type: 'hub.hello', token: this.o.token, version: this.o.version }));
+        ws.send(JSON.stringify({ v: 1, ts: Date.now(), type: 'hub.hello', token: this.o.token, version: this.o.version, hubId: this.hubId }));
         this.log('[hub] связь с хостом движков установлена');
         return;
       } catch {
@@ -139,6 +159,10 @@ export class HostLink {
         p.resolve(frame.ok ? { ok: true, data: frame.data } : { ok: false, code: frame.code ?? 'INTERNAL', message: frame.message ?? '', data: frame.data });
         return;
       }
+      // кадр панели (терминал) — тому соединению, чья команда открыла/подписала; клиента нет — кадр пропадает (хост уже узнал об уходе)
+      case 'host.panel':
+        this.hub.panel(frame.client, { ...frame.frame });
+        return;
       default: return;
     }
   }
@@ -162,6 +186,8 @@ export class HostLink {
     }
     this.send({ v: 1, ts: Date.now(), type: 'hub.resume', cursors });
     this.resumed = true;
+    // ушедшие за время обрыва клиенты панелей — теперь хост о них узнает
+    this.flushDetach();
   }
 
   /** Записи сессии по порядку; возвращает последний применённый номер источника (−1 — пусто). */
@@ -233,6 +259,7 @@ export async function startHub(o: HubWithHostOptions): Promise<HubWithHost> {
     devices: o.devices, pairing, models: o.models, account: o.account, projects: o.projects,
     onSeq: (sessionId, seq) => { registry.seqs.set(sessionId, seq); },
     dispatch: (frame, client): Promise<ReplyData> | ReplyData => link.dispatch(frame, client),
+    detach: (clientId) => link.detach(clientId),
   });
   link = new HostLink(hub, { url: engine.url, token: engine.token, version: o.version, registry, ...(linkOpts ?? {}) });
   const server = await startHubServer({ ...rest, hub, registry });

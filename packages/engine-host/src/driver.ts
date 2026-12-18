@@ -15,6 +15,9 @@
 // Панели (этап 3, Э3-1) — panels/: cmd:fs.list/read, cmd:git.status, cmd:net.ports и cmd:sys.stats исполняет хост
 // (операции на машине с папкой сессии), cwd сессии — из её seed; коды и форма ответа — бета, чтобы старому окну
 // (уровень 1) ничего не пришлось менять. Хост объявляет возможность `panels` хабу (host.attach.features).
+// Терминал (Э3-2) — панель с потоком: cmd:term.* приходят с id соединения клиента (hub.command.client) — это подписчик
+// (PanelService.sinkOf), кадры event:term.output/exit уходят хабу записью host.panel (EngineHost.panel), клиент ушёл
+// (hub.detach) — отписывается; остановка/удаление сессии и остановка хоста гасят её терминалы.
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,9 +27,9 @@ import {
   canTransition, retargetTranscript, retargetTranscriptFile, SessionEngine, takenHas, transcriptPath,
   type EngineHooks, type EngineOptions, type EventDraft, type SpawnInfo, type TakenMessage,
 } from '@perimeter/engine';
-import { FEED_QUEUE_TEXT_MAX, TRANSFER_CHUNK_MAX, type EffortLevel, type ExportMeta, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
-import { EngineHost, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
-import { PanelError, PanelService, type PanelCmd } from './panels/index.js';
+import { FEED_QUEUE_TEXT_MAX, TRANSFER_CHUNK_MAX, type EffortLevel, type ExportMeta, type HostPanelEvent, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
+import { EngineHost, type CommandContext, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
+import { PanelError, PanelService, type ClientSink, type PanelCmd, type TerminalManager } from './panels/index.js';
 import { Refusal } from './refusal.js';
 import type { SeedStore } from './registry.js';
 import { Transfers, decodeChunk, readTranscriptWhole } from './transfer.js';
@@ -88,10 +91,16 @@ export interface SessionDriverOptions {
   /** папка Claude Code (<CLAUDE_CONFIG_DIR>) аккаунта сессии: экспорт читает транскрипт оттуда, импорт пишет туда (по умолчанию — env процесса, иначе ~/.claude) */
   claudeConfigDir?: (profile: string | undefined) => string;
   /**
-   * Панели (Э3-1: cmd:fs.list/read, cmd:git.status, cmd:net.ports, cmd:sys.stats). По умолчанию — PanelService с cwd
-   * сессий драйвера (чужая сессия → SESSION_NOT_FOUND, без cwd → NO_CWD); тесты подставляют своё (порты, показатели).
+   * Панели (Э3-1: cmd:fs.list/read, cmd:git.status, cmd:net.ports, cmd:sys.stats; Э3-2: терминал). По умолчанию —
+   * PanelService с cwd сессий драйвера (чужая сессия → SESSION_NOT_FOUND, без cwd → NO_CWD); тесты подставляют своё
+   * (порты, показатели).
    */
   panels?: PanelService;
+  /**
+   * Терминалы (Э3-2) для сервиса панелей по умолчанию: своим TerminalManager задают режим (pipe), idle, окружение
+   * снаряда (host-main: PATH службы и оболочка пользователя). Внедрённому PanelService дают его же поле terminals.
+   */
+  terminals?: TerminalManager;
   /**
    * Где мерить свободное место в cmd:sys.stats, когда в кадре нет сессии с cwd: корень хранилища проектов (host-main
    * читает PERIMETER_PROJECTS_ROOT, как хаб); нет — рабочая папка процесса хоста.
@@ -189,12 +198,14 @@ export class SessionDriver implements EngineDriver {
       ...(o.git !== undefined ? { git: o.git } : {}),
       log: (l) => this.o.log?.(l),
     });
-    this.panels = o.panels ?? new PanelService({ sessionCwd: (id) => { const s = this.sessions.get(id); return s ? s.seed.cwd : null; } });
+    this.panels = o.panels ?? new PanelService({ sessionCwd: (id) => { const s = this.sessions.get(id); return s ? s.seed.cwd : null; }, ...(o.terminals ? { terminals: o.terminals } : {}) });
   }
 
   /** Хост, в который драйвер кладёт поток: вызывается после создания EngineHost с этим драйвером. */
   attach(host: EngineHost): void {
     this.host = host;
+    // кадры терминалов — подписчику через хаб (host.panel {client, frame}): JSON из terminal.ts → запись канала
+    this.panels.route((client, raw) => { let frame: HostPanelEvent | null = null; try { frame = JSON.parse(raw) as HostPanelEvent; } catch { /* не бывает: кадр собирает terminal.ts */ } if (frame) host.panel(client, frame); });
     this.armWarmth();
   }
 
@@ -258,9 +269,9 @@ export class SessionDriver implements EngineDriver {
     if (state !== 'dead') this.spawn(s, false);
   }
 
-  command(sessionId: string, frame: Record<string, unknown>): Promise<CommandResult> {
+  command(sessionId: string, frame: Record<string, unknown>, ctx?: CommandContext): Promise<CommandResult> {
     const type = String(frame['type'] ?? '');
-    return this.exec(sessionId, frame).then(
+    return this.exec(sessionId, frame, ctx).then(
       (data): CommandResult => {
         // записи, родившиеся командой (сводка, очередь, реплика), — к хабу сейчас, не дожидаясь окна батча:
         // ответ уйдёт после них, клиент не увидит ack раньше, чем хаб узнает об изменениях
@@ -273,7 +284,7 @@ export class SessionDriver implements EngineDriver {
     );
   }
 
-  /** Хост останавливается: погасить движки (висящие карточки харнес гасит с отказом сам), убрать файлы переносов, остановить панели. */
+  /** Хост останавливается: погасить движки (висящие карточки харнес гасит с отказом сам), убрать файлы переносов, остановить панели (терминалы). */
   async stop(): Promise<void> {
     this.warmthOn = false;
     if (this.warmthTimer !== null) { clearTimeout(this.warmthTimer); this.warmthTimer = null; }
@@ -286,9 +297,15 @@ export class SessionDriver implements EngineDriver {
     await this.panels.stop();
   }
 
+  /** Клиент хаба ушёл (hub.detach): отписать от всех терминалов — они живут дальше. */
+  detach(client: string): void { this.panels.detach(client); }
+
+  /** Хаб — другое воплощение: прежних клиентов нет, отписать всех. */
+  detachAll(): void { this.panels.detachAll(); }
+
   // ─── команды ───────────────────────────────────────────────────────────────
 
-  private async exec(id: string, f: Record<string, unknown>): Promise<unknown> {
+  private async exec(id: string, f: Record<string, unknown>, ctx?: CommandContext): Promise<unknown> {
     switch (f['type']) {
       case 'cmd:session.new': return this.create(f);
       case 'cmd:message.send': {
@@ -330,6 +347,8 @@ export class SessionDriver implements EngineDriver {
       }
       case 'cmd:session.stop': {
         await this.halt(id);
+        // остановленная сессия забирает с собой свои терминалы (как в бете)
+        this.panels.terminals.closeSession(id);
         return undefined;
       }
       case 'cmd:session.rename': {
@@ -360,6 +379,8 @@ export class SessionDriver implements EngineDriver {
         if (isBusy(this.stateOf(id))) throw new Refusal('SESSION_BUSY', 'сессия работает — дождитесь конца хода');
         if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
         await s.engine?.stop().catch(() => undefined);
+        // терминалы сессии гасим, как у session.stop
+        this.panels.terminals.closeSession(id);
         this.host?.remove(id);
         this.sessions.delete(id);
         this.persist();
@@ -385,6 +406,17 @@ export class SessionDriver implements EngineDriver {
       case 'cmd:git.status':
       case 'cmd:net.ports':
         return this.panel(f);
+      // терминал: подписчик — соединение клиента, от которого пришла команда (hub.command.client)
+      case 'cmd:term.open':
+      case 'cmd:term.attach':
+      case 'cmd:term.list':
+      case 'cmd:term.input':
+      case 'cmd:term.resize':
+      case 'cmd:term.close': {
+        const client = ctx?.client;
+        if (!client) throw new Refusal('BAD_REQUEST', 'команды терминала идут от клиента: хаб не прислал id соединения');
+        return this.panel(f, this.panels.sinkOf(client));
+      }
       // нагрузка машины: сессия в шапке — диск там, где её cwd; без сессии — корень хранилища или рабочая папка хоста
       case 'cmd:sys.stats': return this.panels.stats(this.diskRootOf(id));
       default:
@@ -392,15 +424,21 @@ export class SessionDriver implements EngineDriver {
     }
   }
 
-  /** Команда панели: PanelError → Refusal с тем же кодом (клиенту — err с ним, как в бете); прочее — INTERNAL (command). */
-  private async panel(f: Record<string, unknown>): Promise<unknown> {
+  /**
+   * Команда панели: PanelError → Refusal с тем же кодом (клиенту — err с ним, как в бете); прочее — INTERNAL (command).
+   * subscriber — подписчик потока терминала (sink клиента) для cmd:term.open/attach. Терминал открывался, а клиент за
+   * это время ушёл (hub.detach уже прошёл) — отписать закрывшийся sink, как бета делала в finally по закрытому сокету.
+   */
+  private async panel(f: Record<string, unknown>, subscriber?: ClientSink): Promise<unknown> {
     // путь — как в схеме: fs.list без path — корень (хаб разбирает кадр схемой и ставит умолчание; здесь — на случай прямого вызова)
     const frame = { ...f, ...(typeof f['path'] !== 'string' && f['type'] === 'cmd:fs.list' ? { path: '' } : {}) } as PanelCmd;
     try {
-      return await this.panels.handle(frame);
+      return await this.panels.handle(frame, subscriber);
     } catch (err) {
       if (err instanceof PanelError) throw new Refusal(err.code, err.message);
       throw err;
+    } finally {
+      if (subscriber?.closed) this.panels.terminals.unsubscribe(subscriber);
     }
   }
 

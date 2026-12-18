@@ -9,6 +9,9 @@
 // Панели (этап 3, Э3-1: cmd:fs.list/read, cmd:git.status, cmd:net.ports, cmd:sys.stats) — тоже хост (panels/): это
 // операции на машине с папкой сессии; кадры v1 проходят парсером v1 и уходят хосту через dispatch обоим уровням,
 // возможность `panels` хаб объявляет в ack на hello (уровням 1 и 2), когда её прислал хост.
+// Терминал (Э3-2) — панель с потоком: команда уходит хосту с подписчиком (client соединения, dispatch), кадры
+// event:term.output/exit хост шлёт хабу вне потока сессий (host.panel) — хаб маршрутизирует их тому соединению
+// (panel()); клиент ушёл — detach(его id) хосту, тот отписывает его от терминалов.
 import {
   CLOSE_CODES, DEVICE_RIGHTS, ENVELOPE_VERSION, FEED_QUEUE_TEXT_MAX, HELLO_FEATURES, PROTOCOL_LEVEL, SERVER_FEATURES, SUBSCRIPTION_MAX,
   negotiateLevel, parseFrame, parseFrameV2, rightFor, verifyDeviceNonce,
@@ -64,6 +67,11 @@ export interface HubOptions {
   registry: SessionRegistry;
   /** нет — команды движка получают err UNSUPPORTED */
   dispatch?: Dispatch;
+  /**
+   * Соединение, приславшее хосту команды панелей с потоком (cmd:term.*, cmd:rb.*), ушло — хост отписывает его от всех
+   * потоков панелей (hostlink.ts → hub.detach). Вызывается и при оборванном канале: хост получит после переподключения.
+   */
+  detach?: (clientId: string) => void;
   /** что сверх базового хаб объявляет в ack (panels, rb — когда их держит хост) */
   features?: readonly string[];
   /** seq сессии ушёл вперёд — реестр запоминает (с коалесценцией) */
@@ -104,6 +112,12 @@ const fail = (ts: number, id: string, code: string, message: string, data?: unkn
 /** Кадр тяжелее лимита с этой командой — не ошибка: картинки с репликой едут в кадре (§10.1); импорт сессии — транскрипт и патч в кадре (Э2-6). */
 export function isBulky(type: unknown): boolean { return BULKY_COMMANDS.includes(type as string); }
 
+/** Команды панелей с потоком: хост шлёт кадры события подписчику — соединению клиента, от которого пришла команда (Э3-2). */
+const PANEL_STREAM_CMDS: readonly string[] = ['cmd:term.', 'cmd:rb.'];
+export function isPanelStreamCmd(type: unknown): boolean { return typeof type === 'string' && PANEL_STREAM_CMDS.some((p) => type.startsWith(p)); }
+/** Медленный клиент (§10.2): выше этого буфера сокета вывод терминала пропускаем (догон — cmd:term.attach), выход процесса — всегда. */
+export const TERM_BACKPRESSURE_BYTES = 8 * 1024 * 1024;
+
 /**
  * Форма очереди зависит от уровня соединения (§12.1): уровню 2 — картинки числом и превью текста; уровню 1 —
  * как в v1, с base64 (у хоста v2 картинок в очереди нет — старое окно увидит реплику без счётчика картинок).
@@ -132,6 +146,8 @@ export class Hub {
   private readonly subs = new Map<string, Set<string>>();
   /** права соединения: локальному — все, внешнему — права его устройства */
   private readonly rights = new Map<string, ReadonlySet<DeviceRight>>();
+  /** соединения, приславшие хосту команды панелей с потоком (cmd:term.*): ушедшим — detach хосту */
+  private readonly panelClients = new Set<string>();
   /** что держит сам хаб: device.auth — только с реестром устройств; panels, rb и session.transfer объявляет хост, который их исполняет */
   private readonly own: readonly string[];
   /** что объявил подключённый хост (host.attach.features): panels, rb, session.transfer */
@@ -162,13 +178,27 @@ export class Hub {
   /** Соединение пришло (рукопожатие ещё впереди). */
   add(c: HubConn): void { this.conns.set(c.id, c); }
 
-  /** Соединение ушло: отписывается от всего. */
+  /** Соединение ушло: отписывается от всего; славшее команды панелей с потоком — хост узнаёт через detach (отписывает его терминалы). */
   remove(c: HubConn): void {
     this.conns.delete(c.id);
     this.ready.delete(c.id);
     this.subs.delete(c.id);
     this.rights.delete(c.id);
     for (const s of this.streams.values()) s.detach(c);
+    if (this.panelClients.delete(c.id)) this.o.detach?.(c.id);
+  }
+
+  /**
+   * Кадр панели от хоста (host.panel) — соединению client, пока оно живо и прошло рукопожатие (Э3-2: event:term.output,
+   * event:term.exit — кадры v1, seq 0, обоим уровням). Медленный клиент вывод не копим (§10.2: буфер выше порога —
+   * кадр пропускаем, догон — cmd:term.attach), выход процесса доставляем всегда. false — клиента уже нет.
+   */
+  panel(clientId: string, frame: Record<string, unknown>): boolean {
+    const c = this.conns.get(clientId);
+    if (!c || !this.ready.has(c.id)) return false;
+    if (frame['type'] === 'event:term.output' && (c.bufferedBytes?.() ?? 0) > TERM_BACKPRESSURE_BYTES) return true;
+    c.send(frame);
+    return true;
   }
 
   stream(sessionId: string): SessionStream {
@@ -400,6 +430,8 @@ export class Hub {
         // в кадре импорта (перенос сессий) — то же, плюс имя проекта (старое окно шлёт имя, связь по имени как в бете)
         const framed = type === 'cmd:session.new' ? this.withProject(f) : type === 'cmd:session.import' || type === 'cmd:session.import.begin' ? this.withImportProject(f) : { ok: true as const, frame: f };
         if (!framed.ok) return this.fail(client, id, framed.code, framed.message);
+        // панель с потоком (терминал): кадры пойдут этому соединению — его уход хост узнает через detach
+        if (isPanelStreamCmd(type)) this.panelClients.add(client.id);
         const r = await run(framed.frame, client);
         client.send(r.ok ? ack(ts, id, r.data) : fail(ts, id, r.code, r.message.slice(0, 2000), r.data));
       }

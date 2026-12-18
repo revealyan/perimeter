@@ -1,7 +1,7 @@
-// Карточки на живых данных (Э3-1): «Файлы», «Изменения», «Приложение» — рендер в строку (без браузера: запросы идут из
-// эффектов, здесь — виды на данных: списки, пустые состояния, «недоступно по правам», «нет связи», «загружаю», палитра
-// с пометкой подставных, стартовый набор карточек живой сессии, открытие файла из «Изменений»). Клики и настоящий
-// хост — на стенде apps/web/scripts/panels-shot.mts.
+// Карточки на живых данных (Э3-1: «Файлы», «Изменения», «Приложение»; Э3-2: «Терминал») — рендер в строку (без браузера:
+// запросы идут из эффектов, здесь — виды на данных: списки, пустые состояния, «недоступно по правам», «нет связи»,
+// «загружаю», палитра с пометкой подставных, стартовый набор карточек живой сессии, открытие файла из «Изменений»).
+// Клики, настоящий xterm и настоящий хост — на стенде apps/web/scripts/panels-shot.mts, terminal-shot.mts.
 import { renderToString } from 'react-dom/server';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { closeFileIn, ConsoleProvider, LIVE_CARDS, openFileIn, openFolderIn, type State } from '../app/Console';
@@ -10,6 +10,7 @@ import { PORTS_SHOW } from './LiveCards';
 import { FS_READ_MAX_BYTES } from '../lib/panels';
 import type { CardKind } from '../data/types';
 import { AppListView, DiffListView, FileView, FilesListView, LiveAppCard, LiveDiffCard, LiveFilesCard, NoRight } from './LiveCards';
+import { LiveTermCard } from './LiveTermCard';
 import { cardMeta, CardsColumn, isLiveCard, paletteNote } from './Cards';
 
 /** renderToString ставит \x3c!-- --\x3e между соседними текстовыми узлами — для сверок текста убираем. */
@@ -182,34 +183,60 @@ describe('карточки в живом режиме', () => {
     expect(html).not.toContain('3 изменены');
     const edit = await render(<ConsoleProvider live={src}><CardsColumn /></ConsoleProvider>, `?view=session&id=${sid}&edit=1`);
     expect(edit).toContain('aria-label="Добавить карточку"');
-    // подставные в живом режиме: терминал, браузер, задачи, контекст, журнал — помечены; файлы, изменения, приложение — нет
-    expect(edit.split('data-live="palette-mock"').length - 1).toBe(5);
+    // подставные в живом режиме: браузер, задачи, контекст, журнал — помечены; файлы, изменения, приложение, терминал — нет
+    expect(edit.split('data-live="palette-mock"').length - 1).toBe(4);
     expect(edit).toContain('<b>Файлы</b><span>папка сессии</span>');
     expect(edit).toContain('<b>Изменения</b><span>git папки</span>');
     expect(edit).toContain('<b>Приложение</b><span>порты машины</span>');
-    expect(edit).toContain('<b>Терминал</b><span>подставные данные</span>');
-    expect(edit.split('data-live="palette-mock"').length - 1).toBe(5);
+    expect(edit).toContain('<b>Терминал</b><span>оболочка на сервере</span>');
+    expect(edit.split('data-live="palette-mock"').length - 1).toBe(4);
     // живые карточки в колонке — без подписи в шапке, тело ждёт данные
     expect(edit).toContain('<b>Изменения</b><span class="sp"></span>');
     expect(edit.split('role="status"').length - 1).toBe(2);
   });
 
   it('подписи: палитра и шапка — подставные в живом режиме помечены, живые — с подписью данных или без подписи', async () => {
-    expect(paletteNote('term', null, true)).toBe('подставные данные');
+    expect(paletteNote('term', null, true)).toBe('оболочка на сервере');
     expect(paletteNote('globe', 'картинка серверного', true)).toBe('подставные данные');
     expect(paletteNote('diff', 'git папки', true)).toBe('git папки');
     expect(paletteNote('diff', 'git папки', false)).toBe('git папки');
     expect(paletteNote('term', null, false)).toBeNull();
-    for (const k of ['file', 'diff', 'app'] as CardKind[]) expect(isLiveCard(k)).toBe(true);
-    for (const k of ['term', 'globe', 'tasks', 'spark', 'info'] as CardKind[]) expect(isLiveCard(k)).toBe(false);
+    for (const k of ['file', 'diff', 'app', 'term'] as CardKind[]) expect(isLiveCard(k)).toBe(true);
+    for (const k of ['globe', 'tasks', 'spark', 'info'] as CardKind[]) expect(isLiveCard(k)).toBe(false);
     // шапка: подставный режим — подпись макета, живой — у подставных «подставные данные», у живых нет
     expect(cardMeta('file', false)).toBe('3 изменены');
     expect(cardMeta('term', false)).toBe('npm run build');
     expect(cardMeta('spark', false)).toBeUndefined();
     expect(cardMeta('diff', true)).toBeUndefined();
     expect(cardMeta('app', true)).toBeUndefined();
-    expect(cardMeta('term', true)).toBe('подставные данные');
+    expect(cardMeta('term', true)).toBeUndefined();
     expect(cardMeta('globe', true)).toBe('подставные данные');
+  });
+
+  it('«Терминал» (Э3-2): в набор по умолчанию не входит, из палитры — живая; без права admin — «недоступно по правам» словами; нет связи — честно; с правом — «Загружаю терминал…» и экран (xterm — из эффекта, в строку не приходит)', async () => {
+    expect(LIVE_CARDS.some((c) => c.kind === 'term')).toBe(false);
+    const html = await render(<ConsoleProvider live={await source()}><CardsColumn /></ConsoleProvider>, `?view=session&id=${sid}&edit=1`);
+    expect(html).toContain('<b>Терминал</b><span>оболочка на сервере</span>');
+    // устройство без admin (телефон: read, write, perm): терминал — «недоступно по правам» с правом словами, хаб не спрашивается
+    const phone = await source({ rights: ['read', 'write', 'perm'] });
+    const noRight = await render(<ConsoleProvider live={phone}><LiveTermCard /></ConsoleProvider>);
+    expect(noRight).toContain('data-live="panel-no-right" data-right="admin"');
+    expect(txt(noRight)).toContain('Терминал на сервере открывает устройство с правом «администрирование»; у этого соединения его нет.');
+    expect(noRight).not.toContain('Загружаю');
+    const reader = await render(<ConsoleProvider live={await source({ rights: ['read'] })}><LiveTermCard /></ConsoleProvider>);
+    expect(reader).toContain('data-live="panel-no-right"');
+    // локальное соединение — все права: сессия открыта → загружается (xterm — в эффекте), экран на месте
+    const local = await render(<ConsoleProvider live={await source()}><LiveTermCard /></ConsoleProvider>);
+    expect(local).toContain('data-live="term" data-phase="loading"');
+    expect(txt(local)).toContain('Загружаю терминал…');
+    expect(local).toContain('data-live="term-screen"');
+    expect(local).not.toContain('aria-label="Закрыть терминал"');
+    // сессия не открыта (экран «новая сессия») — подсказка
+    const none = await render(<ConsoleProvider live={await source()}><LiveTermCard /></ConsoleProvider>, '?view=new');
+    expect(txt(none)).toContain('Откройте сессию — терминал живёт в её папке.');
+    expect(none).not.toContain('term-screen');
+    // нет связи
+    expect(txt(await render(<ConsoleProvider live={await source({ access: 'offline' })}><LiveTermCard /></ConsoleProvider>))).toContain('Нет связи с хабом');
   });
 
   it('«Изменения» → файл открывается в «Файлах»: карточка «Файлы» добавляется, папка — файла, просмотр — файл; «назад» и «×» — в папку', async () => {

@@ -1,17 +1,28 @@
 // Хост движков (срез 1, шаг 3): та половина supervisor'а, что держит движки сессий. Хаб (сеть, реестр, журнал)
 // — другой процесс; обновление и падение хаба сессий не обрывают. Канал между ними — protocol/host-link.ts:
 // хост — WebSocket-сервер на 127.0.0.1, хаб подключается сам и подтверждает записи по номеру источника.
+// Панели с потоком (Э3-2, терминал): команда приходит с id соединения клиента (подписчик), кадры события уходят
+// хабу записью host.panel {client, frame} вне потока сессий; hub.detach / смена воплощения хаба — отписка.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
-import { HOST_BATCH_MAX, hostLinkFrameSchema, type HostLinkFrame, type HostRecord, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
+import { HOST_BATCH_MAX, hostLinkFrameSchema, type HostLinkFrame, type HostPanelEvent, type HostRecord, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { SessionOutbox, type HostRecordDraft, type OutboxOptions } from './outbox.js';
 
 export type CommandResult = { ok: true; data?: unknown } | { ok: false; code: string; message: string; data?: unknown };
 
+/** Откуда команда: id соединения клиента хаба — подписчик потока панели (cmd:term.*), остальным командам не нужен. */
+export interface CommandContext {
+  client?: string;
+}
+
 /** Движок: исполняет команду клиента (реплика, ответ на карточку, стоп…) и кормит хост потоком. */
 export interface EngineDriver {
-  command(sessionId: string, frame: Record<string, unknown>): Promise<CommandResult> | CommandResult;
+  command(sessionId: string, frame: Record<string, unknown>, ctx?: CommandContext): Promise<CommandResult> | CommandResult;
+  /** соединение клиента хаба ушло (hub.detach): отписать его от всех потоков панелей — терминалы живут дальше */
+  detach?(client: string): void;
+  /** хаб — другое воплощение (hub.hello с новым hubId): прежних клиентов нет, отписать всех подписчиков панелей */
+  detachAll?(): void;
   /** хост останавливается: погасить движки (SessionDriver); подставному движку не нужно */
   stop?(): Promise<void>;
   /** возможности уровня 2, которые держит движок (session.transfer…): хост объявляет их хабу в host.attach */
@@ -55,6 +66,8 @@ export class EngineHost {
   private readonly log: (line: string) => void;
   private readonly batchMs: number;
   private hub: WebSocket | null = null;
+  /** воплощение хаба, с которым говорим (hub.hello.hubId): сменилось — прежних клиентов нет, подписчики панелей отписываются */
+  private hubId: string | null = null;
   private resumed = false;
   private readonly dirty = new Set<string>();
   /** по сессии — что уже отправлено живыми батчами (подтверждение — другое) */
@@ -131,6 +144,14 @@ export class EngineHost {
     return this.push(sessionId, { k: 'u', text, ...(o.images ? { images: o.images } : {}), ...(o.clientTag ? { clientTag: o.clientTag } : {}), ...(o.internal ? { internal: true } : {}) });
   }
   userStatus(sessionId: string, ref: number, status: 'sent' | 'dropped'): void { this.push(sessionId, { k: 'q', ref, status }); }
+  /**
+   * Кадр панели подписчику (Э3-2: event:term.output/exit от терминала): вне потока сессий и журнала — без номера
+   * источника, seq 0 внутри кадра; хаб маршрутизирует записи соединению client, пока оно живо. Хаба нет — кадр
+   * пропадает (пропуски восстанавливает cmd:term.attach со scrollback).
+   */
+  panel(client: string, frame: HostPanelEvent): void {
+    this.send({ v: 1, ts: Date.now(), type: 'host.panel', client, frame });
+  }
   /** Сводка сессии изменилась (состояние, имя, очередь): хаб и клиенты узнают в порядке потока. */
   meta(sessionId: string, patch: Partial<Omit<SessionSummaryWithQueueV2, 'id'>>): void {
     const s = this.sessions.get(sessionId);
@@ -171,7 +192,7 @@ export class EngineHost {
     let frame: HostLinkFrame;
     try { frame = hostLinkFrameSchema.parse(JSON.parse(data.toString())); } catch { return; /* битый кадр канала — молча */ }
     switch (frame.type) {
-      case 'hub.hello': return this.attach(ws, frame.token);
+      case 'hub.hello': return this.attach(ws, frame.token, frame.hubId);
       case 'hub.resume': return this.resume(frame.cursors);
       case 'hub.ack':
         this.sessions.get(frame.sessionId)?.outbox.ack(frame.n);
@@ -181,19 +202,24 @@ export class EngineHost {
         if (ws !== this.hub) return;
         const sessionId = String(frame.frame['sessionId'] ?? '');
         void Promise.resolve()
-          .then(() => this.o.driver.command(sessionId, frame.frame))
+          .then(() => this.o.driver.command(sessionId, frame.frame, { ...(frame.client !== undefined ? { client: frame.client } : {}) }))
           .then(
             (r) => this.send({ v: 1, ts: Date.now(), type: 'host.reply', id: frame.id, ...r }),
             (e: unknown) => this.send({ v: 1, ts: Date.now(), type: 'host.reply', id: frame.id, ok: false, code: 'INTERNAL', message: String(e).slice(0, 1800) }),
           );
         return;
       }
+      // клиент панелей ушёл: отписать от всех терминалов (они живут дальше — переживают реконнект клиента)
+      case 'hub.detach':
+        if (ws !== this.hub) return;
+        this.o.driver.detach?.(frame.client);
+        return;
       default: return;
     }
   }
 
   /** Хаб представился: сверяем пароль, показываем живые сессии; поток пойдёт после hub.resume. */
-  private attach(ws: WebSocket, token: string): void {
+  private attach(ws: WebSocket, token: string, hubId: string | undefined): void {
     if (!sameSecret(token, this.o.token)) {
       this.log(`[host] хаб с чужим паролем канала — соединение закрыто (4401)`);
       ws.close(4401, 'bad token');
@@ -203,6 +229,9 @@ export class EngineHost {
     this.hub = ws;
     this.resumed = false;
     this.sent.clear();
+    // другое воплощение хаба (рестарт): id его клиентов начинаются заново — прежние подписчики панелей уже не те
+    if (this.hubId !== null && this.hubId !== hubId) this.o.driver.detachAll?.();
+    this.hubId = hubId ?? null;
     this.send({
       v: 1, ts: Date.now(), type: 'host.attach', hostId: this.hostId, version: this.o.version ?? '0.0.0',
       features: [...(this.o.driver.features ?? [])],

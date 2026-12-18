@@ -1,4 +1,4 @@
-// Карточки на живых данных (этап 3, Э3-1): «Файлы», «Изменения», «Приложение» — команды панелей хоста движков
+// Карточки на живых данных (этап 3, Э3-1: «Файлы», «Изменения», «Приложение»; Э3-2: «Терминал» — LiveTermCard.tsx) — команды панелей хоста движков
 // (cmd:fs.list/read, cmd:git.status, cmd:net.ports) через LiveSource; право — по таблице протокола (чтение), без
 // права — «недоступно по правам». Данные — в самой карточке (запрос при открытии, смена папки, «обновить»); папка и
 // просмотр файла «Файлов» — в состоянии пульта (по сессии), чтобы «Изменения» открыли файл в «Файлах». Виды (список,
@@ -8,7 +8,7 @@ import { useConsole } from '../app/Console';
 import type { LiveSource } from '../data/live';
 import {
   FS_READ_MAX_BYTES, baseName, branchText, crumbs, dirName, gitStatusClass, gitStatusLabel, isImageName, joinPath, localHub, panelError, panelRight, parentPath,
-  portIcon, portProcess, portUrl, rootLabel, sizeText,
+  portIcon, portProcess, portUrl, rightLabel, rootLabel, sizeText,
   type FsEntry, type FsList, type FsRead, type GitFile, type GitStatus, type ListenPort, type PanelCmd,
 } from '../lib/panels';
 import { isDesktopApp } from '../lib/liveUi';
@@ -23,11 +23,11 @@ const plural = (n: number, one: string, few: string, many: string): string => (n
 // ─── виды (чистые) ───
 
 /** Устройству не положено право на эту панель — карточка честно говорит об этом и не спрашивает хаб. */
-export function NoRight({ right, what }: { right: string; what: string }): ReactNode {
+export function NoRight({ right, what, verb = 'читает' }: { right: string; what: string; verb?: string }): ReactNode {
   return (
     <div className="c-b" data-live="panel-no-right" data-right={right}>
       <div className="fnote strong" role="status">Недоступно по правам</div>
-      <div className="fnote">{what} читает устройство с правом «{right === 'read' ? 'чтение' : right}»; у этого соединения его нет.</div>
+      <div className="fnote">{what} {verb} устройство с правом «{rightLabel(right)}»; у этого соединения его нет.</div>
     </div>
   );
 }
@@ -43,7 +43,7 @@ export function CardBar({ children, tools }: { children: ReactNode; tools?: Reac
   return <div className="cbar">{children}<span className="sp"></span>{tools}</div>;
 }
 
-function Tool({ label, icon, onClick }: { label: string; icon: 'refresh' | 'x' | 'back'; onClick: () => void }): ReactNode {
+export function Tool({ label, icon, onClick }: { label: string; icon: 'refresh' | 'x' | 'back'; onClick: () => void }): ReactNode {
   return <button type="button" className="xb" aria-label={label} title={label} onClick={onClick}><Icon n={icon} /></button>;
 }
 
@@ -181,7 +181,7 @@ function useLoad<T>(enabled: boolean, load: () => Promise<T>, key: string): Load
 }
 
 /** Хост сейчас недоступен (обрыв, хаба нет) — карточки показывают «нет связи», а не ошибку каждой команды. */
-function usePanel(cmd: PanelCmd): { source: LiveSource | null; allowed: boolean; online: boolean; right: string | null } {
+export function usePanel(cmd: PanelCmd): { source: LiveSource | null; allowed: boolean; online: boolean; right: string | null } {
   const c = useConsole();
   const right = panelRight(cmd);
   const source = c.live ? c.source : null;
@@ -197,7 +197,7 @@ export function PanelPending({ load }: { load: Load<unknown> }): ReactNode | nul
   return null;
 }
 
-function Offline(): ReactNode {
+export function Offline(): ReactNode {
   return <div className="c-b"><PanelNote status>Нет связи с хабом — панели обновятся, когда она вернётся.</PanelNote></div>;
 }
 

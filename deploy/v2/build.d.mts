@@ -6,3 +6,6 @@ export declare function releaseVersion(envVersion: string | undefined, contentHa
 export interface BuiltRelease { version: string; dir: string }
 export declare function buildV2(o?: { outRoot?: string; version?: string; webDist?: string }): Promise<BuiltRelease>;
 export declare function buildV2App(o?: { outRoot?: string; version?: string }): Promise<BuiltRelease>;
+/** терминал (Э3-2): нативный модуль — external в бандлах, в lock сервера optional, в lock приложения — обычная зависимость */
+export declare const NODE_PTY: 'node-pty';
+export declare function appDeps(rootLock: unknown): { dependencies: Record<string, string>; packages: Record<string, Record<string, unknown>> };

@@ -11,11 +11,13 @@
 //   PERIMETER_TRANSFERS_DIR    файлы ручек переноса сессий (по умолчанию data/transfers; 0700, очищаются на старте и при SIGTERM)
 //   PERIMETER_PROJECTS_ROOT    корень хранилища проектов — где cmd:sys.stats мерит диск без сессии (тот же, что у хаба; по умолчанию ~/projects)
 // Аккаунт — окружение самого процесса (как у службы беты); профиль сессии подменяет его своим env (z.ai и т. п.).
+// Терминал (Э3-2): снаряд — оболочка пользователя службы; у службы нет login-окружения, поэтому SHELL берётся из
+// /etc/passwd по uid (нет $SHELL в окружении юнита), PATH — службы из юнита.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ensureHostToken } from '@perimeter/engine';
 import { scanTakenMessages, sdkFactory, transcriptPath, type SdkSessionOptions, type TakenMessage } from '@perimeter/engine';
-import { FileSeedStore, ProfileEnvs, freeBytes, sessionWeight, startEngineHost, type SessionDriver, type SessionSeed } from '../src/index.js';
+import { FileSeedStore, ProfileEnvs, TerminalManager, freeBytes, loginShellOf, sessionWeight, startEngineHost, type SessionDriver, type SessionSeed } from '../src/index.js';
 
 const env = process.env;
 const dataDir = env['PERIMETER_DATA'] ?? join(homedir(), '.perimeter-v2');
@@ -27,6 +29,11 @@ const profiles = new ProfileEnvs({ registryFile: env['PERIMETER_PROFILES_FILE'],
 const envOf = (seed: SessionSeed): Record<string, string> => ({ ...accountEnv, ...profiles.envFor(seed.profile) });
 /** Папка Claude Code аккаунта сессии (транскрипты): профиль подменяет её своим env, иначе — окружение процесса, иначе ~/.claude. */
 const claudeConfigDir = (profile: string | undefined): string => profiles.envFor(profile)?.['CLAUDE_CONFIG_DIR'] ?? env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude');
+
+/** Окружение снаряда терминала: env процесса (PATH службы из юнита) + оболочка пользователя, если $SHELL не задан. */
+const loginShell = loginShellOf();
+const terminals = new TerminalManager({ env: () => ({ ...accountEnv, ...(accountEnv['SHELL'] === undefined && loginShell ? { SHELL: loginShell } : {}) }) });
+if (loginShell && !env['SHELL']) console.log(`[host] терминал: оболочка пользователя ${loginShell} (из /etc/passwd)`);
 
 /** Как поднять Claude Code сессии: параметры сессии + окружение процесса (аккаунт); resume — по claudeSessionId. */
 const launch = (seed: SessionSeed, resume: boolean): SdkSessionOptions => ({
@@ -78,6 +85,8 @@ const { host, driver, url } = await startEngineHost({
     // PERIMETER_PROJECTS_ROOT, что у хаба, иначе ~/projects — как defaultProjectsRoot хаба); смена корня через
     // storage.set хост не видит — сессия в шапке даёт точный диск её cwd
     diskRoot: () => env['PERIMETER_PROJECTS_ROOT'] ?? join(homedir(), 'projects'),
+    // терминал (Э3-2): снаряд — оболочка пользователя службы (PERIMETER_TERM_MODE: auto|pty|pipe, PERIMETER_TERM_IDLE_MS — читает TerminalManager)
+    terminals,
   },
 });
 driverRef = driver;

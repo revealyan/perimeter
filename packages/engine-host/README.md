@@ -3,7 +3,7 @@
 Половина supervisor'а v2, которая держит движки сессий. Хаб (`packages/hub`: сеть, реестр, журнал) — другой
 процесс: обновление и падение хаба сессий не обрывают (`docs/design/v2/scope-v1.md` §2).
 
-**Состояние — срез 1, шаги 4–7 (12.12), этап 2 Э2-6 (18.12), этап 3 Э3-1 (18.12):** в хосте настоящий движок — `SessionDriver`
+**Состояние — срез 1, шаги 4–7 (12.12), этап 2 Э2-6 (18.12), этап 3 Э3-1 (18.12), Э3-2 терминал (19.12):** в хосте настоящий движок — `SessionDriver`
 держит по `SessionEngine` (`@perimeter/engine`) на сессию и исполняет команды клиентов; проверено на настоящем Claude Code
 через подставной шлюз (`scripts/e2e-driver.ts`). Реестр хоста — на диске (`FileSeedStore`): после рестарта хоста сессии
 возвращаются остывшими и возрождаются по `claudeSessionId`. Хост и хаб умеют идти отдельными процессами
@@ -14,7 +14,10 @@
 Панели (`panels/`, Э3-1): файлы, git, порты, нагрузка машины — копия беты, `cmd:fs.list/read`, `cmd:git.status`,
 `cmd:net.ports`, `cmd:sys.stats` исполняет хост, форма и коды — беты (старому окну уровня 1 — без переделок); хост
 объявляет хабу возможность `panels`; проверено `panels.spec.ts` (9, настоящие сокеты и хаб) и `scripts/e2e-panels.ts`
-(двумя процессами, 18 проверок).
+(двумя процессами, 18 проверок). Терминал (Э3-2) — панель с потоком: `cmd:term.*` исполняет хост, кадры
+`event:term.output/exit` идут хабу записью `host.panel {client, frame}` вне потока сессий, подписчик — соединение
+клиента (`hub.command.client`), ушёл — `hub.detach`; проверено `panels-term.spec.ts` (8), `panels/terminal.spec.ts`
+(13, копия беты) и `scripts/e2e-terminal.ts` (двумя процессами, 17 проверок).
 Теплота — по памяти (`warmth.ts`): при нехватке гасятся спокойные по старшинству, занятые никогда. Своего релизного
 канала и установщика v2 ещё нет — юниты идут из исходников.
 
@@ -56,10 +59,11 @@ const hub = await startHub({ port: 8791, feedsDir: '<данные>/feeds', versi
 его место занимает подставной движок (`host.spec.ts`).
 
 ```
-npm test packages/engine-host   # на настоящих сокетах с настоящим хабом (panels.spec.ts — панели)
+npm test packages/engine-host   # на настоящих сокетах с настоящим хабом (panels.spec.ts — панели, panels-term.spec.ts — терминал)
 npx tsx packages/engine-host/scripts/e2e-driver.ts            # живая проверка: настоящий Claude Code через подставной шлюз
 npx tsx packages/engine-host/scripts/e2e-two-processes.ts     # то же двумя настоящими процессами: хост и хаб
 npx tsx packages/engine-host/scripts/e2e-panels.ts            # панели двумя процессами: файлы, git, порты, нагрузка — уровни 2 и 1
+npx tsx packages/engine-host/scripts/e2e-terminal.ts          # терминал двумя процессами: open/input/attach/exit/close, SIGTERM по PID
 ```
 
 ## Два процесса
@@ -114,6 +118,11 @@ driver.restore([{ id, cwd, claudeSessionId }]);                // известн
   (полный проход транскрипта). Сведения — `m`: состояние (`event:session.state`
   кадром потока), имя, модель, усилие, очередь. Состояния выводятся из семантики кадров, как в менеджере беты
   (`session/manager.ts`): `initializing → idle ⇄ working → waiting_permission`, `interrupted`, `dead`.
+- **Панели с потоком (Э3-2, терминал).** Команда панели приходит хосту с id соединения клиента (`hub.command.client`,
+  `CommandContext.client`) — это подписчик: `PanelService.sinkOf(client)` даёт sink на клиента, `cmd:term.open/attach`
+  подписывают его терминалу; `EngineHost.panel(client, frame)` шлёт кадры события хабу записью `host.panel`, хаб
+  маршрутизирует их тому соединению. `hub.detach` → `driver.detach(client)`, другое воплощение хаба (`hub.hello.hubId`) →
+  `detachAll`. Остановка/удаление сессии гасят её терминалы, `stop()` — все (`terminals.stopAll()`).
 - **Команды клиента** (хаб передаёт чужие ему команды хосту): `cmd:session.new`, `message.send`, `permission.respond`,
   `interrupt`, `session.settings` (модель, режим, усилие, окно; смена аккаунта — `UNSUPPORTED`), `session.context`,
   `session.wake` (`woken` | `alive`), `session.stop`, `session.rename`, `session.unqueue`, `session.delete`
@@ -193,11 +202,11 @@ driver: { …,
 `HANDLE_EXPIRED`, `SIZE_MISMATCH`, `SHA256_MISMATCH` (все — в `ERROR_CODES_V2`); право на все команды переноса — `admin`,
 как в бете. Чего нет: содержимого untracked-файлов (только список), задач/todos сессии (бета везёт их пакетом переезда
 `migrate.*`, не здесь), проверки дубля по `claudeSessionId` (повторный v1-импорт заведёт вторую сессию — как в бете).
-## Панели (`panels/`, этап 3, Э3-1)
+## Панели (`panels/`, этап 3, Э3-1 — файлы, git, порты, нагрузка; Э3-2 — терминал)
 
 Панели — операции на машине с папкой сессии, поэтому их исполняет хост, а не хаб: `packages/engine-host/src/panels/` —
-копия `packages/supervisor/src/panels/{fs,git,ports,paths,errors,textEncoding}.ts` беты со спеками (дублирование
-принято до этапа 4; терминал и браузер — Э3-2, Э3-3, здесь их нет). Корень путей — cwd сессии из её seed (`PanelService.
+копия `packages/supervisor/src/panels/{fs,git,ports,paths,errors,textEncoding,terminal}.ts` беты со спеками (дублирование
+принято до этапа 4; браузер — Э3-3, здесь его нет). Корень путей — cwd сессии из её seed (`PanelService.
 rootOf`: чужая сессия — `SESSION_NOT_FOUND`, без cwd — `NO_CWD`), всё пришедшее в кадре — относительно корня
 (синтаксический и realpath-конфайнмент `paths.ts`: `..`, абсолютные пути, симлинк наружу — `OUTSIDE_ROOT`).
 
@@ -209,15 +218,38 @@ rootOf`: чужая сессия — `SESSION_NOT_FOUND`, без cwd — `NO_CWD
 | `cmd:net.ports` | `{ ports: [{ port, host, process?, pid? }] }` — слушающие TCP машины хоста (Linux `ss -ltnpH` → `/proc/net/tcp`, Windows `netstat`/`tasklist`), только loopback и «все интерфейсы»; сессия в шапке не нужна | `ports.ts · listPorts` |
 | `cmd:sys.stats { sessionId? }` | `{ load1, cores, memTotal, memFree, uptimeSec, diskFree? }` — как в бете; диск — cwd сессии, без сессии — `diskRoot` (host-main: `PERIMETER_PROJECTS_ROOT`, иначе `~/projects` — как у хаба), иначе `process.cwd()` | `index.ts · machineStats`, `freeDiskBytes` |
 
+| `cmd:term.open { sessionId, cols, rows, cwd? }` | `{ termId, mode: pty|pipe, shell, cwd }` — снаряд в папке сессии (cwd — подпапка корня), подписчик — соединение клиента; данные — `event:term.output { termId, data }` / `event:term.exit { termId, code }` (seq 0, вне потока и журнала) только ему | `terminal.ts · TerminalManager.open` |
+| `cmd:term.attach { termId, sessionId? }` | `{ …term, scrollback }` — второй клиент/реконнект: всё, что было до подписки, дальше — тот же поток | `terminal.ts · attach` |
+| `cmd:term.list { sessionId? }` | `{ terms: [{ termId, shell, cwd, mode, alive, exitCode? }] }` — кроме закрываемых | `terminal.ts · list` |
+| `cmd:term.input { termId, data, sessionId? }` / `cmd:term.resize { termId, cols, rows }` / `cmd:term.close { termId }` | — (вышедшему — `TERM_EXITED`; чужой — `TERM_NOT_FOUND`; close убивает дерево, подписчикам — exit) | `terminal.ts` |
+
 `PanelError` драйвер превращает в отказ `{ ok: false, code, message }` с тем же кодом (`driver.ts · panel`), прочее —
-`INTERNAL`. Права — таблица протокола (`rightFor`: все панели — чтение), их проверяет хаб до хоста. Хост объявляет
-возможность `panels` в `host.attach.features` (`SessionDriver.features = ['session.transfer', 'panels']`), хаб — в
-ack на hello уровням 1 и 2, когда хост прислал (уровню 1 — после `ping`, `delegate-settings`; старое окно незнакомые
-строки игнорирует). Остановка хоста — `panels.stop()` (пока пусто — терминалов в хосте нет).
+`INTERNAL`. Права — таблица протокола (`rightFor`: панели Э3-1 — чтение, терминал — `admin`, §3.4), их проверяет хаб до
+хоста. Хост объявляет возможность `panels` в `host.attach.features` (`SessionDriver.features = ['session.transfer',
+'panels']`), хаб — в ack на hello уровням 1 и 2, когда хост прислал (уровню 1 — после `ping`, `delegate-settings`;
+старое окно незнакомые строки игнорирует). Остановка хоста — `panels.stop()` → `terminals.stopAll()` (гасит деревья
+процессов, ждёт выхода ≤ 3 с).
+
+**Терминал — панель с потоком (Э3-2).** Подписчик терминала — не сокет (как в бете), а соединение клиента хаба: хаб
+передаёт хосту команду с `hub.command.client` (`CommandContext.client`), `PanelService.sinkOf(client)` даёт `ClientSink`
+на клиента (по sink на клиента, несколько клиентов на одном терминале — каждый свой), кадры события хост шлёт хабу
+записью `host.panel {client, frame}` (`EngineHost.panel`, вне потока сессий и без номера источника), хаб маршрутизирует
+её соединению, пока оно живо (`Hub.panel`, медленному — вывод пропускается). Клиент ушёл — `hub.detach {client}` →
+`driver.detach(client)` → `terminals.unsubscribe(sink)` (терминал живёт, без подписчиков гасится по простою 12 ч,
+`PERIMETER_TERM_IDLE_MS`); хаб — другое воплощение (`hub.hello.hubId` сменился) — `detachAll`: id клиентов пошли заново.
+Канал оборван в момент ухода — хаб шлёт detach после переподключения (`hostlink.ts · flushDetach`).
+Бэкенды — беты: node-pty (optional, грузится лениво — из `node_modules` рядом с бандлом) → util-linux `script` → пайпы
+с дисциплиной линии. Оболочка — пользователь службы: у юнита нет `$SHELL`, `resolveShell` берёт login-шелл из
+`/etc/passwd` по uid (`loginShellOf`, host-main печатает его), PATH — службы; окружение снаряда — `TerminalManagerOptions.env`.
+node-pty в сборках: серверный lock — optional (установщик после `npm ci` делает `npm rebuild node-pty` при `make`,
+строки «собран — терминал с настоящим pty» / «не собрался — запасным путём», `status` — `packages_missing` gcc/make/python3);
+бандл приложения — обычная зависимость, `prepare-pack` ставит с `--ignore-scripts` (готовые сборки darwin/win32 едут
+в пакете, linux — pipe), чужие платформы и исходники убраны.
 
 ```ts
 driver: { …,
-  panels: new PanelService({ sessionCwd, ports, freeDisk, machine }),   // по умолчанию — свой, с cwd сессий драйвера; источники — для тестов
+  panels: new PanelService({ sessionCwd, ports, freeDisk, machine, terminals }),   // по умолчанию — свой, с cwd сессий драйвера; источники — для тестов
+  terminals: new TerminalManager({ backend: 'pipe', idleMs: 400, env: () => process.env }), // терминалы сервиса по умолчанию (тесты — pipe и короткий простой; host-main — env службы + SHELL из passwd)
   diskRoot: () => store,                                                 // где мерить диск cmd:sys.stats без сессии
 }
 ```
@@ -226,7 +258,13 @@ driver: { …,
 список/чтение/статус/порты/нагрузка, конфайнмент, чужая сессия, уровень 1 получает то же, `panels` в ack обоих
 уровней (и нет — когда хост без панелей), устройство с `read` читает / без — `UNAUTHORIZED`, свои источники и
 `stop()`; спеки копии — 41. Живой прогон двумя процессами (`scripts/e2e-panels.ts`, 18 проверок): `host-main.ts` +
-`hub-main.ts` во временных данных, клиент уровней 2 и 1. Пульт — `apps/web/README.md` («Панели»).
+`hub-main.ts` во временных данных, клиент уровней 2 и 1. Терминал: `panels-term.spec.ts` (8, настоящие сокеты и хаб,
+терминалы в pipe-режиме) — вывод только прикрепившему, attach со scrollback и дальше обоим, input/resize, close → exit
+и снаряд умер (pid из `echo $$`), клиент отключился → `hub.detach` → отписан (оставшийся без подписчиков гасится по
+простою), уровень 1 — те же кадры, `TERM_NOT_FOUND`/`TERM_EXITED`/`NO_CWD`, устройство без `admin` — `UNAUTHORIZED`
+(с ним — терминал по ключу), другое воплощение хаба → `detachAll`, остановка хоста гасит снаряды; `panels/terminal.spec.ts`
+(13, копия беты + оболочка из passwd); `scripts/e2e-terminal.ts` (двумя процессами, 17 проверок, настоящий pty, оболочка
+службы из `/etc/passwd`). Пульт — `apps/web/README.md` («Панели», «Терминал»).
 
 ## Теплота по памяти (`warmth.ts`, `weight.ts`)
 

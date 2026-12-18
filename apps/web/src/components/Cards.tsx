@@ -1,7 +1,8 @@
 // Колонка карточек: изменения, терминал, приложение, контекст, файлы, браузер, задачи, журнал. Карточку можно
 // убрать, свернуть (клик по заголовку), переставить (перетащить за заголовок), добавить в палитре.
-// Живой режим (Э3-1): «Файлы», «Изменения», «Приложение» — на данных хоста движков (LiveCards.tsx); остальные пока
-// на подставных — помечены маленькой подписью в шапке и в палитре.
+// Живой режим (Э3-1, Э3-2): «Файлы», «Изменения», «Приложение», «Терминал» — на данных хоста движков (LiveCards.tsx,
+// LiveTermCard.tsx); остальные пока на подставных — помечены маленькой подписью в шапке и в палитре. «Терминал» в набор
+// по умолчанию не входит (тянет xterm при открытии) — из палитры.
 import { useRef, useState, type ReactNode } from 'react';
 import { DIFF } from '../data/sessions';
 import type { Card, CardKind } from '../data/types';
@@ -10,9 +11,10 @@ import { useConsole } from '../app/Console';
 import { Icon, type IconName } from './Icon';
 import { DiffBlock } from './Feed';
 import { LiveAppCard, LiveDiffCard, LiveFilesCard } from './LiveCards';
+import { LiveTermCard } from './LiveTermCard';
 
-/** Карточки на живых данных (Э3-1); остальные в живом режиме — подставные. */
-export const LIVE_CARD_KINDS: readonly CardKind[] = ['file', 'diff', 'app'];
+/** Карточки на живых данных (Э3-1, Э3-2); остальные в живом режиме — подставные. */
+export const LIVE_CARD_KINDS: readonly CardKind[] = ['file', 'diff', 'app', 'term'];
 export const isLiveCard = (k: CardKind): boolean => (LIVE_CARD_KINDS as readonly string[]).includes(k);
 
 const META: Record<CardKind, { icon: IconName; title: string; meta?: string }> = {
@@ -32,7 +34,7 @@ const PALETTE: Array<[CardKind, string, string | null]> = [
   ['app', 'Приложение', null], ['tasks', 'Задачи', 'план сессии'], ['spark', 'Контекст', null], ['info', 'Журнал', 'лог приложения'],
 ];
 /** Живой режим: что показывает живая карточка (у подставных — «подставные данные»). */
-const LIVE_NOTES: Partial<Record<CardKind, string>> = { file: 'папка сессии', diff: 'git папки', app: 'порты машины' };
+const LIVE_NOTES: Partial<Record<CardKind, string>> = { file: 'папка сессии', diff: 'git папки', app: 'порты машины', term: 'оболочка на сервере' };
 
 /** Подпись пункта палитры: подставный режим — заметка макета; живой — у живых карточек что показывает, у подставных «подставные данные». */
 export function paletteNote(kind: CardKind, note: string | null, live: boolean): string | null {
@@ -142,12 +144,13 @@ function Body({ kind }: { kind: CardKind }) {
   }
 }
 
-/** Тело живой карточки (Э3-1): данные — команды панелей хоста; сессия не открыта (нет active) — карточке нечего показать. */
+/** Тело живой карточки (Э3-1, Э3-2): данные — команды панелей хоста; сессия не открыта (нет active) — карточке нечего показать. */
 function LiveBody({ kind }: { kind: CardKind }) {
   switch (kind) {
     case 'file': return <LiveFilesCard />;
     case 'diff': return <LiveDiffCard />;
     case 'app': return <LiveAppCard />;
+    case 'term': return <LiveTermCard />;
     default: return null;
   }
 }

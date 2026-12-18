@@ -39,7 +39,9 @@ curl -fsSL https://raw.githubusercontent.com/revealyan/perimeter/main/deploy/v2/
 
 `install.sh` берёт новейший релиз канала (`v2.*`, GitHub pre-release) и его `SHA256SUMS`, сверяет архив и запускает
 установщик из релиза (`perimeter-v2-server.sh install`). Дальше сервер качает сам: Node с nodejs.org (sha-256
-закреплён в релизе), Claude Code через `npm ci` по lock-файлу релиза (integrity из репозитория), Caddy с github.com
+закреплён в релизе), Claude Code через `npm ci` по lock-файлу релиза (integrity из репозитория) и node-pty (Э3-2,
+терминал: optional — без gcc/make/python3 не собрался, `npm ci` проходит, журнал «запасным путём»; `status` показывает
+`packages_missing`), Caddy с github.com
 (sha-256 из описания актива и sha-512 из подписанного файла сумм). Аргументы: `--domain` (без него — только
 ssh-туннель), `--user` (под root; по умолчанию `perimeter`), `--env-file` (окружение аккаунта Claude →
 `data/account.env`, 0600), `--auto-update` (таймер обновлений), `--tag` (конкретный релиз).
@@ -88,7 +90,9 @@ Node убираются.
 
 Вариант для приложения (`--app`, зовёт `apps/desktop/scripts/prepare-pack.mjs` в `apps/desktop/resources/v2` →
 `<resources>/v2`): только `hub.mjs`, `host.mjs`, `package.json`, `package-lock.json`, `manifest.json`; `npm ci --omit=dev
---omit=optional` ставит туда один JS Agent SDK (5 МБ) — без платформенного CLI: на своём компьютере хост запускает `claude`
+--omit=optional --ignore-scripts` ставит туда JS Agent SDK (5 МБ) и node-pty (Э3-2: готовые сборки darwin/win32 едут в пакете,
+без install-скрипта — на машине без инструментов сборки не падает; чужие платформы и исходники убраны, ~0,5 МБ на mac,
+~58 МБ на Windows) — без платформенного CLI: на своём компьютере хост запускает `claude`
 пользователя из PATH (`packages/engine/src/session/claude-cli.ts`: `PERIMETER_CLI_PATH` → `PERIMETER_CLAUDE_BIN` →
 платформенный пакет рядом с бандлом → PATH → `~/.local/bin`; нет — сессия падает с внятной ошибкой старта).
 

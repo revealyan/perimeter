@@ -13,7 +13,8 @@
 # Под root — системные службы с User=<пользователь> (нет такого — создаётся); не под root — службы systemd самого
 # пользователя (переживают выход из ssh с linger). Root службой не бывает.
 # Раскладка у пользователя службы, ~/.perimeter-v2/:
-#   app/<версия>/  hub.mjs host.mjs pair.mjs update.mjs, package.json + node_modules (Claude Code — npm ci),
+#   app/<версия>/  hub.mjs host.mjs pair.mjs update.mjs, package.json + node_modules (Claude Code и node-pty — npm ci;
+#                  node-pty без gcc/make/python3 не собрался — терминал запасным путём),
 #                  node → ../../runtime/node-v<N>-linux-<arch>, web/ (пульт), perimeter-v2-server.sh
 #   runtime/       свой Node с nodejs.org (sha256 закреплён в релизе)
 #   caddy/         обратный прокси (официальный релиз, две контрольные суммы)
@@ -430,6 +431,15 @@ cmd_status() {
   log "profiles=$("$(any_node || true)" -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(Array.isArray(r.profiles)?r.profiles.length:0)}catch{console.log(0)}' "$BASE/data/profiles.json" 2>/dev/null || echo 0)"
   if [ -f "$UNIT_DIR/$U_UPDATE.timer" ]; then log "autoupdate=on"; else log "autoupdate=off"; fi
   if [ "$MODE" = user ]; then log "linger=$(loginctl show-user "$SVC" -p Linger --value 2>/dev/null || echo unknown)"; fi
+  # системные пакеты полного функционала: git — клон проектов, gcc/make/python3 — сборка node-pty (терминал с настоящим pty)
+  missing=
+  pkgcheck() { command -v "$2" >/dev/null 2>&1 || missing="$missing $1"; }
+  pkgcheck git git
+  pkgcheck gcc gcc
+  pkgcheck make make
+  pkgcheck python3 python3
+  log "packages_missing=${missing# }"
+  if command -v apt-get >/dev/null 2>&1; then log "pkg_manager=apt"; else log "pkg_manager=none"; fi
   out=$(hello "$(any_node || true)" "$HUB_PORT" || true)
   log "running=$(printf '%s\n' "$out" | sed -n 1p)"
   log "busy=$(printf '%s\n' "$out" | sed -n 2p)"
@@ -471,13 +481,22 @@ cmd_prepare() {
     cp -R "$stage/web" "$dir.tmp/web"
     chmod 755 "$dir.tmp/perimeter-v2-server.sh"
     ln -s "../../runtime/$rt" "$dir.tmp/node"
-    log "Claude Code: npm ci (около 340 МБ, качает сервер)…"
+    log "Claude Code и node-pty: npm ci (около 340 МБ, качает сервер)…"
     if ! (cd "$dir.tmp" && PATH="$node_dir/bin:$PATH" "$node_dir/bin/npm" ci --omit=dev --no-audit --no-fund --loglevel=error </dev/null 2>&1); then
       rm -rf "$dir.tmp"; fail "npm ci не прошёл"
     fi
     cc=$dir.tmp/node_modules/@anthropic-ai/claude-agent-sdk-linux-$ARCH/claude
     [ -x "$cc" ] || { rm -rf "$dir.tmp"; fail "Claude Code для linux-$ARCH не поставился (нет $cc)"; }
     log "Claude Code $(timeout 30 "$cc" --version </dev/null 2>/dev/null | head -n 1 || echo '?')"
+    # node-pty — optional: без gcc/make/python3 его install-скрипт не собрался, npm ci прошёл мимо — терминал запасным путём
+    # (util-linux script или pipe); сборка есть, но модуля нет (gyp споткнулся) и make в системе — повторяем сборку
+    pty=$dir.tmp/node_modules/node-pty/build/Release/pty.node
+    if [ ! -f "$pty" ] && [ -d "$dir.tmp/node_modules/node-pty" ] && command -v make >/dev/null 2>&1; then
+      (cd "$dir.tmp" && PATH="$node_dir/bin:$PATH" "$node_dir/bin/npm" rebuild node-pty --loglevel=error </dev/null 2>&1) || true
+    fi
+    if [ -f "$pty" ]; then log "node-pty собран — терминал с настоящим pty"
+    else log "node-pty не собрался (нужны gcc, make, python3) — терминал пойдёт запасным путём"
+    fi
     printf '%s\n' "$VERSION" >"$dir.tmp/.ok"
     mv "$dir.tmp" "$dir"
     log "версия $VERSION разложена"
