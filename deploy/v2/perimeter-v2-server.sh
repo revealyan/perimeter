@@ -723,21 +723,21 @@ account_restart() {
 }
 
 account_add() {
-  name=${1:-}; envfile=${2:-}; modelfile=${3:--}; desc=${4:-}
+  pname=${1:-}; envfile=${2:-}; modelfile=${3:--}; desc=${4:-}
   setup "${5:-}"
   ver=$(readlink "$BASE/current" 2>/dev/null || true); ver=${ver#app/}
   [ -n "$ver" ] || fail "Perimeter v2 здесь не установлен — сначала install"
-  echo "$name" | grep -Eq '^[a-z0-9][a-z0-9_-]{0,39}$' || fail "имя профиля — слаг из латиницы, цифр, - и _ (до 40 знаков): $name"
+  echo "$pname" | grep -Eq '^[a-z0-9][a-z0-9_-]{0,39}$' || fail "имя профиля — слаг из латиницы, цифр, - и _ (до 40 знаков): $pname"
   [ -f "$envfile" ] || fail "файла окружения аккаунта нет: $envfile"
   if [ "$modelfile" != - ]; then [ -f "$modelfile" ] || fail "файла моделей нет: $modelfile"; json_ok "$modelfile" || fail "файл моделей — не JSON: $modelfile"; fi
   account_busy_guard
   lock
   mkdir -p "$BASE/data/profiles"; chmod 700 "$BASE/data/profiles"
-  install -m 600 "$envfile" "$BASE/data/profiles/$name.env"
-  if [ "$modelfile" != - ]; then install -m 644 "$modelfile" "$BASE/data/profiles/$name.models.json"; else rm -f "$BASE/data/profiles/$name.models.json"; fi
+  install -m 600 "$envfile" "$BASE/data/profiles/$pname.env"
+  if [ "$modelfile" != - ]; then install -m 644 "$modelfile" "$BASE/data/profiles/$pname.models.json"; else rm -f "$BASE/data/profiles/$pname.models.json"; fi
   chown -R "$SVC:" "$BASE/data/profiles" 2>/dev/null || true
   # реестр — без секретов: имя, описание, модель по умолчанию и модели (из файла моделей)
-  "$(any_node || true)" - "$BASE/data/profiles.json" "$name" "$desc" "$BASE/data/profiles/$name.models.json" <<'NODE' || fail "не получилось записать реестр профилей"
+  "$(any_node || true)" - "$BASE/data/profiles.json" "$pname" "$desc" "$BASE/data/profiles/$pname.models.json" <<'NODE' || fail "не получилось записать реестр профилей"
 const [,, file, name, desc, modelsFile] = process.argv;
 const fs = require('fs');
 let reg = { profiles: [] };
@@ -763,18 +763,18 @@ NODE
   domain=$(domain_current); domain=${domain:--}
   write_units "$ver" "$domain" -
   account_restart
-  log "готово: профиль «$name» на сервере — сессии с ним заведутся"
+  log "готово: профиль «$pname» на сервере — сессии с ним заведутся"
 }
 
 account_remove() {
-  name=${1:-}
+  pname=${1:-}
   setup "${2:-}"
-  [ -n "$name" ] || fail "account remove <имя профиля>"
+  [ -n "$pname" ] || fail "account remove <имя профиля>"
   account_busy_guard
   lock
-  rm -f "$BASE/data/profiles/$name.env" "$BASE/data/profiles/$name.models.json"
+  rm -f "$BASE/data/profiles/$pname.env" "$BASE/data/profiles/$pname.models.json"
   if [ -f "$BASE/data/profiles.json" ]; then
-    "$(any_node || true)" - "$BASE/data/profiles.json" "$name" <<'NODE' || fail "не получилось поправить реестр профилей"
+    "$(any_node || true)" - "$BASE/data/profiles.json" "$pname" <<'NODE' || fail "не получилось поправить реестр профилей"
 const [,, file, name] = process.argv;
 const fs = require('fs');
 const reg = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -788,7 +788,7 @@ NODE
   domain=$(domain_current); domain=${domain:--}
   write_units "$(readlink "$BASE/current" 2>/dev/null | sed 's|^app/||')" "$domain" -
   account_restart
-  log "готово: профиль «$name» убран с сервера (сессии с ним больше не заводятся)"
+  log "готово: профиль «$pname» убран с сервера (сессии с ним больше не заводятся)"
 }
 
 account_list() {
