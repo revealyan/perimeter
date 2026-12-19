@@ -18,6 +18,10 @@
 // Терминал (Э3-2) — панель с потоком: cmd:term.* приходят с id соединения клиента (hub.command.client) — это подписчик
 // (PanelService.sinkOf), кадры event:term.output/exit уходят хабу записью host.panel (EngineHost.panel), клиент ушёл
 // (hub.detach) — отписывается; остановка/удаление сессии и остановка хоста гасят её терминалы.
+// Удалённый браузер (Э3-3) — та же схема (panels/rbrowser.ts, копия беты): cmd:rb.* с подписчиком, кадры event:rb.frame/
+// state/exit записью host.panel (кадр по подтверждению — reliable: медленному клиенту хаб его не пропускает); браузер —
+// свойство машины, сессия не нужна; без подписчиков гасится по простою (политика беты), остановка хоста — все.
+// Возможность `rb` хост объявляет, только когда браузер найден (findChromium при подключении хаба).
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -29,7 +33,7 @@ import {
 } from '@perimeter/engine';
 import { FEED_QUEUE_TEXT_MAX, TRANSFER_CHUNK_MAX, type EffortLevel, type ExportMeta, type HostPanelEvent, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { EngineHost, type CommandContext, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
-import { PanelError, PanelService, type ClientSink, type PanelCmd, type TerminalManager } from './panels/index.js';
+import { findChromium, PanelError, PanelService, type ClientSink, type PanelCmd, type RemoteBrowserManager, type TerminalManager } from './panels/index.js';
 import { Refusal } from './refusal.js';
 import type { SeedStore } from './registry.js';
 import { Transfers, decodeChunk, readTranscriptWhole } from './transfer.js';
@@ -102,6 +106,17 @@ export interface SessionDriverOptions {
    */
   terminals?: TerminalManager;
   /**
+   * Удалённый браузер (Э3-3) для сервиса панелей по умолчанию: нет — браузера на хосте нет (cmd:rb.* → RB_UNAVAILABLE,
+   * возможность `rb` не объявляется). host-main даёт менеджер с профилем PERIMETER_RB_PROFILE (иначе <данные>/rb-profile,
+   * «temp» — временный); тесты — с настоящим Chromium или фейковым CDP.
+   */
+  rbrowser?: RemoteBrowserManager;
+  /**
+   * Найден ли браузер на машине (findChromium) — по этому хост объявляет возможность `rb` при подключении хаба.
+   * По умолчанию настоящий поиск (PERIMETER_CHROMIUM → PATH → стандартные места); тесты подставляют.
+   */
+  rbAvailable?: () => boolean;
+  /**
    * Где мерить свободное место в cmd:sys.stats, когда в кадре нет сессии с cwd: корень хранилища проектов (host-main
    * читает PERIMETER_PROJECTS_ROOT, как хаб); нет — рабочая папка процесса хоста.
    */
@@ -156,8 +171,10 @@ const isBusy = (st: SessionState | undefined): boolean => st === 'working' || st
 const isCalmState = (st: SessionState | undefined): boolean => st === 'idle' || st === 'interrupted' || st === 'error';
 const needsOf = (req: { toolName: string; questions?: Array<{ question: string }> }): string =>
   Array.isArray(req.questions) && req.questions[0] ? req.questions[0].question : `разрешение: ${req.toolName}`;
-/** Возможность хоста в host.attach.features (и в ack на hello хаба): панели — файлы, git, порты, нагрузка. */
+/** Возможность хоста в host.attach.features (и в ack на hello хаба): панели — файлы, git, порты, нагрузка, терминал. */
 export const PANELS_FEATURE = 'panels';
+/** Возможность хоста: удалённый браузер (Э3-3) — объявляется, только когда на машине найден Chromium (findChromium). */
+export const RB_FEATURE = 'rb';
 
 /** Сводка из того, что хост знает о сессии (слова хоста: реестр хаба — зеркало). */
 function summaryOf(seed: SessionSeed, state: SessionState): SessionSummaryWithQueueV2 {
@@ -182,13 +199,11 @@ function summaryOf(seed: SessionSeed, state: SessionState): SessionSummaryWithQu
 }
 
 export class SessionDriver implements EngineDriver {
-  /** возможности уровня 2, которые хост объявит хабу (ack на hello): перенос сессий (v1 и кусками), панели (файлы, git, порты) */
-  readonly features: readonly string[] = ['session.transfer', PANELS_FEATURE];
   private host: EngineHost | null = null;
   private readonly sessions = new Map<string, Live>();
   /** ручки переносов: файлы экспорта и растущие файлы импорта */
   private readonly transfers: Transfers;
-  /** панели: файлы, git, порты, нагрузка — корень путей cwd сессии из её seed (null — сессии нет) */
+  /** панели: файлы, git, порты, нагрузка, терминал, браузер — корень путей cwd сессии из её seed (null — сессии нет) */
   private readonly panels: PanelService;
 
   constructor(private readonly o: SessionDriverOptions) {
@@ -198,14 +213,27 @@ export class SessionDriver implements EngineDriver {
       ...(o.git !== undefined ? { git: o.git } : {}),
       log: (l) => this.o.log?.(l),
     });
-    this.panels = o.panels ?? new PanelService({ sessionCwd: (id) => { const s = this.sessions.get(id); return s ? s.seed.cwd : null; }, ...(o.terminals ? { terminals: o.terminals } : {}) });
+    this.panels = o.panels ?? new PanelService({
+      sessionCwd: (id) => { const s = this.sessions.get(id); return s ? s.seed.cwd : null; },
+      ...(o.terminals ? { terminals: o.terminals } : {}),
+      ...(o.rbrowser ? { rbrowser: o.rbrowser } : {}),
+    });
+  }
+
+  /**
+   * Возможности уровня 2, которые хост объявит хабу (host.attach.features → ack на hello): перенос сессий (v1 и
+   * кусками), панели (файлы, git, порты, терминал) и — когда на машине найден браузер — удалённый браузер. Считается
+   * при каждом обращении: хаб переподключился после установки Chromium — увидит `rb` без перезапуска хоста.
+   */
+  get features(): readonly string[] {
+    return ['session.transfer', PANELS_FEATURE, ...(this.panels.rbrowser !== undefined && (this.o.rbAvailable ?? (() => findChromium() !== null))() ? [RB_FEATURE] : [])];
   }
 
   /** Хост, в который драйвер кладёт поток: вызывается после создания EngineHost с этим драйвером. */
   attach(host: EngineHost): void {
     this.host = host;
-    // кадры терминалов — подписчику через хаб (host.panel {client, frame}): JSON из terminal.ts → запись канала
-    this.panels.route((client, raw) => { let frame: HostPanelEvent | null = null; try { frame = JSON.parse(raw) as HostPanelEvent; } catch { /* не бывает: кадр собирает terminal.ts */ } if (frame) host.panel(client, frame); });
+    // кадры терминалов и браузера — подписчику через хаб (host.panel {client, frame}): JSON из terminal.ts / rbrowser.ts → запись канала
+    this.panels.route((client, raw, _kind, reliable) => { let frame: HostPanelEvent | null = null; try { frame = JSON.parse(raw) as HostPanelEvent; } catch { /* не бывает: кадр собирает terminal.ts */ } if (frame) host.panel(client, frame, reliable); });
     this.armWarmth();
   }
 
@@ -284,7 +312,7 @@ export class SessionDriver implements EngineDriver {
     );
   }
 
-  /** Хост останавливается: погасить движки (висящие карточки харнес гасит с отказом сам), убрать файлы переносов, остановить панели (терминалы). */
+  /** Хост останавливается: погасить движки (висящие карточки харнес гасит с отказом сам), убрать файлы переносов, остановить панели (терминалы, браузеры). */
   async stop(): Promise<void> {
     this.warmthOn = false;
     if (this.warmthTimer !== null) { clearTimeout(this.warmthTimer); this.warmthTimer = null; }
@@ -297,7 +325,7 @@ export class SessionDriver implements EngineDriver {
     await this.panels.stop();
   }
 
-  /** Клиент хаба ушёл (hub.detach): отписать от всех терминалов — они живут дальше. */
+  /** Клиент хаба ушёл (hub.detach): отписать от всех терминалов и браузеров — они живут дальше. */
   detach(client: string): void { this.panels.detach(client); }
 
   /** Хаб — другое воплощение: прежних клиентов нет, отписать всех. */
@@ -417,6 +445,19 @@ export class SessionDriver implements EngineDriver {
         if (!client) throw new Refusal('BAD_REQUEST', 'команды терминала идут от клиента: хаб не прислал id соединения');
         return this.panel(f, this.panels.sinkOf(client));
       }
+      // удалённый браузер (Э3-3): подписчик — то же соединение клиента (кадры event:rb.frame/state/exit — ему)
+      case 'cmd:rb.open':
+      case 'cmd:rb.list':
+      case 'cmd:rb.attach':
+      case 'cmd:rb.ack':
+      case 'cmd:rb.navigate':
+      case 'cmd:rb.input':
+      case 'cmd:rb.resize':
+      case 'cmd:rb.close': {
+        const client = ctx?.client;
+        if (!client) throw new Refusal('BAD_REQUEST', 'команды браузера идут от клиента: хаб не прислал id соединения');
+        return this.panel(f, this.panels.sinkOf(client));
+      }
       // нагрузка машины: сессия в шапке — диск там, где её cwd; без сессии — корень хранилища или рабочая папка хоста
       case 'cmd:sys.stats': return this.panels.stats(this.diskRootOf(id));
       default:
@@ -426,7 +467,7 @@ export class SessionDriver implements EngineDriver {
 
   /**
    * Команда панели: PanelError → Refusal с тем же кодом (клиенту — err с ним, как в бете); прочее — INTERNAL (command).
-   * subscriber — подписчик потока терминала (sink клиента) для cmd:term.open/attach. Терминал открывался, а клиент за
+   * subscriber — подписчик потока терминала и браузера (sink клиента) для cmd:term.open/attach и cmd:rb.*. Терминал открывался, а клиент за
    * это время ушёл (hub.detach уже прошёл) — отписать закрывшийся sink, как бета делала в finally по закрытому сокету.
    */
   private async panel(f: Record<string, unknown>, subscriber?: ClientSink): Promise<unknown> {
@@ -438,7 +479,8 @@ export class SessionDriver implements EngineDriver {
       if (err instanceof PanelError) throw new Refusal(err.code, err.message);
       throw err;
     } finally {
-      if (subscriber?.closed) this.panels.terminals.unsubscribe(subscriber);
+      // браузер открывался, а клиент за это время ушёл (hub.detach уже прошёл) — отписать закрывшийся sink, как терминал
+      if (subscriber?.closed) { this.panels.terminals.unsubscribe(subscriber); this.panels.rbrowser?.unsubscribe(subscriber); }
     }
   }
 

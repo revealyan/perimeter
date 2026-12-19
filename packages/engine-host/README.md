@@ -202,11 +202,11 @@ driver: { …,
 `HANDLE_EXPIRED`, `SIZE_MISMATCH`, `SHA256_MISMATCH` (все — в `ERROR_CODES_V2`); право на все команды переноса — `admin`,
 как в бете. Чего нет: содержимого untracked-файлов (только список), задач/todos сессии (бета везёт их пакетом переезда
 `migrate.*`, не здесь), проверки дубля по `claudeSessionId` (повторный v1-импорт заведёт вторую сессию — как в бете).
-## Панели (`panels/`, этап 3, Э3-1 — файлы, git, порты, нагрузка; Э3-2 — терминал)
+## Панели (`panels/`, этап 3, Э3-1 — файлы, git, порты, нагрузка; Э3-2 — терминал; Э3-3 — удалённый браузер)
 
 Панели — операции на машине с папкой сессии, поэтому их исполняет хост, а не хаб: `packages/engine-host/src/panels/` —
-копия `packages/supervisor/src/panels/{fs,git,ports,paths,errors,textEncoding,terminal}.ts` беты со спеками (дублирование
-принято до этапа 4; браузер — Э3-3, здесь его нет). Корень путей — cwd сессии из её seed (`PanelService.
+копия `packages/supervisor/src/panels/{fs,git,ports,paths,errors,textEncoding,terminal,rbrowser,fake-cdp}.ts` беты со
+спеками (дублирование принято до этапа 4). Корень путей — cwd сессии из её seed (`PanelService.
 rootOf`: чужая сессия — `SESSION_NOT_FOUND`, без cwd — `NO_CWD`), всё пришедшее в кадре — относительно корня
 (синтаксический и realpath-конфайнмент `paths.ts`: `..`, абсолютные пути, симлинк наружу — `OUTSIDE_ROOT`).
 
@@ -222,6 +222,11 @@ rootOf`: чужая сессия — `SESSION_NOT_FOUND`, без cwd — `NO_CWD
 | `cmd:term.attach { termId, sessionId? }` | `{ …term, scrollback }` — второй клиент/реконнект: всё, что было до подписки, дальше — тот же поток | `terminal.ts · attach` |
 | `cmd:term.list { sessionId? }` | `{ terms: [{ termId, shell, cwd, mode, alive, exitCode? }] }` — кроме закрываемых | `terminal.ts · list` |
 | `cmd:term.input { termId, data, sessionId? }` / `cmd:term.resize { termId, cols, rows }` / `cmd:term.close { termId }` | — (вышедшему — `TERM_EXITED`; чужой — `TERM_NOT_FOUND`; close убивает дерево, подписчикам — exit) | `terminal.ts` |
+| `cmd:rb.open { url?, width, height, quality?, ackFrames? }` | `{ rbId, url, title }` — вкладка Chromium на машине хоста (браузер — свойство машины, сессия не нужна), подписчик — соединение клиента; кадры `event:rb.frame { rbId, data: JPEG base64, width, height }` / `event:rb.state` / `event:rb.exit` (seq 0, вне потока и журнала) только ему и другим подписчикам | `rbrowser.ts · open` |
+| `cmd:rb.list` | `{ browsers: [{ rbId, url, title, width, height }] }` — кроме закрываемых | `rbrowser.ts · list` |
+| `cmd:rb.attach { rbId, ackFrames? }` | `{ rbId, url, title }` — второй клиент/реконнект: последний кадр сразу, дальше — тот же поток | `rbrowser.ts · attach` |
+| `cmd:rb.ack { rbId }` | — (кадр показан: отпускает следующий — подписка с `ackFrames`; ответ хабу пустой, в бете ответа не было) | `rbrowser.ts · frameAck` |
+| `cmd:rb.navigate { rbId, url? \| action?: back/forward/reload/stop }` / `cmd:rb.input { rbId, input }` (мышь/клавиши/скролл/вставка — `rbInputSchema`) / `cmd:rb.resize { rbId, width, height }` / `cmd:rb.close { rbId }` | — (чужой — `RB_NOT_FOUND`; `javascript:`/`data:`/`file:` — `RB_BAD_URL`; лимит вкладок — `RB_LIMIT`; close последней гасит процесс браузера, подписчикам — exit) | `rbrowser.ts` |
 
 `PanelError` драйвер превращает в отказ `{ ok: false, code, message }` с тем же кодом (`driver.ts · panel`), прочее —
 `INTERNAL`. Права — таблица протокола (`rightFor`: панели Э3-1 — чтение, терминал — `admin`, §3.4), их проверяет хаб до
@@ -248,11 +253,35 @@ node-pty в сборках: серверный lock — optional (установ
 
 ```ts
 driver: { …,
-  panels: new PanelService({ sessionCwd, ports, freeDisk, machine, terminals }),   // по умолчанию — свой, с cwd сессий драйвера; источники — для тестов
+  panels: new PanelService({ sessionCwd, ports, freeDisk, machine, terminals, rbrowser }),   // по умолчанию — свой, с cwd сессий драйвера; источники — для тестов
   terminals: new TerminalManager({ backend: 'pipe', idleMs: 400, env: () => process.env }), // терминалы сервиса по умолчанию (тесты — pipe и короткий простой; host-main — env службы + SHELL из passwd)
+  rbrowser: new RemoteBrowserManager({ launcher: chromiumLauncher(undefined, { profileDir }) }), // браузер (Э3-3); нет опции — браузера на хосте нет: cmd:rb.* → RB_UNAVAILABLE, `rb` не объявляется
+  rbAvailable: () => findChromium() !== null,                             // найден ли браузер — по этому объявляется `rb` (по умолчанию так; тесты подставляют)
   diskRoot: () => store,                                                 // где мерить диск cmd:sys.stats без сессии
 }
 ```
+
+**Удалённый браузер (Э3-3)** — `rbrowser.ts`, копия беты: один процесс Chromium на хост (ленивый старт, браузер ищется
+при каждом запуске — поставили позже, перезапуск службы не нужен), каждый браузер — вкладка (target), ни одной вкладки —
+процесс гасится; CDP-ретрансляция: картинка — кадры JPEG (`Page.startScreencast`), ввод — `Input.*`. Экран: Linux с Xvfb —
+обычный Chromium с окном на виртуальном экране (сайты за Cloudflare не принимают headless за человека; `PERIMETER_CHROMIUM_DISPLAY`
+auto|xvfb|headless), без Xvfb и на Windows/mac — headless; Xvfb поднимает сам хост (свободный номер :99–:199) и гасит вместе с
+браузером, при выходе процесса хоста — все экраны синхронно (сирот не остаётся, `panels/xvfb-exit.spec.ts`). Подписчик —
+соединение клиента хаба (тот же `ClientSink`, `send(raw, kind, reliable?)`), кадры уходят хабу записью `host.panel {client,
+frame, reliable?}`: кадр по подтверждению (`ackFrames: true` — подписка пульта) хаб медленному клиенту не пропускает
+(`RB_BACKPRESSURE_BYTES` 2 МБ, как в бете), обычный кадр выше порога пропускается, state/exit — всегда. Политика закрытия —
+беты: только `close`, простой без подписчиков (`PERIMETER_RB_IDLE_MS`, по умолчанию 30 мин), падение браузера, остановка хоста
+(«честное закрытие» scope-v1 §5 не вводил: браузер переживает уход карточки/реконнект — это и есть смысл профиля на сервере).
+Профиль: `PERIMETER_RB_PROFILE` (host-main: иначе `<данные>/rb-profile` — профиль беты `~/.perimeter/rb-profile` не трогается),
+«temp» — временный в `tmpdir()` (убирается по exit браузера; остатки прошлых запусков — `sweepTmpProfiles()` при старте хоста,
+живые не трогает). Возможность `rb` хост объявляет хабу (`SessionDriver.features` — считается при каждом обращении: хаб
+переподключился после установки Chromium — увидит без перезапуска хоста), только когда `findChromium()` нашёл браузер; без
+браузера — `cmd:rb.*` → `RB_UNAVAILABLE` (код — `PanelError` беты, как `TERM_*`: в `ERROR_CODES_V2` панельные коды не
+складывали). Отличия копии от беты: `stopAll()` дожидается выхода процесса браузера (≤ 3 с) — иначе процесс хоста (SIGTERM,
+конец воркера тестов) завершался раньше `cleanup()`, и временный профиль оставался в tmp (та самая беда 30.11); при неудачном
+запуске (`fail`: нет файла, sandbox, библиотеки) временный профиль убирается (в бете `exit` не приходит — оставался пустой
+`cc-rb-*`); фейковый CDP отвечает на `Browser.close` выходом. Права — `rb.*` → `admin` (§3.4). Установщик v2: `status` →
+`packages_missing` с `xvfb`/`chromium` (`deploy/v2/README.md`).
 
 Проверено: `panels.spec.ts` (9, настоящие сокеты, настоящий хаб, подставная фабрика; папка сессии с настоящим git) —
 список/чтение/статус/порты/нагрузка, конфайнмент, чужая сессия, уровень 1 получает то же, `panels` в ack обоих
@@ -264,7 +293,16 @@ driver: { …,
 простою), уровень 1 — те же кадры, `TERM_NOT_FOUND`/`TERM_EXITED`/`NO_CWD`, устройство без `admin` — `UNAUTHORIZED`
 (с ним — терминал по ключу), другое воплощение хаба → `detachAll`, остановка хоста гасит снаряды; `panels/terminal.spec.ts`
 (13, копия беты + оболочка из passwd); `scripts/e2e-terminal.ts` (двумя процессами, 17 проверок, настоящий pty, оболочка
-службы из `/etc/passwd`). Пульт — `apps/web/README.md` («Панели», «Терминал»).
+службы из `/etc/passwd`). Браузер: `panels-rb.spec.ts` (12: **настоящий Chromium этой машины под Xvfb** через настоящий хаб —
+кадры только открывшему, seq 0 вне журнала; navigate на http-заглушку → state и кадр изменился; клик по центру нажимает кнопку,
+поле и печать доходят — видно по адресу страницы; кадры по подтверждению: без ack в пути один кадр, ack → следующий, каждому
+подписчику своё; close → exit, Chromium и Xvfb умерли, временный профиль убран; два клиента, detach → отписка, без зрителей —
+по простою; уровень 1; остановка хоста; без Chromium (`rbAvailable → false`) → `rb` не объявлен, `RB_UNAVAILABLE`; фейковый
+CDP: оборона `BAD_REQUEST`, `RB_LIMIT`, отписка до ответа open; устройство без `admin` → `UNAUTHORIZED`; после каждого теста —
+ни процессов браузера, ни профилей), `panels/rbrowser.spec.ts` (19, копия беты, включая живой Chromium), `panels/browser-lazy.spec.ts`,
+`panels/xvfb-exit.spec.ts`, `hub/src/panels.spec.ts` (rb.frame: порог 2 МБ, reliable, канал `host.panel` через настоящий hostlink);
+`scripts/e2e-rb.ts` (двумя процессами, 18 проверок, `PERIMETER_RB_PROFILE` во временной папке, SIGTERM по PID — сирот нет).
+Пульт — `apps/web/README.md` («Панели», «Терминал», «Браузер»).
 
 ## Теплота по памяти (`warmth.ts`, `weight.ts`)
 

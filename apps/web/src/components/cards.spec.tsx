@@ -1,7 +1,8 @@
-// Карточки на живых данных (Э3-1: «Файлы», «Изменения», «Приложение»; Э3-2: «Терминал») — рендер в строку (без браузера:
-// запросы идут из эффектов, здесь — виды на данных: списки, пустые состояния, «недоступно по правам», «нет связи»,
-// «загружаю», палитра с пометкой подставных, стартовый набор карточек живой сессии, открытие файла из «Изменений»).
-// Клики, настоящий xterm и настоящий хост — на стенде apps/web/scripts/panels-shot.mts, terminal-shot.mts.
+// Карточки на живых данных (Э3-1: «Файлы», «Изменения», «Приложение»; Э3-2: «Терминал»; Э3-3: «Браузер») — рендер в строку
+// (без браузера: запросы идут из эффектов, здесь — виды на данных: списки, пустые состояния, «недоступно по правам»,
+// «нет связи», «загружаю», палитра с пометкой подставных, стартовый набор карточек живой сессии, открытие файла из
+// «Изменений»). Клики, настоящий xterm, настоящий Chromium и настоящий хост — на стенде apps/web/scripts/panels-shot.mts,
+// terminal-shot.mts, browser-shot.mts.
 import { renderToString } from 'react-dom/server';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { closeFileIn, ConsoleProvider, LIVE_CARDS, openFileIn, openFolderIn, type State } from '../app/Console';
@@ -11,6 +12,7 @@ import { FS_READ_MAX_BYTES } from '../lib/panels';
 import type { CardKind } from '../data/types';
 import { AppListView, DiffListView, FileView, FilesListView, LiveAppCard, LiveDiffCard, LiveFilesCard, NoRight } from './LiveCards';
 import { LiveTermCard } from './LiveTermCard';
+import { BrowserView, LiveBrowserCard } from './LiveBrowserCard';
 import { cardMeta, CardsColumn, isLiveCard, paletteNote } from './Cards';
 
 /** renderToString ставит \x3c!-- --\x3e между соседними текстовыми узлами — для сверок текста убираем. */
@@ -183,13 +185,14 @@ describe('карточки в живом режиме', () => {
     expect(html).not.toContain('3 изменены');
     const edit = await render(<ConsoleProvider live={src}><CardsColumn /></ConsoleProvider>, `?view=session&id=${sid}&edit=1`);
     expect(edit).toContain('aria-label="Добавить карточку"');
-    // подставные в живом режиме: браузер, задачи, контекст, журнал — помечены; файлы, изменения, приложение, терминал — нет
-    expect(edit.split('data-live="palette-mock"').length - 1).toBe(4);
+    // подставные в живом режиме: задачи, контекст, журнал — помечены; файлы, изменения, приложение, терминал, браузер — нет
+    expect(edit.split('data-live="palette-mock"').length - 1).toBe(3);
     expect(edit).toContain('<b>Файлы</b><span>папка сессии</span>');
     expect(edit).toContain('<b>Изменения</b><span>git папки</span>');
     expect(edit).toContain('<b>Приложение</b><span>порты машины</span>');
     expect(edit).toContain('<b>Терминал</b><span>оболочка на сервере</span>');
-    expect(edit.split('data-live="palette-mock"').length - 1).toBe(4);
+    expect(edit).toContain('<b>Браузер</b><span>браузер на сервере</span>');
+    expect(edit.split('data-live="palette-mock"').length - 1).toBe(3);
     // живые карточки в колонке — без подписи в шапке, тело ждёт данные
     expect(edit).toContain('<b>Изменения</b><span class="sp"></span>');
     expect(edit.split('role="status"').length - 1).toBe(2);
@@ -197,12 +200,14 @@ describe('карточки в живом режиме', () => {
 
   it('подписи: палитра и шапка — подставные в живом режиме помечены, живые — с подписью данных или без подписи', async () => {
     expect(paletteNote('term', null, true)).toBe('оболочка на сервере');
-    expect(paletteNote('globe', 'картинка серверного', true)).toBe('подставные данные');
+    expect(paletteNote('globe', 'картинка серверного', true)).toBe('браузер на сервере');
+    expect(paletteNote('tasks', 'план сессии', true)).toBe('подставные данные');
     expect(paletteNote('diff', 'git папки', true)).toBe('git папки');
     expect(paletteNote('diff', 'git папки', false)).toBe('git папки');
     expect(paletteNote('term', null, false)).toBeNull();
-    for (const k of ['file', 'diff', 'app', 'term'] as CardKind[]) expect(isLiveCard(k)).toBe(true);
-    for (const k of ['globe', 'tasks', 'spark', 'info'] as CardKind[]) expect(isLiveCard(k)).toBe(false);
+    expect(paletteNote('globe', 'картинка серверного', false)).toBe('картинка серверного');
+    for (const k of ['file', 'diff', 'app', 'term', 'globe'] as CardKind[]) expect(isLiveCard(k)).toBe(true);
+    for (const k of ['tasks', 'spark', 'info'] as CardKind[]) expect(isLiveCard(k)).toBe(false);
     // шапка: подставный режим — подпись макета, живой — у подставных «подставные данные», у живых нет
     expect(cardMeta('file', false)).toBe('3 изменены');
     expect(cardMeta('term', false)).toBe('npm run build');
@@ -210,7 +215,8 @@ describe('карточки в живом режиме', () => {
     expect(cardMeta('diff', true)).toBeUndefined();
     expect(cardMeta('app', true)).toBeUndefined();
     expect(cardMeta('term', true)).toBeUndefined();
-    expect(cardMeta('globe', true)).toBe('подставные данные');
+    expect(cardMeta('globe', true)).toBeUndefined();
+    expect(cardMeta('tasks', true)).toBe('подставные данные');
   });
 
   it('«Терминал» (Э3-2): в набор по умолчанию не входит, из палитры — живая; без права admin — «недоступно по правам» словами; нет связи — честно; с правом — «Загружаю терминал…» и экран (xterm — из эффекта, в строку не приходит)', async () => {
@@ -237,6 +243,57 @@ describe('карточки в живом режиме', () => {
     expect(none).not.toContain('term-screen');
     // нет связи
     expect(txt(await render(<ConsoleProvider live={await source({ access: 'offline' })}><LiveTermCard /></ConsoleProvider>))).toContain('Нет связи с хабом');
+  });
+
+  it('«Браузер» (Э3-3): в набор по умолчанию не входит, из палитры — живая; без права admin — «недоступно по правам» словами; нет связи — честно; с правом — запускает Chromium (эффект), адресная строка и сцена на месте', async () => {
+    expect(LIVE_CARDS.some((c) => c.kind === 'globe')).toBe(false);
+    const html = await render(<ConsoleProvider live={await source()}><CardsColumn /></ConsoleProvider>, `?view=session&id=${sid}&edit=1`);
+    expect(html).toContain('<b>Браузер</b><span>браузер на сервере</span>');
+    const phone = await source({ rights: ['read', 'write', 'perm'] });
+    const noRight = await render(<ConsoleProvider live={phone}><LiveBrowserCard /></ConsoleProvider>);
+    expect(noRight).toContain('data-live="panel-no-right" data-right="admin"');
+    expect(txt(noRight)).toContain('Браузер на сервере открывает устройство с правом «администрирование»; у этого соединения его нет.');
+    expect(noRight).not.toContain('rb-stage');
+    const reader = await render(<ConsoleProvider live={await source({ rights: ['read'] })}><LiveBrowserCard /></ConsoleProvider>);
+    expect(reader).toContain('data-live="panel-no-right"');
+    // локальное соединение — все права: карточка стартует (открытие браузера — в эффекте, в строку не приходит), адрес и сцена на месте
+    const local = await render(<ConsoleProvider live={await source()}><LiveBrowserCard /></ConsoleProvider>);
+    expect(local).toContain('data-live="rb" data-phase="starting"');
+    expect(local).toContain('aria-label="Адрес в браузере на сервере"');
+    expect(local).toContain('data-live="rb-stage"');
+    expect(txt(local)).toContain('Запускаем Chromium на сервере…');
+    expect(local).not.toContain('aria-label="Закрыть браузер"');
+    expect(txt(await render(<ConsoleProvider live={await source({ access: 'offline' })}><LiveBrowserCard /></ConsoleProvider>))).toContain('Нет связи с хабом');
+    // сессия не открыта — браузеру она и не нужна (свойство машины): карточка всё равно стартует
+    const none = await render(<ConsoleProvider live={await source()}><LiveBrowserCard /></ConsoleProvider>, '?view=new');
+    expect(none).toContain('data-live="rb" data-phase="starting"');
+  });
+
+  it('вид «Браузера»: кадр в <img> (data:image/jpeg;base64) размером сцены без растяжения, адрес, заголовок, инструменты живому; закрыт — «браузер закрыт · открыть заново»; ошибка — словами', async () => {
+    const base = { frame: { w: 1280, h: 800 }, hasFrame: true, stage: { w: 400, h: 300 }, page: { url: 'https://example.com/', title: 'Пример', loading: false, canGoBack: true }, addr: 'https://example.com/', error: null, stageRef: { current: null }, imgRef: { current: null }, urlRef: { current: null }, onAddr: () => undefined, onSubmit: () => undefined, onBack: () => undefined, onForward: () => undefined, onReload: () => undefined, onClose: () => undefined, onAgain: () => undefined, onOpen: () => undefined, onInput: () => undefined, onMove: () => undefined };
+    const on = await render(<BrowserView {...base} phase="on" src="data:image/jpeg;base64,/9j/4AAQ" />);
+    expect(on).toContain('<img class="rb-frame" data-live="rb-frame" alt="" draggable="false" src="data:image/jpeg;base64,/9j/4AAQ" style="width:400px;height:250px"/>');
+    expect(on).toContain('data-live="rb" data-phase="on" data-frame="1280×800" data-url="https://example.com/" data-title="Пример"');
+    expect(on).toContain('value="https://example.com/"');
+    expect(on).toContain('aria-label="Закрыть браузер"');
+    expect(on).toContain('aria-label="Назад"');
+    expect(txt(on)).toContain('· Пример');
+    expect(on).toContain('role="application"');
+    expect(on).not.toContain('rb-exited');
+    // кадра ещё нет — картинка скрыта, ждём первый кадр
+    const waiting = await render(<BrowserView {...base} hasFrame={false} phase="on" />);
+    expect(waiting).toContain('style="display:none"');
+    expect(txt(waiting)).toContain('Ждём первый кадр с сервера…');
+    // сцена неизвестной ширины (первый рендер) — размер картинке даст CSS, атрибута style нет... нет: без сцены кадр скрыт до замера
+    const exited = await render(<BrowserView {...base} frame={null} hasFrame={false} page={{ url: '', title: '', loading: false }} addr="" phase="exited" />);
+    expect(txt(exited)).toMatch(/браузер закрыт · <button[^>]*>открыть заново<\/button>/);
+    expect(exited).toContain('data-live="rb-exited"');
+    expect(exited).not.toContain('aria-label="Закрыть браузер"');
+    expect(exited).toContain('aria-label="Открыть заново"');
+    const fail = await render(<BrowserView {...base} frame={null} hasFrame={false} page={{ url: '', title: '', loading: false }} addr="" error="На сервере нет браузера" phase="error" />);
+    expect(txt(fail)).toContain('На сервере нет браузера');
+    expect(fail).toContain('data-live="rb-error"');
+    expect(fail).toContain('role="alert"');
   });
 
   it('«Изменения» → файл открывается в «Файлах»: карточка «Файлы» добавляется, папка — файла, просмотр — файл; «назад» и «×» — в папку', async () => {

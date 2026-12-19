@@ -1,7 +1,8 @@
 // Источник живых данных: элементы ленты хаба → записи пульта, сводки → строки списка, кадры → состояние, команды;
 // проекты (список, event:projects, команды) и перезапуск после переподключения; панели (Э3-1: файлы, git, порты,
 // нагрузка — команды хоста и разбор ответов, право по таблице протокола); терминал (Э3-2: команды term.*, поток
-// event:term.output/exit — подписчикам onTerm без рендера, пришедшее до подписки — первым делом).
+// event:term.output/exit — подписчикам onTerm без рендера, пришедшее до подписки — первым делом); браузер (Э3-3:
+// команды rb.*, поток event:rb.frame/state/exit — подписчикам onRb, до подписки — последний кадр и state).
 import { describe, expect, it } from 'vitest';
 import type { DeviceRight, FeedItem as HubItem, SessionSummaryV2 } from '@perimeter/protocol';
 import { ClientError, type Blocked, type ClientFrame, type ClientState, type HelloDevice } from '../lib/client';
@@ -517,5 +518,95 @@ describe('LiveSource: терминал (Э3-2)', () => {
     expect(new LiveSource(client, { env: 'vps' }).connGeneration).toBe(0);
     const st = { ready: true, generation: 3, blocked: null, rights: new Set<DeviceRight>() };
     expect(new LiveSource({ ...client, state: st }, { env: 'vps' }).connGeneration).toBe(3);
+  });
+});
+
+describe('LiveSource: браузер (Э3-3)', () => {
+  const info = { rbId: 'r-1', url: 'https://example.com/', title: 'Пример', width: 640, height: 480 };
+  function withRb(o: { replies?: Record<string, unknown>; fail?: Record<string, Error> } = {}) {
+    const sent: ClientFrame[] = [];
+    let notified = 0;
+    const client = {
+      cmd: async (f: ClientFrame) => {
+        sent.push(f);
+        const e = o.fail?.[String(f['type'])];
+        if (e) throw e;
+        return { ok: true, data: o.replies?.[String(f['type'])] ?? (String(f['type']) === 'cmd:rb.open' || String(f['type']) === 'cmd:rb.attach' ? info : String(f['type']) === 'cmd:rb.list' ? { browsers: [info] } : {}) };
+      },
+      subscribe: async () => ({ ok: true }), unsubscribe: async () => ({ ok: true }), lastSeq: () => -1,
+    };
+    const source = new LiveSource(client, { env: 'vps' });
+    source.subscribe(() => { notified++; });
+    return { source, sent, notified: () => notified };
+  }
+  const frame = (rbId: string, data: string): ClientFrame => ({ v: 1, ts: 1, seq: 0, type: 'event:rb.frame', rbId, data, width: 640, height: 480 });
+  const state = (rbId: string, url: string): ClientFrame => ({ v: 1, ts: 1, seq: 0, type: 'event:rb.state', rbId, url, title: '', loading: false });
+  const exit = (rbId: string, reason?: string): ClientFrame => ({ v: 1, ts: 1, seq: 0, type: 'event:rb.exit', rbId, ...(reason ? { reason } : {}) });
+
+  it('команды: open (размер, адрес/качество/ackFrames — только когда заданы), attach (по умолчанию с подтверждением), list, ack (ответ не важен), navigate, input (форма rbInputSchema), resize, close', async () => {
+    const f = withRb();
+    expect(await f.source.rbOpen({ width: 640, height: 480, ackFrames: true })).toEqual(info);
+    expect(f.sent[0]).toEqual({ type: 'cmd:rb.open', width: 640, height: 480, ackFrames: true });
+    await f.source.rbOpen({ width: 800, height: 600, url: 'example.com', quality: 50 });
+    expect(f.sent[1]).toEqual({ type: 'cmd:rb.open', width: 800, height: 600, url: 'example.com', quality: 50 });
+    expect(await f.source.rbAttach('r-1')).toEqual(info);
+    expect(f.sent[2]).toEqual({ type: 'cmd:rb.attach', rbId: 'r-1', ackFrames: true });
+    await f.source.rbAttach('r-1', false);
+    expect(f.sent[3]).toEqual({ type: 'cmd:rb.attach', rbId: 'r-1' }); // без подтверждений — флага нет
+    expect(await f.source.rbList()).toEqual([info]);
+    expect(f.sent[4]).toEqual({ type: 'cmd:rb.list' });
+    await f.source.rbAck('r-1');
+    expect(f.sent[5]).toEqual({ type: 'cmd:rb.ack', rbId: 'r-1' });
+    await f.source.rbNavigate('r-1', { url: 'a.test' });
+    expect(f.sent[6]).toEqual({ type: 'cmd:rb.navigate', rbId: 'r-1', url: 'a.test' });
+    await f.source.rbNavigate('r-1', { action: 'back' });
+    expect(f.sent[7]).toEqual({ type: 'cmd:rb.navigate', rbId: 'r-1', action: 'back' });
+    await f.source.rbInput('r-1', { kind: 'mouse', type: 'down', x: 1, y: 2, button: 'left', clickCount: 2 });
+    expect(f.sent[8]).toEqual({ type: 'cmd:rb.input', rbId: 'r-1', input: { kind: 'mouse', type: 'down', x: 1, y: 2, button: 'left', clickCount: 2 } });
+    await f.source.rbResize('r-1', 800, 600);
+    expect(f.sent[9]).toEqual({ type: 'cmd:rb.resize', rbId: 'r-1', width: 800, height: 600 });
+    await f.source.rbClose('r-1');
+    expect(f.sent[10]).toEqual({ type: 'cmd:rb.close', rbId: 'r-1' });
+    // ответ без rbId — ошибка; отказ хоста — ClientError с кодом; ack при отказе не роняет (подтверждение — не критично)
+    const bad = withRb({ replies: { 'cmd:rb.open': { url: 'x' } } });
+    await expect(bad.source.rbOpen({ width: 640, height: 480 })).rejects.toThrow(/не вернул браузер/);
+    const gone = withRb({ fail: { 'cmd:rb.attach': new ClientError('RB_NOT_FOUND', 'закрыт') } });
+    await expect(gone.source.rbAttach('r-1')).rejects.toMatchObject({ code: 'RB_NOT_FOUND' });
+    const noAck = withRb({ fail: { 'cmd:rb.ack': new ClientError('TIMEOUT', 'нет ответа') } });
+    await expect(noAck.source.rbAck('r-1')).resolves.toBeUndefined();
+  });
+
+  it('поток: frame/state/exit — подписчикам onRb(rbId) без уведомления рендера; до подписки — последний кадр и state (старые кадры не копятся); отписка', () => {
+    const f = withRb();
+    const got: Array<Record<string, unknown>> = [];
+    f.source.ingest(frame('r-1', 'кадр-1'));
+    f.source.ingest(frame('r-1', 'кадр-2'));
+    f.source.ingest(frame('r-2', 'чужой'));
+    f.source.ingest(state('r-1', 'https://a.b/'));
+    expect(f.notified()).toBe(0);
+    const off = f.source.onRb('r-1', (ev) => got.push(ev as Record<string, unknown>));
+    expect(got).toEqual([{ type: 'frame', rbId: 'r-1', data: 'кадр-2', width: 640, height: 480 }, { type: 'state', rbId: 'r-1', url: 'https://a.b/', title: '', loading: false }]); // последний кадр + state
+    f.source.ingest(frame('r-1', 'кадр-3'));
+    f.source.ingest(exit('r-1', 'закрыт'));
+    expect(got.slice(-2)).toEqual([{ type: 'frame', rbId: 'r-1', data: 'кадр-3', width: 640, height: 480 }, { type: 'exit', rbId: 'r-1', reason: 'закрыт' }]);
+    expect(f.notified()).toBe(0);
+    const other: unknown[] = [];
+    f.source.onRb('r-1', (ev) => other.push(ev));
+    const stranger: unknown[] = [];
+    f.source.onRb('r-9', (ev) => stranger.push(ev));
+    f.source.ingest(frame('r-1', 'всем'));
+    expect(other).toEqual([{ type: 'frame', rbId: 'r-1', data: 'всем', width: 640, height: 480 }]);
+    expect(stranger).toEqual([]);
+    off();
+    f.source.ingest(frame('r-1', 'после отписки'));
+    expect(got).toHaveLength(5); // «всем» дошло и первому подписчику, «после отписки» — нет
+    expect(other.at(-1)).toEqual({ type: 'frame', rbId: 'r-1', data: 'после отписки', width: 640, height: 480 });
+    // exit до подписки не копится; кадр без rbId — не наш
+    f.source.ingest(exit('r-3'));
+    f.source.ingest({ type: 'event:rb.frame', data: 'x' });
+    const late: unknown[] = [];
+    f.source.onRb('r-3', (ev) => late.push(ev));
+    expect(late).toEqual([]);
+    expect(f.notified()).toBe(0);
   });
 });

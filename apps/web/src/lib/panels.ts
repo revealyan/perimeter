@@ -1,8 +1,8 @@
-// Панели пульта (этап 3, Э3-1: «Файлы», «Изменения», «Приложение»; Э3-2: «Терминал») на живых данных — их исполняет
-// хост движков (packages/engine-host/src/panels: cmd:fs.list/read, cmd:git.status, cmd:net.ports, cmd:sys.stats,
-// cmd:term.*), формы ответов — беты. Здесь: разбор ответов (провод — JSON, верим схеме, но не падаем), пути внутри
-// корня, подписи и ошибки словами. Чистые функции — карточки (components/LiveCards.tsx, LiveTermCard.tsx) и источник
-// (data/live.ts) ими пользуются, тесты — без браузера.
+// Панели пульта (этап 3, Э3-1: «Файлы», «Изменения», «Приложение»; Э3-2: «Терминал»; Э3-3: «Браузер») на живых данных —
+// их исполняет хост движков (packages/engine-host/src/panels: cmd:fs.list/read, cmd:git.status, cmd:net.ports,
+// cmd:sys.stats, cmd:term.*, cmd:rb.*), формы ответов — беты. Здесь: разбор ответов (провод — JSON, верим схеме, но
+// не падаем), пути внутри корня, подписи и ошибки словами. Чистые функции — карточки (components/LiveCards.tsx,
+// LiveTermCard.tsx, LiveBrowserCard.tsx) и источник (data/live.ts) ими пользуются, тесты — без браузера.
 import { rightFor, type DeviceRight } from '@perimeter/protocol';
 import { ClientError } from './client';
 import { bytesText } from './transfer';
@@ -29,7 +29,14 @@ export interface TermAttached extends TermInfo { scrollback: string }
 /** Событие потока терминала (event:term.output / event:term.exit, seq 0, адресация по termId). */
 export type TermEvent = { type: 'output'; termId: string; data: string } | { type: 'exit'; termId: string; code: number | null };
 
-export type PanelCmd = 'cmd:fs.list' | 'cmd:fs.read' | 'cmd:git.status' | 'cmd:net.ports' | 'cmd:sys.stats' | 'cmd:term.open' | 'cmd:term.attach' | 'cmd:term.list' | 'cmd:term.input' | 'cmd:term.resize' | 'cmd:term.close';
+/** Удалённый браузер на сервере (cmd:rb.open/attach/list, формы беты): вкладка Chromium на машине хоста, кадры JPEG. */
+export interface RbInfo { rbId: string; url: string; title: string; width: number; height: number }
+/** Состояние страницы (event:rb.state). */
+export interface RbState { rbId: string; url: string; title: string; loading: boolean; canGoBack?: boolean; canGoForward?: boolean }
+/** События браузера (event:rb.frame / rb.state / rb.exit, seq 0, адресация по rbId): кадр — JPEG base64 размером width×height. */
+export type RbEvent = { type: 'frame'; rbId: string; data: string; width: number; height: number } | ({ type: 'state' } & RbState) | { type: 'exit'; rbId: string; reason?: string };
+
+export type PanelCmd = 'cmd:fs.list' | 'cmd:fs.read' | 'cmd:git.status' | 'cmd:net.ports' | 'cmd:sys.stats' | 'cmd:term.open' | 'cmd:term.attach' | 'cmd:term.list' | 'cmd:term.input' | 'cmd:term.resize' | 'cmd:term.close' | 'cmd:rb.open' | 'cmd:rb.list' | 'cmd:rb.attach' | 'cmd:rb.ack' | 'cmd:rb.navigate' | 'cmd:rb.input' | 'cmd:rb.resize' | 'cmd:rb.close';
 
 /** Право на команду панели — по таблице протокола (панели Э3-1 — чтение; терминал — что даст rightFor). */
 export function panelRight(cmd: PanelCmd): DeviceRight | null { return rightFor(cmd); }
@@ -138,6 +145,29 @@ export function parseTermEvent(f: Record<string, unknown>): TermEvent | null {
   if (f['type'] === 'event:term.exit') return { type: 'exit', termId, code: typeof f['code'] === 'number' ? f['code'] : null };
   return null;
 }
+/** cmd:rb.open / cmd:rb.attach / запись cmd:rb.list → RbInfo; битая (без rbId) — null. */
+export function parseRbInfo(d: unknown): RbInfo | null {
+  const r = obj(d);
+  if (str(r['rbId']) === '') return null;
+  return { rbId: str(r['rbId']), url: str(r['url']), title: str(r['title']), width: num(r['width']), height: num(r['height']) };
+}
+/** cmd:rb.list → { browsers } → RbInfo[] (битые отброшены). */
+export function parseRbList(d: unknown): RbInfo[] {
+  const arr = obj(d)['browsers'];
+  return (Array.isArray(arr) ? arr : []).map(parseRbInfo).filter((t): t is RbInfo => t !== null);
+}
+/** event:rb.frame / rb.state / rb.exit → RbEvent; без rbId или чужой тип — null. */
+export function parseRbEvent(f: Record<string, unknown>): RbEvent | null {
+  const rbId = str(f['rbId']);
+  if (rbId === '') return null;
+  const t = f['type'];
+  if (t === 'event:rb.frame') return { type: 'frame', rbId, data: str(f['data']), width: num(f['width']), height: num(f['height']) };
+  if (t === 'event:rb.state') {
+    return { type: 'state', rbId, url: str(f['url']), title: str(f['title']), loading: f['loading'] === true, ...(typeof f['canGoBack'] === 'boolean' ? { canGoBack: f['canGoBack'] } : {}), ...(typeof f['canGoForward'] === 'boolean' ? { canGoForward: f['canGoForward'] } : {}) };
+  }
+  if (t === 'event:rb.exit') return { type: 'exit', rbId, ...(str(f['reason']) !== '' ? { reason: str(f['reason']) } : {}) };
+  return null;
+}
 
 // ─── пути внутри корня ───
 
@@ -244,6 +274,11 @@ export function panelError(e: unknown): string {
     case 'TOO_MANY_TERMS': return 'На сервере открыто слишком много терминалов — закройте лишние.';
     case 'PTY_UNAVAILABLE': return 'На сервере нет настоящего pty — терминал работает запасным путём.';
     case 'TERM_SPAWN_FAILED': return `Не удалось запустить оболочку: ${msg || 'ошибка'}`;
+    // удалённый браузер (Э3-3)
+    case 'RB_UNAVAILABLE': return msg || 'На сервере нет браузера — попросите поставить Chromium (chromium и xvfb) или откройте адрес здесь.';
+    case 'RB_NOT_FOUND': return 'Браузер на сервере закрылся — откройте заново.';
+    case 'RB_LIMIT': return msg || 'На сервере открыто слишком много браузеров — закройте лишний.';
+    case 'RB_BAD_URL': return msg || 'Такой адрес не открывается — только http, https и about.';
     case 'BAD_REQUEST': return msg || 'Некорректный запрос.';
     case 'UNAUTHORIZED': { const r = (e.data as { right?: unknown } | undefined)?.right; return typeof r === 'string' && r ? `Недоступно по правам: устройству не положено право «${rightLabel(r)}».` : 'Недоступно по правам: у этого соединения нет нужного права.'; }
     case 'UNSUPPORTED': return 'Хост не отдаёт панели — на этом сервере панелей нет.';

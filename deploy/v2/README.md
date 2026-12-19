@@ -46,6 +46,16 @@ curl -fsSL https://raw.githubusercontent.com/revealyan/perimeter/main/deploy/v2/
 ssh-туннель), `--user` (под root; по умолчанию `perimeter`), `--env-file` (окружение аккаунта Claude →
 `data/account.env`, 0600), `--auto-update` (таймер обновлений), `--tag` (конкретный релиз).
 
+**Системные пакеты** (`status` → `packages_missing`, ставятся на сервере: `apt-get install -y …`): git — клон проектов,
+gcc/make/python3 — сборка node-pty, **xvfb и chromium — удалённый браузер** (Э3-3: Chromium запускает сам хост — на Linux
+с Xvfb с окном на виртуальном экране, иначе headless; без них `status` пишет `packages_missing=… chromium`/`xvfb`, хост
+не объявляет возможность `rb`, `cmd:rb.open` отвечает `RB_UNAVAILABLE`). Debian: `apt-get install -y chromium xvfb
+fonts-dejavu-core`. В Ubuntu `chromium` — только snap и под службой не стартует: не-snap браузер руками (Google Chrome
+или `chrome-headless-shell` в `~/.local/bin` пользователя службы) или путь в `PERIMETER_CHROMIUM` (drop-in юнита
+`perimeter-v2-host.service.d/*.conf`); `status` напоминает (`browser_note`). Юнит `DISPLAY` не пишет — Xvfb поднимает сам
+хост и гасит его вместе с браузером. Профиль браузера — `data/rb-profile` (входы/куки переживают закрытие;
+`PERIMETER_RB_PROFILE` — другой путь, «temp» — временный), профиль беты `~/.perimeter/rb-profile` не трогается.
+
 Как попасть в пульт с первого раза:
 
 1. Поставили с `--domain`. На сервере — команду, которую установщик напечатал в конце (под root:

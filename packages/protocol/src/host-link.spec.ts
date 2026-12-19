@@ -1,5 +1,5 @@
 // Схемы канала «хост движков ↔ хаб» (host-link.ts): записи потока по номеру источника, рукопожатие и команды, панель
-// с потоком (Э3-2): hub.command.client (подписчик), host.panel {client, frame} — только события панелей v1 (seq 0,
+// с потоком (Э3-2, Э3-3): hub.command.client (подписчик), host.panel {client, frame, reliable?} — только события панелей v1 (seq 0,
 // без sessionId), hub.detach {client}, hub.hello.hubId (воплощение хаба). Чужие поля отбрасываются, чужой тип — не кадр.
 import { describe, expect, it } from 'vitest';
 import { eventTermExit, eventTermOutput } from './frames.js';
@@ -57,6 +57,9 @@ describe('канал хост↔хаб: кадры', () => {
     expect(out).toEqual({ v: 1, ts, type: 'host.panel', client: 'c7', frame: eventTermOutput.parse({ v: 1, ts, seq: 0, type: 'event:term.output', termId: 't1', data: 'привет' }) });
     expect(ok({ v: 1, ts, type: 'host.panel', client: 'c7', frame: { v: 1, ts, seq: 0, type: 'event:term.exit', termId: 't1', code: null } })).toMatchObject({ frame: { type: 'event:term.exit', code: null } });
     expect(ok({ v: 1, ts, type: 'host.panel', client: 'c7', frame: { v: 1, ts, seq: 0, type: 'event:rb.state', rbId: 'r', url: 'https://x', title: '', loading: false } })).toMatchObject({ frame: { type: 'event:rb.state' } });
+    // Э3-3: кадр браузера по подтверждению — reliable: true (хаб его медленному клиенту не пропускает); не булево — не кадр
+    expect(ok({ v: 1, ts, type: 'host.panel', client: 'c7', reliable: true, frame: { v: 1, ts, seq: 0, type: 'event:rb.frame', rbId: 'r', data: '/9j/', width: 640, height: 480 } })).toMatchObject({ reliable: true, frame: { type: 'event:rb.frame', width: 640 } });
+    expect(bad({ v: 1, ts, type: 'host.panel', client: 'c7', reliable: 'yes', frame: { v: 1, ts, seq: 0, type: 'event:rb.exit', rbId: 'r' } })).toBe(true);
     // поток сессии, команда, ответ — не панель: кадр канала не разбирается
     for (const frame of [
       { v: 1, ts, seq: 3, type: 'event:term.output', termId: 't1', data: 'с номером' },

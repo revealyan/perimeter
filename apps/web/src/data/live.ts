@@ -10,12 +10,14 @@
 // Терминал (Э3-2) — панель с потоком: termOpen/termAttach/termInput/termResize/termClose/termList — команды хосту,
 // события event:term.output/exit (seq 0, без sessionId — мимо потока сессий) разносятся подписчикам onTerm(termId)
 // прямо в xterm карточки, минуя состояние React; пришедшее до подписки — копится и отдаётся при onTerm.
-import { deviceListDataSchema, devicePairDataSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type ProjectInfoFrame, type SessionSummaryV2 } from '@perimeter/protocol';
+// Браузер (Э3-3) — та же схема: rbOpen/Attach/Ack/Navigate/Input/Resize/Close/List, события event:rb.frame/state/exit —
+// подписчикам onRb(rbId) (кадр — прямо в <img> карточки, без рендера), пришедшее до подписки копится (последний кадр).
+import { deviceListDataSchema, devicePairDataSchema, rbInputSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type ProjectInfoFrame, type RbInput, type SessionSummaryV2 } from '@perimeter/protocol';
 import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, ProfileInfo, ServerInfo } from '../lib/client';
 import type { TransferSide } from '../lib/transfer';
 import type { DiffLine, Env, FeedItem as ConsoleItem, FeedPermission, FeedStep, SessionRow, SessionState as RowState } from './types';
 import { parseProject, parseProjects, parseStorage, type CreateData, type CreateQuery, type InspectData, type InspectQuery, type ScanData, type StorageInfo } from '../lib/projects';
-import { FS_READ_MAX_BYTES, parseFsList, parseFsRead, parseGitStatus, parsePorts, parseSysStats, parseTermAttach, parseTermEvent, parseTermInfo, parseTermList, type FsList, type FsRead, type GitStatus, type ListenPort, type SysStats, type TermAttached, type TermEvent, type TermInfo } from '../lib/panels';
+import { FS_READ_MAX_BYTES, parseFsList, parseFsRead, parseGitStatus, parsePorts, parseRbEvent, parseRbInfo, parseRbList, parseSysStats, parseTermAttach, parseTermEvent, parseTermInfo, parseTermList, type FsList, type FsRead, type GitStatus, type ListenPort, type RbEvent, type RbInfo, type SysStats, type TermAttached, type TermEvent, type TermInfo } from '../lib/panels';
 import { rich } from '../lib/rich';
 
 type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'> & Partial<Pick<HubClient, 'state' | 'onState' | 'rights' | 'device' | 'features' | 'server' | 'models' | 'defaultModel' | 'profiles'>>;
@@ -26,6 +28,8 @@ export const PROJECT_CREATE_TIMEOUT_MS = 11 * 60_000;
 const START_RETRIES = 5;
 /** События терминала, пришедшие раньше подписки onTerm (ответ open/attach ещё не разобран): копим не больше стольких. */
 const TERM_EARLY_MAX = 64;
+/** События браузера, пришедшие раньше подписки onRb: кадры тяжёлые — держим последний, state — последний, exit — всегда. */
+const RB_EARLY_MAX = 8;
 
 /** Как пульт вошёл: локальное соединение (туннель, стенд) — все права; снаружи — по ключу устройства или никак. */
 export type AccessState = 'local' | 'connecting' | 'ready' | 'offline' | 'no-key' | 'unauthorized' | 'revoked';
@@ -157,6 +161,10 @@ export class LiveSource {
   private readonly termFans = new Map<string, Set<(ev: TermEvent) => void>>();
   /** вывод терминала до подписки — отдаётся первому onTerm(termId) */
   private readonly termEarly = new Map<string, TermEvent[]>();
+  /** подписчики потока браузеров: rbId → слушатели (карточка «Браузер») */
+  private readonly rbFans = new Map<string, Set<(ev: RbEvent) => void>>();
+  /** события браузера до подписки — отдаются первому onRb(rbId) */
+  private readonly rbEarly = new Map<string, RbEvent[]>();
   private projectList: ProjectInfoFrame[] = [];
   private storage: StorageInfo | undefined;
   private notifyQueued = false;
@@ -416,6 +424,21 @@ export class LiveSource {
         this.termEarly.set(ev.termId, early);
         return;
       }
+      case 'event:rb.frame':
+      case 'event:rb.state':
+      case 'event:rb.exit': {
+        // поток браузера — не состояние React: кадр прямо в <img> карточки, рендер не вызывает
+        const ev = parseRbEvent(f);
+        if (!ev) return;
+        const fans = this.rbFans.get(ev.rbId);
+        if (fans?.size) { for (const fn of fans) fn(ev); return; }
+        if (ev.type === 'exit') { this.rbEarly.delete(ev.rbId); return; }
+        // до подписки: кадр и state — только последние (старые кадры показывать нечего), exit — всегда
+        const early = (this.rbEarly.get(ev.rbId) ?? []).filter((x) => x.type !== ev.type);
+        if (early.length < RB_EARLY_MAX) early.push(ev);
+        this.rbEarly.set(ev.rbId, early);
+        return;
+      }
       default:
         return;
     }
@@ -456,6 +479,52 @@ export class LiveSource {
     const early = this.termEarly.get(termId);
     if (early) { this.termEarly.delete(termId); for (const ev of early) fn(ev); }
     return () => { const s = this.termFans.get(termId); s?.delete(fn); if (s?.size === 0) this.termFans.delete(termId); };
+  }
+
+  /* ─── браузер (Э3-3: исполняет хост — Chromium на машине сервера; право — admin по таблице протокола; поток — onRb) ─── */
+
+  /** Открыть браузер на сервере (вкладка Chromium): подписчик — это соединение; ackFrames — кадры по подтверждению (rbAck). */
+  async rbOpen(o: { url?: string; width: number; height: number; quality?: number; ackFrames?: boolean }): Promise<RbInfo> {
+    const r = await this.client.cmd({ type: 'cmd:rb.open', width: o.width, height: o.height, ...(o.url !== undefined ? { url: o.url } : {}), ...(o.quality !== undefined ? { quality: o.quality } : {}), ...(o.ackFrames ? { ackFrames: true } : {}) });
+    const b = parseRbInfo(r['data']);
+    if (!b) throw new Error('хаб не вернул браузер');
+    return b;
+  }
+  /** Подключиться к открытому браузеру (второе окно, после обрыва): последний кадр придёт сразу. */
+  async rbAttach(rbId: string, ackFrames = true): Promise<RbInfo> {
+    const r = await this.client.cmd({ type: 'cmd:rb.attach', rbId, ...(ackFrames ? { ackFrames: true } : {}) });
+    const b = parseRbInfo(r['data']);
+    if (!b) throw new Error('хаб не вернул браузер');
+    return b;
+  }
+  /** Открытые браузеры на сервере (закрываемые не видны). */
+  async rbList(): Promise<RbInfo[]> {
+    const r = await this.client.cmd({ type: 'cmd:rb.list' });
+    return parseRbList(r['data']);
+  }
+  /** Кадр показан — отпускает следующий (для подписки с ackFrames). Ответ хаба не ждём — нечего. */
+  rbAck(rbId: string): Promise<void> { return this.client.cmd({ type: 'cmd:rb.ack', rbId }).then(() => undefined, () => undefined); }
+  /** Перейти по адресу (схему допишет сервер; чужие схемы — отказ RB_BAD_URL) или назад/вперёд/обновить/стоп. */
+  async rbNavigate(rbId: string, q: { url?: string; action?: 'back' | 'forward' | 'reload' | 'stop' }): Promise<void> {
+    await this.client.cmd({ type: 'cmd:rb.navigate', rbId, ...(q.url !== undefined ? { url: q.url } : {}), ...(q.action !== undefined ? { action: q.action } : {}) });
+  }
+  /** Ввод мыши/клавиатуры (координаты — в пикселях кадра; формы — rbInputSchema протокола). */
+  async rbInput(rbId: string, input: RbInput): Promise<void> { await this.client.cmd({ type: 'cmd:rb.input', rbId, input: rbInputSchema.parse(input) }); }
+  /** Размер окна браузера на сервере (320–2560 × 240–1600 — за пределами хост откажет). */
+  async rbResize(rbId: string, width: number, height: number): Promise<void> { await this.client.cmd({ type: 'cmd:rb.resize', rbId, width, height }); }
+  /** Закрыть браузер (вкладка и процесс, если она одна): подписчики получат rb.exit. */
+  async rbClose(rbId: string): Promise<void> { await this.client.cmd({ type: 'cmd:rb.close', rbId }); }
+  /**
+   * Подписаться на поток браузера: кадры, состояние страницы, закрытие. Пришедшее до подписки (пока ехал ответ
+   * open/attach: последний кадр и state) — первым делом. Возвращает отписку.
+   */
+  onRb(rbId: string, fn: (ev: RbEvent) => void): () => void {
+    let set = this.rbFans.get(rbId);
+    if (!set) { set = new Set(); this.rbFans.set(rbId, set); }
+    set.add(fn);
+    const early = this.rbEarly.get(rbId);
+    if (early) { this.rbEarly.delete(rbId); for (const ev of early) fn(ev); }
+    return () => { const s = this.rbFans.get(rbId); s?.delete(fn); if (s?.size === 0) this.rbFans.delete(rbId); };
   }
 
   /* ─── проекты (настройки → «Проекты», новая сессия) ─── */

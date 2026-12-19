@@ -1,10 +1,11 @@
 // Панели пульта (Э3-1: разбор ответов хоста — формы беты, пути внутри корня, подписи статусов и портов, право по
-// таблице протокола, ошибки словами; Э3-2: терминал — сведения, scrollback, события потока, коды ошибок).
+// таблице протокола, ошибки словами; Э3-2: терминал — сведения, scrollback, события потока, коды ошибок; Э3-3: браузер —
+// сведения, кадры/состояние/закрытие, право admin, коды ошибок).
 import { describe, expect, it } from 'vitest';
 import { ClientError } from './client';
 import {
   baseName, branchText, crumbs, dirName, gitStatusClass, gitStatusLabel, isImageName, joinPath, localHub, panelError, panelRight, parentPath, parseFsList, parseFsRead,
-  parseGitStatus, parsePorts, parseSysStats, parseTermAttach, parseTermEvent, parseTermInfo, parseTermList, portIcon, portProcess, portUrl, rightLabel, rootLabel,
+  parseGitStatus, parsePorts, parseRbEvent, parseRbInfo, parseRbList, parseSysStats, parseTermAttach, parseTermEvent, parseTermInfo, parseTermList, portIcon, portProcess, portUrl, rightLabel, rootLabel,
 } from './panels';
 
 describe('разбор ответов панелей', () => {
@@ -179,5 +180,41 @@ describe('терминал (Э3-2): сведения, scrollback, события
     expect(panelError(new ClientError('UNAUTHORIZED', 'устройству «Телефон» не положено право «admin»', { right: 'admin', command: 'cmd:term.open' }))).toBe('Недоступно по правам: устройству не положено право «администрирование».');
     expect(panelError(new ClientError('UNAUTHORIZED', 'x', { right: 'read' }))).toBe('Недоступно по правам: устройству не положено право «чтение».');
     expect(panelError(err('UNAUTHORIZED', 'x'))).toBe('Недоступно по правам: у этого соединения нет нужного права.');
+  });
+});
+
+describe('браузер (Э3-3): сведения, события, права, ошибки', () => {
+  const err = (code: string, message: string) => new ClientError(code, message);
+  const info = { rbId: 'r-1', url: 'https://example.com/', title: 'Пример', width: 1280, height: 800 };
+  it('parseRbInfo/List: формы беты (open/attach/list); без rbId — null и в список не попадает', () => {
+    expect(parseRbInfo(info)).toEqual(info);
+    expect(parseRbInfo({ rbId: 'r-2' })).toEqual({ rbId: 'r-2', url: '', title: '', width: 0, height: 0 });
+    expect(parseRbInfo({ url: 'x' })).toBeNull();
+    expect(parseRbInfo(undefined)).toBeNull();
+    expect(parseRbList({ browsers: [info, { nope: 1 }, { ...info, rbId: 'r-2', width: 640, height: 480 }] })).toEqual([info, { ...info, rbId: 'r-2', width: 640, height: 480 }]);
+    expect(parseRbList({})).toEqual([]);
+    expect(parseRbList(undefined)).toEqual([]);
+  });
+  it('parseRbEvent: кадр (base64, размер), состояние (адрес, заголовок, загрузка, история), закрытие (причина — только когда есть); без rbId или чужой тип — null', () => {
+    expect(parseRbEvent({ type: 'event:rb.frame', rbId: 'r-1', data: '/9j/4AAQ', width: 1280, height: 800 })).toEqual({ type: 'frame', rbId: 'r-1', data: '/9j/4AAQ', width: 1280, height: 800 });
+    expect(parseRbEvent({ type: 'event:rb.frame', rbId: 'r-1' })).toEqual({ type: 'frame', rbId: 'r-1', data: '', width: 0, height: 0 });
+    expect(parseRbEvent({ type: 'event:rb.state', rbId: 'r-1', url: 'https://a.b/', title: 'T', loading: true, canGoBack: true, canGoForward: false })).toEqual({ type: 'state', rbId: 'r-1', url: 'https://a.b/', title: 'T', loading: true, canGoBack: true, canGoForward: false });
+    const st = parseRbEvent({ type: 'event:rb.state', rbId: 'r-1', url: 'about:blank', title: '' }) as Record<string, unknown>;
+    expect(st).toEqual({ type: 'state', rbId: 'r-1', url: 'about:blank', title: '', loading: false });
+    expect(st['canGoBack']).toBeUndefined();
+    expect(parseRbEvent({ type: 'event:rb.exit', rbId: 'r-1', reason: 'долго без зрителей' })).toEqual({ type: 'exit', rbId: 'r-1', reason: 'долго без зрителей' });
+    expect(parseRbEvent({ type: 'event:rb.exit', rbId: 'r-1' })).toEqual({ type: 'exit', rbId: 'r-1' });
+    expect(parseRbEvent({ type: 'event:rb.frame', data: 'x' })).toBeNull();
+    expect(parseRbEvent({ type: 'event:term.output', rbId: 'r-1' })).toBeNull();
+    expect(parseRbEvent({})).toBeNull();
+  });
+  it('право на браузер — admin по таблице протокола (rb.* — §3.4); ошибки браузера словами', () => {
+    for (const c of ['cmd:rb.open', 'cmd:rb.list', 'cmd:rb.attach', 'cmd:rb.ack', 'cmd:rb.navigate', 'cmd:rb.input', 'cmd:rb.resize', 'cmd:rb.close'] as const) expect(panelRight(c)).toBe('admin');
+    expect(panelError(err('RB_UNAVAILABLE', 'браузер не найден: установите Chromium'))).toBe('браузер не найден: установите Chromium');
+    expect(panelError(err('RB_UNAVAILABLE', ''))).toContain('На сервере нет браузера');
+    expect(panelError(err('RB_NOT_FOUND', 'x'))).toContain('закрылся');
+    expect(panelError(err('RB_LIMIT', 'открыто 3 удалённых браузера'))).toBe('открыто 3 удалённых браузера');
+    expect(panelError(err('RB_BAD_URL', 'адреса со схемой «javascript:» не открываются'))).toContain('javascript:');
+    expect(panelError(err('RB_BAD_URL', ''))).toContain('только http, https и about');
   });
 });

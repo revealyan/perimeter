@@ -8,11 +8,12 @@
 // Удаление сессии — запись x, последняя (срез 1, шаг 4). Хост — ещё и менеджер сессий: команда клиента
 // (реплика, карточка, стоп, создание) идёт хабом к хосту — hub.command.
 //
-// Панели с потоком (этап 3, Э3-2: терминал; далее браузер) — вне потока сессий и журнала (protocol-v2.md §1.1):
+// Панели с потоком (этап 3, Э3-2: терминал; Э3-3: удалённый браузер) — вне потока сессий и журнала (protocol-v2.md §1.1):
 // команда панели уходит хосту с подписчиком — hub.command {id, frame, client}, где client — id соединения клиента
-// хаба; хост шлёт кадры события (v1, seq 0, адресация по termId) записью host.panel {client, frame}, хаб
+// хаба; хост шлёт кадры события (v1, seq 0, адресация по termId/rbId) записью host.panel {client, frame}, хаб
 // маршрутизирует её соединению client, пока оно живо; клиент ушёл — hub.detach {client}, хост отписывает его
 // от всех потоков панелей. Сменилось воплощение хаба (hub.hello {hubId}) — прежних клиентов нет, хост отписывает всех.
+// Кадр браузера по подтверждению (host.panel.reliable) медленному клиенту хаб не пропускает — его ждут.
 //
 // Транспорт: WebSocket на 127.0.0.1, хост — сервер, хаб — клиент (переподключается сам). Пароль общий.
 import { z } from 'zod';
@@ -78,7 +79,12 @@ export const hostLinkFrameSchema = z.discriminatedUnion('type', [
   base.extend({ type: z.literal('host.batch'), sessionId: sid, live: z.boolean(), items: z.array(hostRecordSchema).max(2000) }),
   base.extend({ type: z.literal('host.reply'), id, ok: z.boolean(), data: z.unknown().optional(), code: z.string().max(80).optional(), message: z.string().max(2000).optional() }),
   /** кадр панели подписчику: вне потока сессий и журнала, seq 0 внутри frame; хаб маршрутизирует соединению client, пока оно живо */
-  base.extend({ type: z.literal('host.panel'), client: id, frame: hostPanelEventSchema }),
+  /**
+   * кадр панели подписчику: вне потока сессий и журнала, seq 0 внутри frame; хаб маршрутизирует соединению client,
+   * пока оно живо. reliable (Э3-3): кадр браузера по подтверждению (подписка с ackFrames) — медленному клиенту хаб
+   * его не пропускает, как в бете (в пути не больше одного кадра, клиент ждёт именно его)
+   */
+  base.extend({ type: z.literal('host.panel'), client: id, frame: hostPanelEventSchema, reliable: z.boolean().optional() }),
 ]);
 export type HostLinkFrame = z.infer<typeof hostLinkFrameSchema>;
 

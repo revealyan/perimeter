@@ -1,8 +1,9 @@
 // Хост движков (срез 1, шаг 3): та половина supervisor'а, что держит движки сессий. Хаб (сеть, реестр, журнал)
 // — другой процесс; обновление и падение хаба сессий не обрывают. Канал между ними — protocol/host-link.ts:
 // хост — WebSocket-сервер на 127.0.0.1, хаб подключается сам и подтверждает записи по номеру источника.
-// Панели с потоком (Э3-2, терминал): команда приходит с id соединения клиента (подписчик), кадры события уходят
-// хабу записью host.panel {client, frame} вне потока сессий; hub.detach / смена воплощения хаба — отписка.
+// Панели с потоком (Э3-2, терминал; Э3-3, удалённый браузер): команда приходит с id соединения клиента (подписчик),
+// кадры события уходят хабу записью host.panel {client, frame} вне потока сессий; hub.detach / смена воплощения хаба —
+// отписка (терминалы и браузеры живут дальше).
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -11,7 +12,7 @@ import { SessionOutbox, type HostRecordDraft, type OutboxOptions } from './outbo
 
 export type CommandResult = { ok: true; data?: unknown } | { ok: false; code: string; message: string; data?: unknown };
 
-/** Откуда команда: id соединения клиента хаба — подписчик потока панели (cmd:term.*), остальным командам не нужен. */
+/** Откуда команда: id соединения клиента хаба — подписчик потока панели (cmd:term.*, cmd:rb.*), остальным командам не нужен. */
 export interface CommandContext {
   client?: string;
 }
@@ -19,7 +20,7 @@ export interface CommandContext {
 /** Движок: исполняет команду клиента (реплика, ответ на карточку, стоп…) и кормит хост потоком. */
 export interface EngineDriver {
   command(sessionId: string, frame: Record<string, unknown>, ctx?: CommandContext): Promise<CommandResult> | CommandResult;
-  /** соединение клиента хаба ушло (hub.detach): отписать его от всех потоков панелей — терминалы живут дальше */
+  /** соединение клиента хаба ушло (hub.detach): отписать его от всех потоков панелей — терминалы и браузеры живут дальше */
   detach?(client: string): void;
   /** хаб — другое воплощение (hub.hello с новым hubId): прежних клиентов нет, отписать всех подписчиков панелей */
   detachAll?(): void;
@@ -145,12 +146,13 @@ export class EngineHost {
   }
   userStatus(sessionId: string, ref: number, status: 'sent' | 'dropped'): void { this.push(sessionId, { k: 'q', ref, status }); }
   /**
-   * Кадр панели подписчику (Э3-2: event:term.output/exit от терминала): вне потока сессий и журнала — без номера
-   * источника, seq 0 внутри кадра; хаб маршрутизирует записи соединению client, пока оно живо. Хаба нет — кадр
-   * пропадает (пропуски восстанавливает cmd:term.attach со scrollback).
+   * Кадр панели подписчику (Э3-2: event:term.output/exit от терминала; Э3-3: event:rb.frame/state/exit от браузера):
+   * вне потока сессий и журнала — без номера источника, seq 0 внутри кадра; хаб маршрутизирует записи соединению
+   * client, пока оно живо. reliable — кадр браузера по подтверждению (подписка с ackFrames): медленному клиенту хаб
+   * его не пропускает. Хаба нет — кадр пропадает (пропуски восстанавливает cmd:term.attach / cmd:rb.attach с последним кадром).
    */
-  panel(client: string, frame: HostPanelEvent): void {
-    this.send({ v: 1, ts: Date.now(), type: 'host.panel', client, frame });
+  panel(client: string, frame: HostPanelEvent, reliable = false): void {
+    this.send({ v: 1, ts: Date.now(), type: 'host.panel', client, frame, ...(reliable ? { reliable: true } : {}) });
   }
   /** Сводка сессии изменилась (состояние, имя, очередь): хаб и клиенты узнают в порядке потока. */
   meta(sessionId: string, patch: Partial<Omit<SessionSummaryWithQueueV2, 'id'>>): void {

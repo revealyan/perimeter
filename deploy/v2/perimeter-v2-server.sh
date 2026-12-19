@@ -408,6 +408,26 @@ check_proxy() {
 
 # ─── команды ───────────────────────────────────────────────────────────────────────────────────────────────────
 
+# ─── удалённый браузер (Э3-3): какие пакеты нужны ───────────────────────────────────────────────────────────
+# Chromium на машине хоста запускается самим хостом (panels/rbrowser.ts): Linux с Xvfb — с окном на виртуальном
+# экране (сайты за Cloudflare не принимают headless), иначе headless; Xvfb поднимает хост, в юнит DISPLAY не пишем.
+# Пакеты — как «features» установщика беты (perimeter-server.sh): apt install chromium xvfb fonts-dejavu-core
+# (Ubuntu: chromium — только snap, под службой не стартует — браузер руками, docs/deploy.md «Удалённый браузер»).
+
+os_id() { (. /etc/os-release 2>/dev/null; printf '%s' "${ID:-}"); }
+
+# не-snap браузер в PATH (chromium, chromium-browser, google-chrome, google-chrome-stable, chrome-headless-shell);
+# PERIMETER_CHROMIUM — явный путь (его же читает хост); snap-обёртка не считается — под службой не стартует
+find_browser() {
+  if [ -n "${PERIMETER_CHROMIUM:-}" ] && [ -x "$PERIMETER_CHROMIUM" ]; then printf '%s' "$PERIMETER_CHROMIUM"; return 0; fi
+  for b in chromium chromium-browser google-chrome google-chrome-stable chrome-headless-shell; do
+    p=$(command -v "$b" 2>/dev/null || true)
+    case $p in '' | /snap/*) ;; *) printf '%s' "$p"; return 0 ;; esac
+  done
+  if [ -n "$SVC_HOME" ] && [ -x "$SVC_HOME/.local/bin/chrome-headless-shell" ]; then printf '%s' "$SVC_HOME/.local/bin/chrome-headless-shell"; fi
+  return 0
+}
+
 cmd_status() {
   setup "${1:-}"
   log "mode=$MODE"
@@ -431,15 +451,20 @@ cmd_status() {
   log "profiles=$("$(any_node || true)" -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(Array.isArray(r.profiles)?r.profiles.length:0)}catch{console.log(0)}' "$BASE/data/profiles.json" 2>/dev/null || echo 0)"
   if [ -f "$UNIT_DIR/$U_UPDATE.timer" ]; then log "autoupdate=on"; else log "autoupdate=off"; fi
   if [ "$MODE" = user ]; then log "linger=$(loginctl show-user "$SVC" -p Linger --value 2>/dev/null || echo unknown)"; fi
-  # системные пакеты полного функционала: git — клон проектов, gcc/make/python3 — сборка node-pty (терминал с настоящим pty)
+  # системные пакеты полного функционала: git — клон проектов, gcc/make/python3 — сборка node-pty (терминал с настоящим pty),
+  # xvfb и chromium — удалённый браузер (Э3-3: Chromium на машине хоста с окном на виртуальном экране)
   missing=
   pkgcheck() { command -v "$2" >/dev/null 2>&1 || missing="$missing $1"; }
   pkgcheck git git
   pkgcheck gcc gcc
   pkgcheck make make
   pkgcheck python3 python3
+  pkgcheck xvfb Xvfb
+  # браузер: chromium / chromium-browser / google-chrome / chrome-headless-shell; snap-обёртка (Ubuntu) под службой не стартует — не считается
+  if [ -z "$(find_browser)" ]; then missing="$missing chromium"; fi
   log "packages_missing=${missing# }"
   if command -v apt-get >/dev/null 2>&1; then log "pkg_manager=apt"; else log "pkg_manager=none"; fi
+  case "$(os_id)" in ubuntu) log "browser_note=в Ubuntu chromium — только snap, под службой он не стартует: поставьте не-snap браузер (Google Chrome или chrome-headless-shell в ~/.local/bin) или PERIMETER_CHROMIUM=путь"; esac
   out=$(hello "$(any_node || true)" "$HUB_PORT" || true)
   log "running=$(printf '%s\n' "$out" | sed -n 1p)"
   log "busy=$(printf '%s\n' "$out" | sed -n 2p)"

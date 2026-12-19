@@ -1,15 +1,18 @@
-// Панели с потоком в хабе (этап 3, Э3-2: терминал): команда панели уходит хосту (dispatch) с соединением клиента,
-// кадр host.panel маршрутизируется тому соединению и только ему (уровни 1 и 2), медленному клиенту вывод
-// пропускается (§10.2), вышедшему — false; клиент ушёл — detach его id хосту (только если он слал команды панелей),
-// в том числе при оборванном канале (уйдёт после переподключения — hostlink.ts, проверено panels-term.spec.ts хоста).
-// Настоящие сокеты; хост — подставной (dispatch стенда), как в wss.spec.ts.
+// Панели с потоком в хабе (этап 3, Э3-2: терминал; Э3-3: удалённый браузер): команда панели уходит хосту (dispatch) с
+// соединением клиента, кадр host.panel маршрутизируется тому соединению и только ему (уровни 1 и 2), медленному клиенту
+// вывод пропускается (§10.2: терминал — 8 МБ, кадр браузера — 2 МБ; кадр по подтверждению reliable — не пропускается),
+// вышедшему — false; клиент ушёл — detach его id хосту (только если он слал команды панелей), в том числе при оборванном
+// канале (уйдёт после переподключения — hostlink.ts, проверено panels-term.spec.ts хоста). Настоящие сокеты; хост —
+// подставной (dispatch стенда), как в wss.spec.ts; канал host.panel с reliable — через настоящий hostlink и подставной
+// WebSocket-сервер хоста.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { WebSocket } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ENVELOPE_VERSION, type Event, type SessionSummaryV2 } from '@perimeter/protocol';
-import { TERM_BACKPRESSURE_BYTES, Hub, isPanelStreamCmd, type Dispatch, type HubConn, type SessionRegistry } from './hub.js';
+import { RB_BACKPRESSURE_BYTES, TERM_BACKPRESSURE_BYTES, Hub, isPanelStreamCmd, type Dispatch, type HubConn, type SessionRegistry } from './hub.js';
+import { startHub } from './hostlink.js';
 import { startHubServer, type HubServer } from './wss.js';
 
 type Frame = Record<string, unknown>;
@@ -88,7 +91,7 @@ async function stand(o: { dispatch?: Dispatch } = {}): Promise<Stand> {
 }
 async function peer(st: Stand): Promise<Peer> { const p = await Peer.open(st.server.url); st.peers.push(p); return p; }
 
-describe('хаб: панель с потоком (терминал)', () => {
+describe('хаб: панель с потоком (терминал, удалённый браузер)', () => {
   it('команда панели уходит хосту с соединением клиента; host.panel (hub.panel) — только этому соединению, обоим уровням, кадр как есть', async () => {
     const st = await stand();
     const a = await peer(st);
@@ -152,6 +155,75 @@ describe('хаб: панель с потоком (терминал)', () => {
     expect(frames.filter((f) => f['type'] === 'event:term.output').map((f) => f['data'])).toEqual(['a', 'c']);
     expect(frames.filter((f) => f['type'] === 'event:term.exit')).toHaveLength(1);
     expect(TERM_BACKPRESSURE_BYTES).toBe(8 * 1024 * 1024);
+  });
+
+  // ─── удалённый браузер (Э3-3): кадры event:rb.frame/state/exit тем же маршрутом ───
+  const rbFrame = (rbId: string, data: string): Event => ({ v: 1, ts: 1, seq: 0, type: 'event:rb.frame', rbId, data, width: 640, height: 480 });
+  const rbState = (rbId: string, url: string): Event => ({ v: 1, ts: 1, seq: 0, type: 'event:rb.state', rbId, url, title: '', loading: false });
+  const rbExit = (rbId: string): Event => ({ v: 1, ts: 1, seq: 0, type: 'event:rb.exit', rbId });
+
+  it('медленный клиент: кадр браузера пропускается выше 2 МБ (как в бете), кадр по подтверждению (reliable) — доставляется, state и exit — всегда', async () => {
+    const hub = new Hub({ feedsDir: feedDir(), version: 't', registry: new Registry() });
+    const frames: Frame[] = [];
+    let buffer = 0;
+    const c: HubConn = { id: 'c1', level: 2, send: (f) => { frames.push(f); }, bufferedBytes: () => buffer };
+    hub.add(c);
+    await hub.command(c, { v: 1, ts: 1, id: 'h', type: 'cmd:hello', proto: 2, lastSeq: {} });
+    expect(hub.panel('c1', { ...rbFrame('r', 'a') })).toBe(true);
+    buffer = RB_BACKPRESSURE_BYTES + 1;
+    expect(hub.panel('c1', { ...rbFrame('r', 'b') })).toBe(true); // пропущен
+    expect(hub.panel('c1', { ...rbFrame('r', 'b-reliable') }, true)).toBe(true); // надёжный — доставлен
+    expect(hub.panel('c1', { ...rbState('r', 'https://x') })).toBe(true);
+    expect(hub.panel('c1', { ...rbExit('r') })).toBe(true);
+    buffer = RB_BACKPRESSURE_BYTES;
+    expect(hub.panel('c1', { ...rbFrame('r', 'c') })).toBe(true);
+    expect(frames.filter((f) => String(f['type']).startsWith('event:rb.')).map((f) => [String(f['type']), String(f['data'] ?? f['url'] ?? '')])).toEqual([
+      ['event:rb.frame', 'a'], ['event:rb.frame', 'b-reliable'], ['event:rb.state', 'https://x'], ['event:rb.exit', ''], ['event:rb.frame', 'c'],
+    ]);
+    expect(RB_BACKPRESSURE_BYTES).toBe(2 * 1024 * 1024);
+  });
+
+  it('кадр браузера от хоста (host.panel через настоящий канал): reliable доходит до маршрута — кадр по подтверждению клиенту, остальным — как есть', async () => {
+    // подставной хост движков: настоящий WebSocket-сервер канала — принимает hub.hello, отвечает host.attach, шлёт host.panel
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((r) => wss.once('listening', () => r()));
+    const port = (wss.address() as { port: number }).port;
+    const seen: Array<{ type: string; client?: string }> = [];
+    let sock: WebSocket | null = null;
+    wss.on('connection', (ws) => {
+      sock = ws;
+      ws.on('message', (raw) => {
+        const m = JSON.parse(String(raw)) as { type: string };
+        seen.push({ type: m.type, ...('client' in m ? { client: String(m.client) } : {}) });
+        if (m.type === 'hub.hello') ws.send(JSON.stringify({ v: 1, ts: 1, type: 'host.attach', hostId: 'h1', version: 't', features: ['panels', 'rb'], sessions: [] }));
+      });
+    });
+    const push = (frame: Record<string, unknown>): void => { sock?.send(JSON.stringify(frame)); };
+    try {
+      const dir = feedDir();
+      // startHub (hostlink.ts): хаб с настоящим каналом к хосту — здесь им служит подставной WebSocket-сервер
+      const { server } = await startHub({ port: 0, feedsDir: dir, version: '0.0.0-test', engine: { url: `ws://127.0.0.1:${port}`, token: 't' } });
+      try {
+        await vi.waitFor(() => expect(seen.some((s) => s.type === 'hub.hello')).toBe(true));
+        const a = await Peer.open(server.url);
+        try {
+          const hello = await a.hello();
+          expect((hello['data'] as { features: string[] }).features).toEqual(expect.arrayContaining(['panels', 'rb']));
+          // команда браузера ушла хосту с подписчиком
+          void a.cmd({ type: 'cmd:rb.open', width: 640, height: 480 });
+          await vi.waitFor(() => expect(seen.some((s) => s.type === 'hub.command' && s.client !== undefined)).toBe(true));
+          const client = seen.find((s) => s.type === 'hub.command')!.client!;
+          // хост шлёт кадр по подтверждению (reliable) и обычный — оба доходят соединению-подписчику
+          push({ v: 1, ts: 1, type: 'host.panel', client, frame: rbFrame('r1', 'jpg-1'), reliable: true });
+          push({ v: 1, ts: 1, type: 'host.panel', client, frame: rbState('r1', 'https://example.com') });
+          push({ v: 1, ts: 1, type: 'host.panel', client, frame: rbExit('r1') });
+          await vi.waitFor(() => expect(a.of('event:rb.exit')).toHaveLength(1));
+          expect(a.of('event:rb.frame')).toEqual([rbFrame('r1', 'jpg-1')]);
+          expect(a.of('event:rb.state')).toEqual([rbState('r1', 'https://example.com')]);
+          expect(a.frames.filter((f) => f['type'] === 'event:rb.frame')[0]!['reliable']).toBeUndefined(); // флаг — канальный, клиенту не идёт
+        } finally { a.close(); }
+      } finally { await server.close(); rmSync(dir, { recursive: true, force: true }); }
+    } finally { for (const c of wss.clients) c.terminate(); await new Promise<void>((r) => wss.close(() => r())); }
   });
 
   it('клиент ушёл → detach его id хосту, только если он слал команды панелей с потоком; повторный hello того же соединения — подписчики панелей помнят', async () => {

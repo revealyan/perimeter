@@ -159,9 +159,10 @@ export class HostLink {
         p.resolve(frame.ok ? { ok: true, data: frame.data } : { ok: false, code: frame.code ?? 'INTERNAL', message: frame.message ?? '', data: frame.data });
         return;
       }
-      // кадр панели (терминал) — тому соединению, чья команда открыла/подписала; клиента нет — кадр пропадает (хост уже узнал об уходе)
+      // кадр панели (терминал, браузер) — тому соединению, чья команда открыла/подписала; клиента нет — кадр пропадает (хост уже узнал об уходе);
+      // reliable — кадр браузера по подтверждению: медленному клиенту его не пропускаем
       case 'host.panel':
-        this.hub.panel(frame.client, { ...frame.frame });
+        this.hub.panel(frame.client, { ...frame.frame }, frame.reliable === true);
         return;
       default: return;
     }

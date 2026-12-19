@@ -9,9 +9,10 @@
 // Панели (этап 3, Э3-1: cmd:fs.list/read, cmd:git.status, cmd:net.ports, cmd:sys.stats) — тоже хост (panels/): это
 // операции на машине с папкой сессии; кадры v1 проходят парсером v1 и уходят хосту через dispatch обоим уровням,
 // возможность `panels` хаб объявляет в ack на hello (уровням 1 и 2), когда её прислал хост.
-// Терминал (Э3-2) — панель с потоком: команда уходит хосту с подписчиком (client соединения, dispatch), кадры
-// event:term.output/exit хост шлёт хабу вне потока сессий (host.panel) — хаб маршрутизирует их тому соединению
-// (panel()); клиент ушёл — detach(его id) хосту, тот отписывает его от терминалов.
+// Терминал (Э3-2) и удалённый браузер (Э3-3) — панели с потоком: команда уходит хосту с подписчиком (client соединения,
+// dispatch), кадры event:term.output/exit и event:rb.frame/state/exit хост шлёт хабу вне потока сессий (host.panel) —
+// хаб маршрутизирует их тому соединению (panel(): медленному — пропуск, кроме кадра по подтверждению reliable);
+// клиент ушёл — detach(его id) хосту, тот отписывает его от терминалов и браузеров.
 import {
   CLOSE_CODES, DEVICE_RIGHTS, ENVELOPE_VERSION, FEED_QUEUE_TEXT_MAX, HELLO_FEATURES, PROTOCOL_LEVEL, SERVER_FEATURES, SUBSCRIPTION_MAX,
   negotiateLevel, parseFrame, parseFrameV2, rightFor, verifyDeviceNonce,
@@ -112,11 +113,13 @@ const fail = (ts: number, id: string, code: string, message: string, data?: unkn
 /** Кадр тяжелее лимита с этой командой — не ошибка: картинки с репликой едут в кадре (§10.1); импорт сессии — транскрипт и патч в кадре (Э2-6). */
 export function isBulky(type: unknown): boolean { return BULKY_COMMANDS.includes(type as string); }
 
-/** Команды панелей с потоком: хост шлёт кадры события подписчику — соединению клиента, от которого пришла команда (Э3-2). */
+/** Команды панелей с потоком: хост шлёт кадры события подписчику — соединению клиента, от которого пришла команда (Э3-2 терминал, Э3-3 браузер). */
 const PANEL_STREAM_CMDS: readonly string[] = ['cmd:term.', 'cmd:rb.'];
 export function isPanelStreamCmd(type: unknown): boolean { return typeof type === 'string' && PANEL_STREAM_CMDS.some((p) => type.startsWith(p)); }
 /** Медленный клиент (§10.2): выше этого буфера сокета вывод терминала пропускаем (догон — cmd:term.attach), выход процесса — всегда. */
 export const TERM_BACKPRESSURE_BYTES = 8 * 1024 * 1024;
+/** Медленный клиент (§10.2, как в бете): выше этого буфера кадры браузера пропускаем — кроме кадра по подтверждению (reliable: его ждут; следующий придёт после ack). */
+export const RB_BACKPRESSURE_BYTES = 2 * 1024 * 1024;
 
 /**
  * Форма очереди зависит от уровня соединения (§12.1): уровню 2 — картинки числом и превью текста; уровню 1 —
@@ -190,13 +193,17 @@ export class Hub {
 
   /**
    * Кадр панели от хоста (host.panel) — соединению client, пока оно живо и прошло рукопожатие (Э3-2: event:term.output,
-   * event:term.exit — кадры v1, seq 0, обоим уровням). Медленный клиент вывод не копим (§10.2: буфер выше порога —
-   * кадр пропускаем, догон — cmd:term.attach), выход процесса доставляем всегда. false — клиента уже нет.
+   * event:term.exit; Э3-3: event:rb.frame/state/exit — кадры v1, seq 0, обоим уровням). Медленный клиент вывод не
+   * копим (§10.2: буфер выше порога — кадр пропускаем, догон — cmd:term.attach / cmd:rb.attach с последним кадром),
+   * выход процесса и состояние браузера доставляем всегда; кадр браузера по подтверждению (reliable) не пропускаем —
+   * клиент ждёт именно его, следующий придёт только после ack. false — клиента уже нет.
    */
-  panel(clientId: string, frame: Record<string, unknown>): boolean {
+  panel(clientId: string, frame: Record<string, unknown>, reliable = false): boolean {
     const c = this.conns.get(clientId);
     if (!c || !this.ready.has(c.id)) return false;
-    if (frame['type'] === 'event:term.output' && (c.bufferedBytes?.() ?? 0) > TERM_BACKPRESSURE_BYTES) return true;
+    const buffered = c.bufferedBytes?.() ?? 0;
+    if (frame['type'] === 'event:term.output' && buffered > TERM_BACKPRESSURE_BYTES) return true;
+    if (frame['type'] === 'event:rb.frame' && !reliable && buffered > RB_BACKPRESSURE_BYTES) return true;
     c.send(frame);
     return true;
   }

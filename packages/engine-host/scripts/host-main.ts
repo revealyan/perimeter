@@ -13,11 +13,17 @@
 // Аккаунт — окружение самого процесса (как у службы беты); профиль сессии подменяет его своим env (z.ai и т. п.).
 // Терминал (Э3-2): снаряд — оболочка пользователя службы; у службы нет login-окружения, поэтому SHELL берётся из
 // /etc/passwd по uid (нет $SHELL в окружении юнита), PATH — службы из юнита.
+// Удалённый браузер (Э3-3): Chromium на машине хоста — Linux с Xvfb: с окном на виртуальном экране (sites за Cloudflare
+// не принимают headless), иначе headless; PERIMETER_CHROMIUM — путь к браузеру, PERIMETER_CHROMIUM_DISPLAY auto|xvfb|headless,
+// PERIMETER_CHROMIUM_NO_SANDBOX=1, PERIMETER_RB_MAX (по умолчанию 3), PERIMETER_RB_IDLE_MS (простой без зрителей, по
+// умолчанию 30 мин) — читает panels/rbrowser.ts. Профиль: PERIMETER_RB_PROFILE (постоянный: входы/куки переживают
+// закрытие; по умолчанию <данные>/rb-profile — профиль беты ~/.perimeter/rb-profile не трогается), «temp» — временный.
+// Установщик v2 ставит chromium и xvfb (status: packages_missing). Юнит DISPLAY не пишет: Xvfb поднимает сам хост.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ensureHostToken } from '@perimeter/engine';
 import { scanTakenMessages, sdkFactory, transcriptPath, type SdkSessionOptions, type TakenMessage } from '@perimeter/engine';
-import { FileSeedStore, ProfileEnvs, TerminalManager, freeBytes, loginShellOf, sessionWeight, startEngineHost, type SessionDriver, type SessionSeed } from '../src/index.js';
+import { FileSeedStore, ProfileEnvs, RemoteBrowserManager, TerminalManager, chromiumLauncher, findChromium, freeBytes, loginShellOf, sessionWeight, startEngineHost, sweepTmpProfiles, type SessionDriver, type SessionSeed } from '../src/index.js';
 
 const env = process.env;
 const dataDir = env['PERIMETER_DATA'] ?? join(homedir(), '.perimeter-v2');
@@ -34,6 +40,16 @@ const claudeConfigDir = (profile: string | undefined): string => profiles.envFor
 const loginShell = loginShellOf();
 const terminals = new TerminalManager({ env: () => ({ ...accountEnv, ...(accountEnv['SHELL'] === undefined && loginShell ? { SHELL: loginShell } : {}) }) });
 if (loginShell && !env['SHELL']) console.log(`[host] терминал: оболочка пользователя ${loginShell} (из /etc/passwd)`);
+
+/**
+ * Удалённый браузер (Э3-3): профиль постоянный (PERIMETER_RB_PROFILE, иначе <данные>/rb-profile) или временный («temp»);
+ * браузер ищется при каждом запуске (поставили позже — без перезапуска службы). Остатки временных профилей прошлых
+ * запусков (хромиум умер вместе с хостом раньше cleanup) — сметаются при старте, живые не трогаются.
+ */
+const rbProfile = env['PERIMETER_RB_PROFILE'] ?? join(dataDir, 'rb-profile');
+const swept = sweepTmpProfiles();
+if (swept > 0) console.log(`[rb] убрано временных профилей браузера прошлых запусков: ${swept}`);
+const rbrowser = new RemoteBrowserManager({ launcher: chromiumLauncher(undefined, rbProfile === 'temp' ? {} : { profileDir: rbProfile }) });
 
 /** Как поднять Claude Code сессии: параметры сессии + окружение процесса (аккаунт); resume — по claudeSessionId. */
 const launch = (seed: SessionSeed, resume: boolean): SdkSessionOptions => ({
@@ -87,11 +103,15 @@ const { host, driver, url } = await startEngineHost({
     diskRoot: () => env['PERIMETER_PROJECTS_ROOT'] ?? join(homedir(), 'projects'),
     // терминал (Э3-2): снаряд — оболочка пользователя службы (PERIMETER_TERM_MODE: auto|pty|pipe, PERIMETER_TERM_IDLE_MS — читает TerminalManager)
     terminals,
+    // удалённый браузер (Э3-3): Chromium на машине хоста; возможность `rb` объявится, когда браузер найден (findChromium)
+    rbrowser,
   },
 });
 driverRef = driver;
 const restored = driver.load();
 console.log(`[host] канал ${url} · данные ${dataDir} · сессий в реестре ${restored}`);
+const chromium = findChromium();
+console.log(chromium ? `[host] браузер: ${chromium} · профиль ${rbProfile === 'temp' ? 'временный' : rbProfile}` : '[host] браузер: Chromium не найден (поставьте chromium и xvfb или укажите PERIMETER_CHROMIUM) — удалённый браузер недоступен');
 
 let stopping = false;
 const stop = async (signal: string) => {

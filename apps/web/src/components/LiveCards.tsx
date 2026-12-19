@@ -43,7 +43,7 @@ export function CardBar({ children, tools }: { children: ReactNode; tools?: Reac
   return <div className="cbar">{children}<span className="sp"></span>{tools}</div>;
 }
 
-export function Tool({ label, icon, onClick }: { label: string; icon: 'refresh' | 'x' | 'back'; onClick: () => void }): ReactNode {
+export function Tool({ label, icon, onClick }: { label: string; icon: 'refresh' | 'x' | 'back' | 'arrow' | 'stop'; onClick: () => void }): ReactNode {
   return <button type="button" className="xb" aria-label={label} title={label} onClick={onClick}><Icon n={icon} /></button>;
 }
 
