@@ -547,8 +547,13 @@ CLI — `claude` пользователя), проекты в хабе и пул
   `packages_missing` += xvfb/chromium; пульт: карточка «Браузер» живая. Стенд `apps/web/scripts/browser-shot.mts`, e2e двумя
   процессами. Не проверено: packaged, win/mac, snap-Chromium/Ubuntu, установщик на сервере, старое окно, телефон. Найдено
   в бете (не трогали): её `browser-lazy.spec`/`rbrowser.spec` оставляют 2 каталога `cc-rb-*` за прогон — мелочь.
-- [ ] **Э3-4. Проброс портов и «Приложение».** Пульт просит окно приложения пробросить порт сервера (`postMessage`-мост
-  webview ↔ окно; `perimeter:forward-port` уже есть для беты), «открыть здесь»; телефон — только список.
+- [x] **Э3-4. Проброс портов и «Приложение» — сделан 19.12 (журнал).** Мост пульт ↔ окно по MessagePort (в госте
+  webview `window.parent === window` — `postMessage` пульт→окно не доходит; окно передаёт порт после `dom-ready`;
+  `renderer/src/lib/pultBridge.ts`, `apps/web/src/lib/bridge.ts`), адрес пульта `bridge=1|local&conn=`; карточка
+  «Приложение»: «Открыть здесь» → `forward-port` → ссылка в браузере, «Здесь: :порт → адрес ×», убрать, ошибки словами;
+  `window.open` из webview раньше не открывался вовсе (`allowpopups` + обработчик на каждом webContents). Стенд
+  `apps/desktop/scripts/ports-shot.mts` — свой sshd на localhost, настоящий ssh-туннель, 23/23. Не проверено: packaged
+  (origin окна `file://`), win/mac, настоящий браузер ОС, телефон.
 - [ ] **Э3-5. Лента по макету.** Карточки шагов с диффами в живом режиме, режимы Normal / Thinking / Verbose, картинки на
   весь экран, компакция раскрытой записью (данные есть: `feed.versions`, хунки).
 - [ ] **Э3-6. Харнесы codex / ACP в драйвере хоста** (`packages/supervisor/src/harness/{codex,acp}` → engine-host),
