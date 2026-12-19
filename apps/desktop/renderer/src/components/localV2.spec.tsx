@@ -26,9 +26,11 @@ describe('пульт v2 для «этого компьютера»', () => {
     const { V2Console } = await import('./V2Console');
     const out = withIpc({ startV2Local: async () => running }, () => html(<V2Console conn={localV2 as never} envs={[vps as never, localV2 as never]} onSelectEnv={() => undefined} onSettings={() => undefined} onGeneral={() => undefined} />));
     // envs: сервер v2 «Полигон» — цель переноса (Э2-7): env — метка этой среды, targets — остальные среды v2 с адресом
-    const src = `app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8792&server=${encodeURIComponent('Этот компьютер · v2')}&env=${encodeURIComponent('Этот компьютер · v2')}&targets=${encodeURIComponent(JSON.stringify([{ id: 'c-v2', name: 'Полигон', wsUrl: 'ws://127.0.0.1:8801' }]))}`;
+    const src = `app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8792&server=${encodeURIComponent('Этот компьютер · v2')}&bridge=local&conn=local-v2&env=${encodeURIComponent('Этот компьютер · v2')}&targets=${encodeURIComponent(JSON.stringify([{ id: 'c-v2', name: 'Полигон', wsUrl: 'ws://127.0.0.1:8801' }]))}`;
     expect(out).toContain(`src="${src.replace(/&/g, '&amp;')}"`);
     expect(out).toContain('partition="persist:v2-local-v2"');
+    // allowpopups: window.open / target=_blank из пульта (адрес порта, Э3-4) — во внешний браузер через main
+    expect(out).toContain('allowpopups=""');
     expect(out).toContain('Perimeter v2 · <!-- -->запущен · ws://127.0.0.1:8792');
     expect(out).not.toContain('ssh');
     // селектор сред: у «этого компьютера» имя уже с «· v2» — без второго суффикса; у сервера v2 — «· v2»

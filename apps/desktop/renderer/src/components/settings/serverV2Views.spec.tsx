@@ -15,9 +15,10 @@ const v2 = { id: 'c-v2', name: 'Полигон', kind: 'vps' as const, enabled: 
 describe('пульт v2 в рабочей области', () => {
   it('адрес: схема app://perimeter, хаб — туннель подключения', async () => {
     const { v2ConsoleUrl } = await import('../V2Console');
-    expect(v2ConsoleUrl(v2 as never)).toBe('app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8801&server=ab12cd.185.119.17.62.sslip.io');
+    // мост проброса портов (Э3-4): сервер — bridge=1 и id подключения
+    expect(v2ConsoleUrl(v2 as never)).toBe('app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8801&server=ab12cd.185.119.17.62.sslip.io&bridge=1&conn=c-v2');
     // без домена — хост подключения
-    expect(v2ConsoleUrl({ ...v2, publicDomain: undefined } as never)).toBe('app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8801&server=185.119.17.62');
+    expect(v2ConsoleUrl({ ...v2, publicDomain: undefined } as never)).toBe('app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8801&server=185.119.17.62&bridge=1&conn=c-v2');
     expect(v2ConsoleUrl({ ...v2, wsUrl: 'ipc://c-v2' } as never)).toBeNull();
   });
   it('сайдбар беты: сервер v2 — кнопка «открыть пульт», а не глухая подсказка', async () => {
@@ -40,7 +41,7 @@ describe('пульт v2 в рабочей области', () => {
     try {
       const withIpc = renderToString(<V2Console conn={v2 as never} onSettings={() => undefined} {...props} />);
       // envs = [conn] — других сред v2 нет: цели не передаются, env (метка этой среды) — есть
-      expect(withIpc).toContain(`src="app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8801&amp;server=ab12cd.185.119.17.62.sslip.io&amp;env=${encodeURIComponent('Полигон')}"`);
+      expect(withIpc).toContain(`src="app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8801&amp;server=ab12cd.185.119.17.62.sslip.io&amp;bridge=1&amp;conn=c-v2&amp;env=${encodeURIComponent('Полигон')}"`);
       expect(withIpc).not.toContain('targets=');
       expect(withIpc).toContain('partition="persist:v2-c-v2"');
       expect(withIpc).toContain('В браузере');

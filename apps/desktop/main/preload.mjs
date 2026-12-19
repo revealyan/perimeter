@@ -132,9 +132,13 @@ contextBridge.exposeInMainWorld('perimeterIPC', {
   forwards() {
     return ipcRenderer.invoke('perimeter:forwards');
   },
+  // резолвится текущим списком; dispose() — отписаться (мост пульта v2 пересоздаётся при смене среды, Э3-4)
   onForwards(cb) {
-    ipcRenderer.on('perimeter:forwards', (_e, list) => cb(list));
-    return ipcRenderer.invoke('perimeter:forwards');
+    const listener = (_e, list) => cb(list);
+    ipcRenderer.on('perimeter:forwards', listener);
+    const current = ipcRenderer.invoke('perimeter:forwards');
+    current.dispose = () => { ipcRenderer.removeListener('perimeter:forwards', listener); };
+    return current;
   },
   // ─── supervisor на сервере (АДР 004): статус, установка/обновление, откат, ход установки ───
   serverStatus(connId) {

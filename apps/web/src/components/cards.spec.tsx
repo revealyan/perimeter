@@ -1,4 +1,4 @@
-// Карточки на живых данных (Э3-1: «Файлы», «Изменения», «Приложение»; Э3-2: «Терминал»; Э3-3: «Браузер») — рендер в строку
+// Карточки на живых данных (Э3-1: «Файлы», «Изменения», «Приложение»; Э3-2: «Терминал»; Э3-3: «Браузер»; Э3-4: проброс портов) — рендер в строку
 // (без браузера: запросы идут из эффектов, здесь — виды на данных: списки, пустые состояния, «недоступно по правам»,
 // «нет связи», «загружаю», палитра с пометкой подставных, стартовый набор карточек живой сессии, открытие файла из
 // «Изменений»). Клики, настоящий xterm, настоящий Chromium и настоящий хост — на стенде apps/web/scripts/panels-shot.mts,
@@ -10,13 +10,16 @@ import { LiveSource } from '../data/live';
 import { PORTS_SHOW } from './LiveCards';
 import { FS_READ_MAX_BYTES } from '../lib/panels';
 import type { CardKind } from '../data/types';
-import { AppListView, DiffListView, FileView, FilesListView, LiveAppCard, LiveDiffCard, LiveFilesCard, NoRight } from './LiveCards';
+import { AppListView, DiffListView, FileView, FilesListView, LiveAppCard, LiveDiffCard, LiveFilesCard, NoRight, portMode } from './LiveCards';
 import { LiveTermCard } from './LiveTermCard';
 import { BrowserView, LiveBrowserCard } from './LiveBrowserCard';
 import { cardMeta, CardsColumn, isLiveCard, paletteNote } from './Cards';
+import { bridgeInfo } from '../lib/bridge';
 
 /** renderToString ставит \x3c!-- --\x3e между соседними текстовыми узлами — для сверок текста убираем. */
 const txt = (html: string): string => html.replace(/<!-- -->/g, '');
+/** Только текст (без тегов) — для строк, где между словами стоят элементы (значок, кнопка). */
+const plain = (html: string): string => txt(html).replace(/<[^>]+>/g, '');
 const mem = new Map<string, string>();
 let search = '';
 beforeAll(() => {
@@ -116,10 +119,11 @@ describe('виды карточек', () => {
     expect(txt(cut)).toContain('Показано 1 — список обрезан.');
   });
 
-  it('«Приложение»: процесс, порт, адрес; локальному хабу — ссылка новой вкладкой, иначе — подсказка о пробросе; пусто; много портов', async () => {
+  it('«Приложение»: процесс, порт, адрес; локальному хабу — ссылка новой вкладкой, иначе — подсказка; пусто; много портов', async () => {
     const ports = [{ port: 5173, host: '::1', process: 'vite', pid: 7 }, { port: 3000, host: '127.0.0.1', process: 'api-server' }, { port: 5432, host: '0.0.0.0', process: 'postgres' }, { port: 22, host: '0.0.0.0' }];
-    const local = await render(<AppListView ports={ports} local onRefresh={() => undefined} />);
-    expect(local).toContain('data-live="app" data-ports="4"');
+    const noop = (): void => undefined;
+    const local = await render(<AppListView ports={ports} mode="local" onOpen={noop} onUnforward={noop} onRefresh={noop} />);
+    expect(local).toContain('data-live="app" data-ports="4" data-mode="local"');
     expect(txt(local)).toContain('4 порта');
     expect(local).toContain('data-port="5173" data-process="vite"');
     expect(txt(local)).toContain('vite');
@@ -128,19 +132,67 @@ describe('виды карточек', () => {
     expect(local).toContain('href="http://127.0.0.1:3000" target="_blank"');
     expect(txt(local)).toContain('127.0.0.1:3000');
     expect(txt(local)).toContain('Хаб на этом компьютере');
+    expect(local).not.toContain('data-live="port-forward"');
     expect(local).toContain('ic-db');
     expect(local).toContain('ic-api');
-    const remote = await render(<AppListView ports={ports} local={false} onRefresh={() => undefined} />);
+    const remote = await render(<AppListView ports={ports} mode="none" onOpen={noop} onUnforward={noop} onRefresh={noop} />);
     expect(remote).not.toContain('<a ');
     expect(txt(remote)).toContain('127.0.0.1:5173');
-    expect(txt(remote)).toContain('Открыть здесь — проброс портов, Э3-4.');
-    const empty = await render(<AppListView ports={[]} local onRefresh={() => undefined} />);
+    expect(txt(remote)).toContain('Открыть здесь — из приложения на компьютере владельца: оно пробросит порт.');
+    expect(remote).not.toContain('Э3-4');
+    const empty = await render(<AppListView ports={[]} mode="local" onOpen={noop} onUnforward={noop} onRefresh={noop} />);
     expect(txt(empty)).toContain('Нет слушающих портов.');
     expect(txt(empty)).toContain('0 портов');
     const many = Array.from({ length: PORTS_SHOW + 3 }, (_, i) => ({ port: 1000 + i, host: '127.0.0.1' }));
-    const capped = await render(<AppListView ports={many} local={false} onRefresh={() => undefined} />);
+    const capped = await render(<AppListView ports={many} mode="none" onOpen={noop} onUnforward={noop} onRefresh={noop} />);
     expect(capped.split('data-port=').length - 1).toBe(PORTS_SHOW);
     expect(txt(capped)).toContain('и ещё 3');
+  });
+
+  it('«Приложение» в приложении (Э3-4): bridge=1 — «Открыть здесь» на каждом порту, проброшенные — адрес сюда и «убрать», строка «Здесь: …»; пробрасываю…; ошибка словами; режим — из адреса и признака приложения', async () => {
+    const ports = [{ port: 3000, host: '127.0.0.1', process: 'api-server' }, { port: 5173, host: '::1', process: 'vite' }, { port: 8080, host: '0.0.0.0' }];
+    const forwards = [{ connId: 'c-v2', remotePort: 3000, localPort: 3000, url: 'http://127.0.0.1:3000' }, { connId: 'c-v2', remotePort: 4000, localPort: 40001, url: 'http://127.0.0.1:40001' }];
+    const noop = (): void => undefined;
+    const app = await render(<AppListView ports={ports} mode="app" forwards={forwards} onOpen={noop} onUnforward={noop} onRefresh={noop} />, '?view=session&id=x&bridge=1&conn=c-v2');
+    expect(app).toContain('data-mode="app"');
+    expect(txt(app)).toContain('· 3 порта · 2 здесь');
+    expect(app).toContain('data-live="forwards"');
+    expect(txt(app)).toContain('Здесь:');
+    expect(plain(app)).toContain('Здесь::3000→127.0.0.1:3000:4000→127.0.0.1:40001');
+    expect(app).toContain('href="http://127.0.0.1:40001" target="_blank"');
+    expect(app.split('data-live="port-unforward"').length - 1).toBe(3);
+    expect(app.split('aria-label="Убрать проброс :3000"').length - 1).toBe(2); // шапка и строка порта
+    expect(app.split('aria-label="Убрать проброс :4000"').length - 1).toBe(1); // только шапка (порт не слушает)
+    expect(app).toContain('data-live="port-open" data-local="3000"');
+    expect(txt(app)).toContain('127.0.0.1:3000');
+    expect(app.split('data-live="port-forward"').length - 1).toBe(2);
+    expect(app).toContain('>Открыть здесь</button>');
+    expect(txt(app)).toContain('«Открыть здесь» пробрасывает порт на этот компьютер через приложение');
+    expect(app).not.toContain('role="alert"');
+    const busy = await render(<AppListView ports={ports} mode="app" forwards={[]} busy={5173} onOpen={noop} onUnforward={noop} onRefresh={noop} />);
+    expect(busy).toContain('data-live="port-forwarding"');
+    expect(txt(busy)).toContain('пробрасываю…');
+    expect(plain(busy)).toContain(':5173пробрасываю…');
+    expect(busy.split('data-live="port-forward"').length - 1).toBe(2);
+    expect(busy.split('data-live="port-open"').length - 1).toBe(0);
+    expect(busy).not.toContain('data-live="forwards"');
+    const err = await render(<AppListView ports={ports} mode="app" forwards={[]} error="Порт 22: ssh-туннель не поднят — дождитесь подключения к VPS" onOpen={noop} onUnforward={noop} onRefresh={noop} />);
+    expect(err).toContain('data-live="app-error"');
+    expect(err).toContain('role="alert"');
+    expect(txt(err)).toContain('Порт 22: ssh-туннель не поднят — дождитесь подключения к VPS');
+    // режим адресов: окно обещало мост (bridge=1) → app; «этот компьютер» (bridge=local) и локальный хаб не из приложения → local; иначе — список
+    expect(portMode({ desktop: true, hostname: '127.0.0.1', bridge: { kind: 'app', conn: 'c-v2' } })).toBe('app');
+    expect(portMode({ desktop: true, hostname: '127.0.0.1', bridge: { kind: 'local' } })).toBe('local');
+    expect(portMode({ desktop: true, hostname: '127.0.0.1', bridge: null })).toBe('none');
+    expect(portMode({ desktop: false, hostname: '127.0.0.1', bridge: null })).toBe('local');
+    expect(portMode({ desktop: false, hostname: 'perimeter.example', bridge: null })).toBe('none');
+    expect(portMode({ desktop: false, hostname: 'perimeter.example', bridge: { kind: 'app', conn: 'c' } })).toBe('app');
+    // LiveAppCard в приложении: адрес с bridge=1 → режим app (тело карточки — в эффекте, здесь «Загружаю…»; клики — стенд ports-shot)
+    expect(bridgeInfo(() => `?view=session&id=${sid}&bridge=1&conn=c-v2`)).toEqual({ kind: 'app', conn: 'c-v2' });
+    expect(portMode({ desktop: true, hostname: '', bridge: bridgeInfo(() => '?bridge=1&conn=c-v2') })).toBe('app');
+    const src = await source();
+    const live = await render(<ConsoleProvider live={src}><LiveAppCard /></ConsoleProvider>, `?view=session&id=${sid}&bridge=1&conn=c-v2`);
+    expect(txt(live)).toContain('Загружаю…');
   });
 
   it('«недоступно по правам»: право словами, хаб не спрашивается', async () => {

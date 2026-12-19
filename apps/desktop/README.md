@@ -88,4 +88,34 @@ npx tsx apps/desktop/scripts/local-v2-shot.mts 9333 <папка снимков> 
 8791/8792 свободны, supervisor беты «запущен»; обратно на «v2» → `stopV2Local` → «остановлен» + «Запустить» → снова
 «запущен». Снимки: `local-v2-starting/-console/-sidebar/-settings/-stopped/-restarted.png`, `local-beta-settings.png`,
 `local-beta-sidebar.png` (скриншот страницы включает `<webview>`). Сессий не заводит. После — остановить всё по PID,
-проверить `ss -ltnp | grep -E ":(5173|8791|8792|9333) "` и `pgrep -f "[X]vfb"`.
+проверить `ss -ltnp | grep -E ":(5173|8791|8792|9333) "` и `pgrep -f "[X]vfb"`。
+
+## Проброс портов из пульта: мост окно ↔ webview (`scripts/ports-shot.mts`)
+
+Карточка «Приложение» пульта в `<webview>` просит окно пробросить порт сервера (`perimeter:forward-port`), адрес
+`http://127.0.0.1:<локальный>` открывается во внешнем браузере. Пульт — страница `app://perimeter` без preload, и
+`window.parent.postMessage` в окно из него не доходит (гость webview — корень своего дерева фреймов), поэтому мост —
+`MessagePort`: окно после `dom-ready` передаёт порт гостю (`lib/pultBridge.ts · attachPultBridge`, targetOrigin
+`app://perimeter`), дальше запросы пульта и ответы окна идут только по порту. Адрес пульта получает `bridge=1&conn=<id>`
+(сервер) или `bridge=local` («этот компьютер»). `<webview allowpopups>` + обработчик `setWindowOpenHandler` на каждом
+webContents (`app.on('web-contents-created')` в main) — иначе `window.open` из пульта не открывался вовсе.
+
+Стенд — всё в одной команде, настоящий Electron 45 под Xvfb, изолированный HOME, **настоящий ssh на localhost**:
+
+```
+npx tsx apps/desktop/scripts/ports-shot.mts [порт cdp=9333] [папка] [--keep]    # ~2 мин; код выхода 1 — что-то не сошлось
+```
+
+Скрипт сам: собирает `apps/web/dist`, поднимает свой `sshd` на свободном порту (host key и ключ клиента временные,
+от текущего пользователя, без root), стендовые хост с подставным движком и хаб (сессия «Порты» в проекте, как
+`apps/web/scripts/panels-shot.mts`), http-заглушку на 18999, vite окна (`:5173`, если ещё не слушает) и Electron
+(`xvfb-run -a`, подставной `xdg-open` в PATH пишет адреса в лог). Через CDP: подключение `{ host: 127.0.0.1, port:
+<sshd>, user, product: 'v2', remotePort: <хаб>, privateKey }` → туннель → пульт с `bridge=1` → карточка «Приложение»
+с «Открыть здесь» на каждом порту → клик на :18999 → проброс через настоящий ssh (в окне `forwards()`, пульт открыл
+адрес — CDP `Page.windowOpen` и `xdg-open`, GET через проброс отвечает заглушкой) → клик по адресу → «убрать» → порт
+закрыт → sshd убит (всё дерево) → окно «нет связи», карточка «Нет связи с хабом», прогон протокола: отказ словами от
+main, неверный порт, чужой тип → «Этот компьютер · v2» (V2Local): `bridge=local`, прогон протокола — `local` без IPC.
+23 проверки, снимки `ports-1-app-card/-2-forwarded/-3-offline/-4-local.png` в `~/.cache/tmp/perimeter-stand/ports`
+(со своей папкой — в `<папка>/shots`). Всё останавливает сам (окно закрывается — V2Local и туннели тоже; sshd —
+деревом, vite — если поднял, Electron — группа), проверяет, что порты 8791/8792/9333 свободны и процессов нет.
+Нужны `sshd` (`/usr/sbin/sshd`, `/run/sshd`), `ssh`, `ssh-keygen`, `xvfb-run`.

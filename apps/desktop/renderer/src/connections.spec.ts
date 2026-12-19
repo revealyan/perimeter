@@ -131,7 +131,7 @@ describe('адрес пульта для «этого компьютера» н�
     const { connections, LOCAL_V2 } = await import('./connections');
     viewCb!(running);
     const conn = connections.get(LOCAL_V2)!;
-    expect(v2ConsoleUrl(conn)).toBe(`app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8792&server=${encodeURIComponent('Этот компьютер · v2')}`);
+    expect(v2ConsoleUrl(conn)).toBe(`app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8792&server=${encodeURIComponent('Этот компьютер · v2')}&bridge=local&conn=local-v2`);
     expect(v2ConsoleUrl({ ...conn, wsUrl: null })).toBeNull();
     expect(v2ConsoleUrl({ ...conn, wsUrl: 'ws://127.0.0.1:8799' })).toContain('live=ws%3A%2F%2F127.0.0.1%3A8799');
     expect(v2LocalRunning({ ...conn, status: 'запущен · ws://127.0.0.1:8792' })).toBe(true);
@@ -150,16 +150,18 @@ describe('адрес пульта с целями переноса (Э2-7)', () 
   const xxl = { id: 'c-xxl', name: 'xxl', kind: 'vps' as const, product: 'beta' as const, enabled: true, wsUrl: 'ws://127.0.0.1:8802', host: '185.119.17.115' };
   const off = { id: 'c-off', name: 'Выключенный', kind: 'vps' as const, product: 'v2' as const, enabled: false, wsUrl: 'ws://127.0.0.1:8803', host: 'x' };
   const localV2 = { id: 'local-v2', name: 'Этот компьютер · v2', kind: 'local' as const, product: 'v2' as const, enabled: true, wsUrl: 'ws://127.0.0.1:8792' as string | null, status: 'запущен · ws://127.0.0.1:8792' };
-  const base = (ws: string, server: string): string => `app://perimeter/index.html?live=${encodeURIComponent(ws)}&server=${encodeURIComponent(server)}`;
+  // мост проброса портов (Э3-4): сервер — bridge=1, «этот компьютер» — bridge=local; conn — id открытой среды
+  const base = (ws: string, server: string, bridge: string, conn: string): string => `app://perimeter/index.html?live=${encodeURIComponent(ws)}&server=${encodeURIComponent(server)}&bridge=${bridge}&conn=${encodeURIComponent(conn)}`;
+  const polyBase = (ws = 'ws://127.0.0.1:8801', server = '185.119.17.62'): string => base(ws, server, '1', 'c-v2');
 
   it('без envs — адрес как раньше (стенд, старый вызов): ни env, ни targets', async () => {
     const { v2ConsoleUrl } = await import('./components/V2Console');
-    expect(v2ConsoleUrl(poly as never)).toBe(base('ws://127.0.0.1:8801', '185.119.17.62'));
+    expect(v2ConsoleUrl(poly as never)).toBe(polyBase());
   });
 
   it('среда одна (envs = [conn]): env — имя записи, целей нет — параметра targets нет', async () => {
     const { v2ConsoleUrl } = await import('./components/V2Console');
-    expect(v2ConsoleUrl(poly as never, [poly] as never)).toBe(`${base('ws://127.0.0.1:8801', '185.119.17.62')}&env=${encodeURIComponent('Полигон')}`);
+    expect(v2ConsoleUrl(poly as never, [poly] as never)).toBe(`${polyBase()}&env=${encodeURIComponent('Полигон')}`);
   });
 
   it('цели — остальные включённые среды v2 с адресом (сервер v2 — туннель, локальная v2 — запущена); бета, выключенные, без адреса и текущая — нет; порядок как в списке', async () => {
@@ -168,7 +170,7 @@ describe('адрес пульта с целями переноса (Э2-7)', () 
     const targets = v2TransferTargets(localV2 as never, envs as never);
     expect(targets).toEqual([{ id: 'c-v2', name: 'Полигон', wsUrl: 'ws://127.0.0.1:8801' }]);
     const url = v2ConsoleUrl(localV2 as never, envs as never)!;
-    expect(url).toBe(`${base('ws://127.0.0.1:8792', 'Этот компьютер · v2')}&env=${encodeURIComponent('Этот компьютер · v2')}&targets=${encodeURIComponent(JSON.stringify(targets))}`);
+    expect(url).toBe(`${base('ws://127.0.0.1:8792', 'Этот компьютер · v2', 'local', 'local-v2')}&env=${encodeURIComponent('Этот компьютер · v2')}&targets=${encodeURIComponent(JSON.stringify(targets))}`);
     // сервер v2: цель — запущенный «этот компьютер» на v2; publicDomain — в server, имя записи — в env
     const fromPoly = v2ConsoleUrl({ ...poly, publicDomain: 'p.example.org' } as never, [poly, xxl, localV2] as never)!;
     const parsed = new URL(fromPoly.replace('app://perimeter/index.html', 'http://x/')).searchParams;
@@ -176,7 +178,24 @@ describe('адрес пульта с целями переноса (Э2-7)', () 
     expect(JSON.parse(parsed.get('targets') ?? 'null')).toEqual([{ id: 'local-v2', name: 'Этот компьютер · v2', wsUrl: 'ws://127.0.0.1:8792' }]);
     // локальная v2 остановлена (адреса нет) — у сервера целей нет, но env остаётся
     const stopped = v2ConsoleUrl(poly as never, [poly, { ...localV2, wsUrl: null, status: 'остановлен' }] as never)!;
-    expect(stopped).toBe(`${base('ws://127.0.0.1:8801', '185.119.17.62')}&env=${encodeURIComponent('Полигон')}`);
+    expect(stopped).toBe(`${polyBase()}&env=${encodeURIComponent('Полигон')}`);
     expect(stopped).not.toContain('targets=');
+  });
+});
+
+describe('параметры моста проброса портов в адресе пульта (Э3-4)', () => {
+  const poly = { id: 'c-v2', name: 'Полигон', kind: 'vps' as const, product: 'v2' as const, enabled: true, wsUrl: 'ws://127.0.0.1:8801', host: '185.119.17.62', status: 'подключён' };
+  const localV2 = { id: 'local-v2', name: 'Этот компьютер · v2', kind: 'local' as const, product: 'v2' as const, enabled: true, wsUrl: 'ws://127.0.0.1:8792', status: 'запущен · ws://127.0.0.1:8792' };
+  it('сервер — bridge=1&conn=<id>; «этот компьютер» — bridge=local&conn=<id>; id кодируется; без envs — тоже (мост от целей не зависит)', async () => {
+    const { v2ConsoleUrl, bridgeParams } = await import('./components/V2Console');
+    expect(bridgeParams(poly as never)).toEqual({ bridge: '1', conn: 'c-v2' });
+    expect(bridgeParams(localV2 as never)).toEqual({ bridge: 'local', conn: 'local-v2' });
+    const q = (u: string): URLSearchParams => new URL(u.replace('app://perimeter/index.html', 'http://x/')).searchParams;
+    expect(q(v2ConsoleUrl(poly as never)!).get('bridge')).toBe('1');
+    expect(q(v2ConsoleUrl(poly as never)!).get('conn')).toBe('c-v2');
+    expect(q(v2ConsoleUrl(localV2 as never)!).get('bridge')).toBe('local');
+    expect(q(v2ConsoleUrl(localV2 as never)!).get('conn')).toBe('local-v2');
+    const odd = { ...poly, id: 'c a&b' };
+    expect(q(v2ConsoleUrl(odd as never)!).get('conn')).toBe('c a&b');
   });
 });

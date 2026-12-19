@@ -184,6 +184,16 @@ const conns = new ConnectionManager({
   onError: (msg) => console.error(`[подключения] ${msg}`),
 });
 
+// новые окна (ссылки с target=_blank, всплывающие окна превью) — во внешний браузер, не окном Electron без защиты.
+// Обработчик — на каждый webContents: у пульта v2 в <webview> (Э3-4: allowpopups, «Открыть здесь») гость — свой
+// webContents, обработчик главного окна его window.open не видит; без обработчика Electron открыл бы второе окно.
+// Открыть не вышло (нет xdg-open, ОС отказала) — тихо: адрес виден в пульте, Reject не роняет main.
+const openExternal = ({ url }) => {
+  if (/^https?:/i.test(url)) shell.openExternal(url).catch(() => undefined);
+  return { action: 'deny' };
+};
+app.on('web-contents-created', (_e, contents) => contents.setWindowOpenHandler(openExternal));
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1440,
@@ -200,11 +210,6 @@ function createWindow() {
       // пульт v2 в окне — <webview> со схемой app://perimeter (без nodeIntegration, свой раздел хранения)
       webviewTag: true,
     },
-  });
-  // новые окна (ссылки с target=_blank, всплывающие окна превью) — во внешний браузер, не окном Electron без защиты
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) void shell.openExternal(url);
-    return { action: 'deny' };
   });
   // готовые: собранный рендерер из файлов; dev: vite-сервер
   if (shipped) win.loadFile(join(import.meta.dirname, '..', 'dist-renderer', 'index.html'));

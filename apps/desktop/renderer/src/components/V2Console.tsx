@@ -10,17 +10,28 @@
 // параметром `targets` (все остальные включённые среды v2 с адресом: серверы v2 — туннель ws://127.0.0.1:<порт>,
 // «Этот компьютер» на v2 — хаб из вида V2Local, когда запущен), а текущую среду — параметром `env` (метка источника
 // для подписи «переехала из …» на цели). Без envs (стенд, старый вызов) — адрес как раньше, без целей.
+// Проброс портов (Э3-4): карточка «Приложение» пульта просит окно пробросить порт сервера — мост MessagePort
+// (lib/pultBridge.ts): адрес пульта получает `bridge=1&conn=<id>` (сервер: мост есть, среда — та, что открыта) или
+// `bridge=local` («этот компьютер»: адреса открываются напрямую, мост на любой проброс отвечает «local»); без
+// параметра (телефон, стенд) пульт моста не ждёт. allowpopups: window.open / target=_blank пульта — во внешний
+// браузер (обработчик в main на webContents гостя).
 import { useEffect, useRef, useState } from 'react';
 import type { Conn } from '../connections';
+import { attachPultBridge } from '../lib/pultBridge';
 import { Icon } from './Icon';
 
-type Webview = HTMLElement & { reloadIgnoringCache?: () => void };
+type Webview = HTMLElement & { reloadIgnoringCache?: () => void; contentWindow: Window | null };
 
 /** Куда пульт может перенести сессию: остальные включённые среды v2 с адресом хаба (серверы v2 — туннель, «этот компьютер» на v2 — запущен). */
 export function v2TransferTargets(conn: Conn, envs: Conn[]): Array<{ id: string; name: string; wsUrl: string }> {
   return envs
     .filter((c): c is Conn & { wsUrl: string } => c.id !== conn.id && c.product === 'v2' && c.enabled !== false && typeof c.wsUrl === 'string' && c.wsUrl.startsWith('ws://'))
     .map((c) => ({ id: c.id, name: c.name, wsUrl: c.wsUrl }));
+}
+
+/** Параметры моста в адресе пульта (Э3-4): сервер — мост есть, среда по conn («Этот компьютер» — bridge=local). */
+export function bridgeParams(conn: Conn): { bridge: 'local' | '1'; conn: string } {
+  return { bridge: conn.kind === 'local' ? 'local' : '1', conn: conn.id };
 }
 
 export function v2ConsoleUrl(conn: Conn, envs?: Conn[]): string | null {
@@ -31,7 +42,8 @@ export function v2ConsoleUrl(conn: Conn, envs?: Conn[]): string | null {
     // server — адрес сервера для карточек пульта (страница app://perimeter своего адреса не знает): домен или хост;
     // для «этого компьютера» — имя записи
     const server = conn.publicDomain?.trim() || conn.host || conn.name;
-    const base = `app://perimeter/index.html?live=${encodeURIComponent(`ws://127.0.0.1:${port}`)}&server=${encodeURIComponent(server)}`;
+    const bridge = bridgeParams(conn);
+    const base = `app://perimeter/index.html?live=${encodeURIComponent(`ws://127.0.0.1:${port}`)}&server=${encodeURIComponent(server)}&bridge=${bridge.bridge}&conn=${encodeURIComponent(bridge.conn)}`;
     if (!envs) return base;
     const targets = v2TransferTargets(conn, envs);
     return `${base}&env=${encodeURIComponent(conn.name)}${targets.length > 0 ? `&targets=${encodeURIComponent(JSON.stringify(targets))}` : ''}`;
@@ -67,6 +79,14 @@ export function V2Console({ conn, envs, onSelectEnv, onSettings, onGeneral }: { 
   }, [src, showWebview]);
   // адрес изменился (хаб перезапустился на другом порту) или webview ушёл и вернулся — прежние «готово»/«не загрузился» не про эту страницу
   useEffect(() => { setReady(false); setFailed(''); }, [src, showWebview]);
+  // мост проброса портов (Э3-4) — на webview открытой среды; при смене адреса или среды пересоздаётся (dom-ready нового
+  // документа — новый порт). Без forwardPort в мосте (стенд без Electron) не цепляем — пульту там отвечать нечем
+  useEffect(() => {
+    const w = ref.current as Webview | null;
+    const i = ipcM;
+    if (!w || !i?.forwardPort) return;
+    return attachPultBridge(w, { connId: conn.id, local, ipc: i });
+  }, [src, showWebview, conn.id, local, ipcM]);
   const url = conn.publicDomain ? `https://${conn.publicDomain}` : '';
   // шапка: сервер — ssh, свой компьютер — статус V2Local из main
   const status = local ? (conn.status ?? 'не запущен') : conn.status === 'подключён' ? 'ssh ✓' : conn.status ? `ssh: ${conn.status}` : 'ssh';
@@ -117,7 +137,8 @@ export function V2Console({ conn, envs, onSelectEnv, onSettings, onGeneral }: { 
               <button className="link-btn" onClick={() => (ref.current as Webview | null)?.reloadIgnoringCache?.()}>повторить</button>
             </div>
           )}
-          <webview ref={ref} src={src} partition={`persist:v2-${conn.id}`} className={`v2-webview${ready && !failed ? ' is-ready' : ''}`} />
+          {/* allowpopups — presence-атрибут (строкой: React для него true в DOM не пишет): window.open пульта — в main */}
+          <webview ref={ref} src={src} partition={`persist:v2-${conn.id}`} allowpopups={'' as unknown as boolean} className={`v2-webview${ready && !failed ? ' is-ready' : ''}`} />
         </>
       ) : (
         <div className="empty">

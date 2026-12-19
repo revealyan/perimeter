@@ -1,0 +1,178 @@
+// Мост окно ↔ пульт v2 (Э3-4) — без DOM: фейковый webview (contentWindow с записью postMessage: адресат, targetOrigin,
+// transfer), фейковый канал и фейковый IPC. Фильтр кадров пульта, ответы, «этот компьютер» — отказ без единого IPC,
+// onForwards — событие пульту, detach. Настоящий Electron — стенд scripts/ports-shot.mts.
+import { describe, expect, it, vi } from 'vitest';
+import { attachPultBridge, createPultBridge, fakeChannel, forwardsOf, ipcErrorText, parsePultFrame, PULT_HANDSHAKE, PULT_ORIGIN } from './pultBridge';
+import type { Forward } from '../connections';
+
+type Listener = () => void;
+/** <webview> подставной: contentWindow гостя (запись postMessage) и слушатели dom-ready. */
+function fakeWebview(contentWindow: unknown = {}) {
+  const listeners = new Set<Listener>();
+  const posts: Array<{ data: unknown; origin: string; transfer: unknown[] }> = [];
+  const w = {
+    contentWindow: contentWindow as Window | null,
+    posts,
+    addEventListener: (t: string, l: Listener) => { if (t === 'dom-ready') listeners.add(l); },
+    removeEventListener: (t: string, l: Listener) => { if (t === 'dom-ready') listeners.delete(l); },
+    domReady: () => { for (const l of [...listeners]) l(); },
+    listeners,
+  };
+  if (contentWindow && typeof contentWindow === 'object') (contentWindow as { postMessage: unknown }).postMessage = (data: unknown, origin: string, transfer: unknown[] = []) => { posts.push({ data, origin, transfer }); };
+  return w;
+}
+const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+const fwd = (connId: string, remotePort: number, localPort: number): Forward => ({ connId, remotePort, localPort, url: `http://127.0.0.1:${localPort}` });
+
+describe('кадр от пульта (parsePultFrame)', () => {
+  it('три типа с числовым id; у портовых — целый порт 1…65535; без id, чужой тип, не объект — игнор (null)', () => {
+    expect(parsePultFrame({ id: 1, type: 'perimeter:forward', port: 3000 })).toEqual({ frame: { id: 1, type: 'perimeter:forward', port: 3000 } });
+    expect(parsePultFrame({ id: '2', type: 'perimeter:unforward', port: '3000' })).toEqual({ frame: null });
+    expect(parsePultFrame({ id: 2, type: 'perimeter:unforward', port: '3000' })).toEqual({ frame: { id: 2, type: 'perimeter:unforward', port: 3000 } });
+    expect(parsePultFrame({ id: 3, type: 'perimeter:forwards' })).toEqual({ frame: { id: 3, type: 'perimeter:forwards' } });
+    expect(parsePultFrame({ type: 'perimeter:forwards' })).toEqual({ frame: null });
+    expect(parsePultFrame({ id: 1, type: 'perimeter:open-external', port: 22 })).toEqual({ frame: null });
+    expect(parsePultFrame('perimeter:forward')).toEqual({ frame: null });
+    expect(parsePultFrame(null)).toEqual({ frame: null });
+    expect(parsePultFrame({ id: NaN, type: 'perimeter:forwards' })).toEqual({ frame: null });
+  });
+  it('порт вне диапазона / не число — ответ-отказ с тем же id (пульт не ждёт до таймаута)', () => {
+    expect(parsePultFrame({ id: 4, type: 'perimeter:forward', port: 0 })).toEqual({ frame: null, reply: { id: 4, type: 'perimeter:forward', ok: false, reason: 'error', message: 'неверный номер порта' } });
+    expect(parsePultFrame({ id: 5, type: 'perimeter:forward', port: 65536 })?.reply?.ok).toBe(false);
+    expect(parsePultFrame({ id: 6, type: 'perimeter:unforward' })?.reply?.ok).toBe(false);
+    expect(parsePultFrame({ id: 7, type: 'perimeter:forward', port: 3000.5 })?.reply?.ok).toBe(false);
+  });
+});
+
+describe('ответы моста над IPC (createPultBridge)', () => {
+  it('«этот компьютер»: forward/unforward — отказ local словами, forwards — пуст; IPC не зовётся вообще', async () => {
+    const ipc = { forwardPort: vi.fn(), unforwardPort: vi.fn(), forwards: vi.fn() };
+    const b = createPultBridge({ connId: 'local-v2', local: true, ipc });
+    const r = await b.handle({ id: 1, type: 'perimeter:forward', port: 3000 });
+    expect(r).toMatchObject({ id: 1, type: 'perimeter:forward', ok: false, reason: 'local' });
+    expect(r.message).toContain('Этот компьютер');
+    expect(await b.handle({ id: 2, type: 'perimeter:unforward', port: 3000 })).toMatchObject({ id: 2, ok: false, reason: 'local' });
+    expect(await b.handle({ id: 3, type: 'perimeter:forwards' })).toEqual({ id: 3, type: 'perimeter:forwards', ok: true, forwards: [] });
+    expect(b.forwardsEvent([fwd('local-v2', 1, 1)])).toEqual({ id: null, type: 'perimeter:forwards', ok: true, forwards: [] });
+    expect(ipc.forwardPort).not.toHaveBeenCalled();
+    expect(ipc.unforwardPort).not.toHaveBeenCalled();
+    expect(ipc.forwards).not.toHaveBeenCalled();
+  });
+
+  it('сервер: forward → url от IPC с connId открытой среды; отказ IPC — словами без обёртки Electron; без forwardPort в мосте — «только в приложении»', async () => {
+    const ipc = { forwardPort: vi.fn(async (port: number, connId: string) => { if (port === 22) throw new Error("Error invoking remote method 'perimeter:forward-port': Error: ssh-туннель не поднят — дождитесь подключения к VPS"); return `http://127.0.0.1:${port === 3000 ? 3000 : 40000 + port}`; }) };
+    const b = createPultBridge({ connId: 'c-v2', local: false, ipc });
+    expect(await b.handle({ id: 1, type: 'perimeter:forward', port: 3000 })).toEqual({ id: 1, type: 'perimeter:forward', ok: true, url: 'http://127.0.0.1:3000' });
+    expect(ipc.forwardPort).toHaveBeenCalledWith(3000, 'c-v2');
+    expect(await b.handle({ id: 2, type: 'perimeter:forward', port: 5173 })).toMatchObject({ ok: true, url: 'http://127.0.0.1:45173' });
+    expect(await b.handle({ id: 3, type: 'perimeter:forward', port: 22 })).toEqual({ id: 3, type: 'perimeter:forward', ok: false, reason: 'error', message: 'ssh-туннель не поднят — дождитесь подключения к VPS' });
+    const old = createPultBridge({ connId: 'c-v2', local: false, ipc: {} });
+    expect(await old.handle({ id: 4, type: 'perimeter:forward', port: 3000 })).toMatchObject({ ok: false, reason: 'error', message: 'проброс портов — только в приложении' });
+    expect(await old.handle({ id: 5, type: 'perimeter:unforward', port: 3000 })).toMatchObject({ ok: false, message: 'проброс портов — только в приложении' });
+    expect(await old.handle({ id: 6, type: 'perimeter:forwards' })).toMatchObject({ ok: false, message: 'проброс портов — только в приложении' });
+  });
+
+  it('сервер: unforward → removed из IPC (false — проброса не было, но ok); forwards — только этой среды и только целые записи', async () => {
+    const bad: unknown[] = [fwd('c-v2', 3000, 3000), fwd('c-other', 80, 8080), { connId: 'c-v2', remotePort: 0, localPort: 1, url: 'x' }, { connId: 'c-v2', remotePort: 1, localPort: 70000, url: 'x' }, { connId: 'c-v2', remotePort: 2, localPort: 2 }];
+    const ipc = { forwardPort: vi.fn(), unforwardPort: vi.fn(async (port: number) => port === 3000), forwards: vi.fn(async () => bad as Forward[]) };
+    const b = createPultBridge({ connId: 'c-v2', local: false, ipc });
+    expect(await b.handle({ id: 1, type: 'perimeter:unforward', port: 3000 })).toEqual({ id: 1, type: 'perimeter:unforward', ok: true, removed: true });
+    expect(ipc.unforwardPort).toHaveBeenCalledWith(3000, 'c-v2');
+    expect(await b.handle({ id: 2, type: 'perimeter:unforward', port: 4000 })).toEqual({ id: 2, type: 'perimeter:unforward', ok: true, removed: false });
+    expect(await b.handle({ id: 3, type: 'perimeter:forwards' })).toEqual({ id: 3, type: 'perimeter:forwards', ok: true, forwards: [fwd('c-v2', 3000, 3000)] });
+    expect(forwardsOf(undefined, 'c-v2')).toEqual([]);
+  });
+});
+
+describe('мост на webview (attachPultBridge)', () => {
+  const ipc = () => ({ forwardPort: vi.fn(async (port: number) => `http://127.0.0.1:${port}`), unforwardPort: vi.fn(async () => true), forwards: vi.fn(async () => [fwd('c-v2', 3000, 3000)]) });
+
+  it('dom-ready → порт гостю: contentWindow.postMessage с кадром handshake, targetOrigin app://perimeter и портом в transfer; кадр пульта по порту → ответ туда же', async () => {
+    const w = fakeWebview();
+    const detach = attachPultBridge(w, { connId: 'c-v2', local: false, ipc: ipc(), channel: fakeChannel });
+    expect(w.posts).toEqual([]);
+    w.domReady();
+    expect(w.posts).toHaveLength(1);
+    expect(w.posts[0]!.origin).toBe(PULT_ORIGIN);
+    expect(w.posts[0]!.data).toEqual({ type: PULT_HANDSHAKE, conn: 'c-v2', local: false });
+    expect(w.posts[0]!.transfer).toHaveLength(1);
+    // пульт: принял порт, шлёт forward
+    const pult = w.posts[0]!.transfer[0] as { onmessage: ((ev: { data: unknown }) => void) | null; postMessage: (d: unknown) => void };
+    const got: unknown[] = [];
+    pult.onmessage = (ev) => { got.push(ev.data); };
+    pult.postMessage({ id: 7, type: 'perimeter:forward', port: 3000 });
+    await tick();
+    expect(got).toEqual([{ id: 7, type: 'perimeter:forward', ok: true, url: 'http://127.0.0.1:3000' }]);
+    pult.postMessage({ id: 8, type: 'perimeter:forwards' });
+    await tick();
+    expect(got[1]).toMatchObject({ id: 8, ok: true, forwards: [{ remotePort: 3000, localPort: 3000 }] });
+    // чужой кадр — тишина; неверный порт — отказ с id
+    pult.postMessage({ hello: 'world' });
+    pult.postMessage({ id: 9, type: 'perimeter:forward', port: 70000 });
+    await tick();
+    expect(got).toHaveLength(3);
+    expect(got[2]).toMatchObject({ id: 9, ok: false, message: 'неверный номер порта' });
+    detach();
+  });
+
+  it('local: handshake с local:true, forward пульта → отказ local; без contentWindow — молча; detach закрывает порт, снимает dom-ready и отписывает onForwards', async () => {
+    const w = fakeWebview();
+    let emit: ((l: Forward[]) => void) | null = null;
+    const dispose = vi.fn();
+    const onForwards = vi.fn((cb: (l: Forward[]) => void) => { emit = cb; return Object.assign(Promise.resolve([fwd('c-v2', 3000, 3000)]), { dispose }); });
+    const i = { ...ipc(), onForwards };
+    const detach = attachPultBridge(w, { connId: 'c-v2', local: true, ipc: i });
+    w.domReady();
+    expect(w.posts[0]!.data).toEqual({ type: PULT_HANDSHAKE, conn: 'c-v2', local: true });
+    const pult = w.posts[0]!.transfer[0] as { onmessage: ((ev: { data: unknown }) => void) | null; postMessage: (d: unknown) => void };
+    const got: unknown[] = [];
+    pult.onmessage = (ev) => { got.push(ev.data); };
+    pult.postMessage({ id: 1, type: 'perimeter:forward', port: 3000 });
+    await tick();
+    expect(got).toEqual([{ id: 1, type: 'perimeter:forward', ok: false, reason: 'local', message: expect.stringContaining('Этот компьютер') }]);
+    expect(i.forwardPort).not.toHaveBeenCalled();
+    // событие onForwards: локальной среде — пустой список (id null)
+    emit!([fwd('c-v2', 3000, 3000)]);
+    await tick();
+    expect(got[1]).toEqual({ id: null, type: 'perimeter:forwards', ok: true, forwards: [] });
+    detach();
+    expect(w.listeners.size).toBe(0);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    // после detach события не уходят (порт закрыт) — не падает
+    emit!([fwd('c-v2', 3000, 3000)]);
+    await tick();
+    expect(got).toHaveLength(2);
+    // без contentWindow (гость ещё не создан) — dom-ready не роняет
+    const bare = fakeWebview(null);
+    const d2 = attachPultBridge(bare, { connId: 'c-v2', local: false, ipc: ipc(), channel: fakeChannel });
+    expect(() => bare.domReady()).not.toThrow();
+    expect(bare.posts).toEqual([]);
+    d2();
+  });
+
+  it('повторный dom-ready (перезагрузка пульта) — новый канал: прежний порт закрыт, прежние кадры пульта больше не обрабатываются', async () => {
+    const w = fakeWebview();
+    const i = ipc();
+    let closed = 0;
+    attachPultBridge(w, { connId: 'c-v2', local: false, ipc: i, channel: () => { const c = fakeChannel(); const orig = c.port1.close; c.port1.close = () => { closed++; orig?.(); }; return c; } });
+    w.domReady();
+    w.domReady();
+    expect(w.posts).toHaveLength(2);
+    const first = w.posts[0]!.transfer[0] as { postMessage: (d: unknown) => void; onmessage: ((ev: { data: unknown }) => void) | null };
+    const second = w.posts[1]!.transfer[0] as { postMessage: (d: unknown) => void; onmessage: ((ev: { data: unknown }) => void) | null };
+    const got: unknown[] = [];
+    second.onmessage = (ev) => { got.push(ev.data); };
+    first.postMessage({ id: 1, type: 'perimeter:forward', port: 3000 });
+    second.postMessage({ id: 2, type: 'perimeter:forward', port: 3000 });
+    await tick();
+    expect(closed).toBeGreaterThanOrEqual(1);
+    expect(got).toEqual([{ id: 2, type: 'perimeter:forward', ok: true, url: 'http://127.0.0.1:3000' }]);
+    expect(i.forwardPort).toHaveBeenCalledTimes(1);
+  });
+
+  it('текст ошибки IPC без обёртки Electron', () => {
+    expect(ipcErrorText(new Error("Error invoking remote method 'perimeter:forward-port': Error: порт занят"))).toBe('порт занят');
+    expect(ipcErrorText(new Error('порт занят'))).toBe('порт занят');
+    expect(ipcErrorText('x')).toBe('x');
+  });
+});

@@ -1,4 +1,5 @@
-// Карточки на живых данных (этап 3, Э3-1: «Файлы», «Изменения», «Приложение»; Э3-2: «Терминал» — LiveTermCard.tsx) — команды панелей хоста движков
+// Карточки на живых данных (этап 3, Э3-1: «Файлы», «Изменения», «Приложение»; Э3-2: «Терминал» — LiveTermCard.tsx;
+// Э3-4: «Приложение» — проброс портов через мост к окну, lib/bridge.ts) — команды панелей хоста движков
 // (cmd:fs.list/read, cmd:git.status, cmd:net.ports) через LiveSource; право — по таблице протокола (чтение), без
 // права — «недоступно по правам». Данные — в самой карточке (запрос при открытии, смена папки, «обновить»); папка и
 // просмотр файла «Файлов» — в состоянии пульта (по сессии), чтобы «Изменения» открыли файл в «Файлах». Виды (список,
@@ -12,6 +13,7 @@ import {
   type FsEntry, type FsList, type FsRead, type GitFile, type GitStatus, type ListenPort, type PanelCmd,
 } from '../lib/panels';
 import { isDesktopApp } from '../lib/liveUi';
+import { HANDSHAKE_WAIT_MS, bridgeCall, bridgeClient, bridgeInfo, waitForBridge, type BridgeClient, type BridgeForward, type BridgeInfo } from '../lib/bridge';
 import { cx } from '../lib/cx';
 import { Icon } from './Icon';
 
@@ -128,14 +130,56 @@ export function DiffListView({ git, onOpen, onRefresh }: { git: GitStatus; onOpe
   );
 }
 
-/** Приложение: слушающие порты машины хоста — процесс, порт, адрес; локальному хабу — ссылкой в новой вкладке, иначе подсказка о пробросе. */
-export function AppListView({ ports, local, onRefresh }: { ports: ListenPort[]; local: boolean; onRefresh: () => void }): ReactNode {
+/** Как карточка «Приложение» обращается с адресами: локальный хаб — ссылкой напрямую, окно приложения — пробросом, иначе — только список. */
+export type PortMode = 'local' | 'app' | 'none';
+/** local: хаб на этой машине (страница с loopback не из приложения) или окно открыло «этот компьютер»; app: окно обещало мост (bridge=1). */
+export function portMode(o: { desktop: boolean; hostname: string; bridge: BridgeInfo | null }): PortMode {
+  if (localHub(o) || o.bridge?.kind === 'local') return 'local';
+  return o.bridge?.kind === 'app' ? 'app' : 'none';
+}
+
+/** Приложение: проброшенный порт — ссылкой в браузер и «×» убрать; не проброшен — «Открыть здесь» (проброс) или «пробрасываю…». */
+function PortActions({ port, forward, busy, onOpen, onUnforward }: { port: number; forward: BridgeForward | undefined; busy: boolean; onOpen: (port: number) => void; onUnforward: (port: number) => void }): ReactNode {
+  if (forward) {
+    return (
+      <>
+        <a className="lnk2" href={forward.url} target="_blank" rel="noreferrer" data-live="port-open" data-local={forward.localPort}>127.0.0.1:{forward.localPort}<Icon n="ext" s /></a>
+        <button type="button" className="xb" onClick={() => onUnforward(port)} aria-label={`Убрать проброс :${port}`} title="Убрать проброс" data-live="port-unforward"><Icon n="x" s /></button>
+      </>
+    );
+  }
+  if (busy) return <span className="app-busy" role="status" data-live="port-forwarding"><Icon n="restart" s className="spin" />пробрасываю…</span>;
+  return <button type="button" className="btn sm" onClick={() => onOpen(port)} data-live="port-forward">Открыть здесь</button>;
+}
+
+/**
+ * Приложение: слушающие порты машины хоста — процесс, порт, адрес. mode 'local' — ссылкой в новой вкладке; 'app' —
+ * «Открыть здесь» (окно пробросит порт на компьютер владельца) и список проброшенных над списком с «убрать»; 'none' —
+ * только список (телефон, стенд без приложения).
+ */
+export function AppListView({ ports, mode, forwards = [], busy = null, error = null, onOpen, onUnforward, onRefresh }: {
+  ports: ListenPort[]; mode: PortMode; forwards?: readonly BridgeForward[]; busy?: number | null; error?: string | null;
+  onOpen: (port: number) => void; onUnforward: (port: number) => void; onRefresh: () => void;
+}): ReactNode {
   const shown = ports.slice(0, PORTS_SHOW);
+  const byRemote = new Map(forwards.map((f) => [f.remotePort, f]));
   return (
-    <div className="c-b" data-live="app" data-ports={ports.length}>
+    <div className="c-b app-card" data-live="app" data-ports={ports.length} data-mode={mode}>
       <CardBar tools={<Tool label="Обновить" icon="refresh" onClick={onRefresh} />}>
-        <Icon n="app" /><span className="lnk">Машина хоста</span><span className="n">· {ports.length} {plural(ports.length, 'порт', 'порта', 'портов')}</span>
+        <Icon n="app" /><span className="lnk">Машина хоста</span><span className="n">· {ports.length} {plural(ports.length, 'порт', 'порта', 'портов')}{mode === 'app' && forwards.length > 0 ? ` · ${forwards.length} здесь` : ''}</span>
       </CardBar>
+      {mode === 'app' && forwards.length > 0 && (
+        <div className="fws" role="list" aria-label="Проброшенные порты" data-live="forwards">
+          <span className="dim">Здесь:</span>
+          {forwards.map((f) => (
+            <span className="fw" role="listitem" key={f.remotePort} data-remote-port={f.remotePort}>
+              <b>:{f.remotePort}</b><span className="dim">→</span><a className="lnk2" href={f.url} target="_blank" rel="noreferrer">127.0.0.1:{f.localPort}</a>
+              <button type="button" className="xb" onClick={() => onUnforward(f.remotePort)} aria-label={`Убрать проброс :${f.remotePort}`} title="Убрать проброс" data-live="port-unforward"><Icon n="x" s /></button>
+            </span>
+          ))}
+        </div>
+      )}
+      {mode === 'app' && error && <PanelNote alert live="app-error">{error}</PanelNote>}
       {ports.length === 0 && <PanelNote status>Нет слушающих портов.</PanelNote>}
       {shown.length > 0 && (
         <div className="plist" role="list" aria-label="Слушающие порты">
@@ -143,16 +187,18 @@ export function AppListView({ ports, local, onRefresh }: { ports: ListenPort[]; 
             <div className="arow" role="listitem" key={`${p.host}:${p.port}`} data-port={p.port} data-process={p.process ?? ''}>
               <Icon n={portIcon(p.process)} /><b>{portProcess(p)}</b><code>:{p.port}</code>
               <span className="st">
-                {local
+                {mode === 'local'
                   ? <a className="lnk2" href={portUrl(p)} target="_blank" rel="noreferrer" data-live="port-open">127.0.0.1:{p.port}<Icon n="ext" s /></a>
-                  : <span>127.0.0.1:{p.port}</span>}
+                  : mode === 'app'
+                    ? <PortActions port={p.port} forward={byRemote.get(p.port)} busy={busy === p.port} onOpen={onOpen} onUnforward={onUnforward} />
+                    : <span>127.0.0.1:{p.port}</span>}
               </span>
             </div>
           ))}
         </div>
       )}
       {ports.length > shown.length && <PanelNote>и ещё {ports.length - shown.length}</PanelNote>}
-      <PanelNote>{local ? 'Хаб на этом компьютере — адрес открывается новой вкладкой.' : 'Открыть здесь — проброс портов, Э3-4.'}</PanelNote>
+      <PanelNote>{mode === 'local' ? 'Хаб на этом компьютере — адрес открывается новой вкладкой.' : mode === 'app' ? '«Открыть здесь» пробрасывает порт на этот компьютер через приложение — адрес откроется в браузере.' : 'Открыть здесь — из приложения на компьютере владельца: оно пробросит порт.'}</PanelNote>
     </div>
   );
 }
@@ -245,12 +291,59 @@ export function LiveDiffCard(): ReactNode {
   return <DiffListView git={load.data} onOpen={(f) => c.openFile(sid!, f.path)} onRefresh={load.refresh} />;
 }
 
-/** Карточка «Приложение» на живых данных: порты машины хоста. */
+interface Forwards { list: BridgeForward[]; busy: number | null; error: string | null; open: (port: number) => void; unforward: (port: number) => void; refresh: () => Promise<void> }
+
+/** Пробросы окна (Э3-4): список — из ответа forwards и событий окна; «Открыть здесь» — forward → адрес в новой вкладке; «убрать» — unforward; отказ — словами. */
+function useForwards(enabled: boolean): Forwards {
+  const [list, setList] = useState<BridgeForward[]>([]);
+  const [busy, setBusy] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    let off = (): void => undefined;
+    const attach = (c: BridgeClient): void => {
+      off = c.subscribe((l) => { if (alive) setList([...l]); });
+      void c.call('perimeter:forwards').then((r) => { if (alive && r?.ok && r.forwards) setList(r.forwards); });
+    };
+    // порт от окна мог уже прийти (пульт встал позже окна) — иначе ждём его вслед за первым запросом
+    const now = bridgeClient();
+    if (now) attach(now);
+    else void waitForBridge(HANDSHAKE_WAIT_MS).then((c) => { if (alive && c) attach(c); });
+    return () => { alive = false; off(); };
+  }, [enabled]);
+  const refresh = async (): Promise<void> => {
+    const r = await bridgeCall('perimeter:forwards');
+    if (r?.ok && r.forwards) setList(r.forwards);
+  };
+  const open = async (port: number): Promise<void> => {
+    const known = list.find((f) => f.remotePort === port);
+    if (known) { window.open(known.url, '_blank'); return; }
+    setBusy(port);
+    setError(null);
+    try {
+      const r = await bridgeCall('perimeter:forward', { port });
+      if (!r) return;
+      if (r.ok && r.url) { window.open(r.url, '_blank'); await refresh(); }
+      else setError(`Порт ${port}: ${r.message ?? 'не пробросился'}`);
+    } finally { setBusy(null); }
+  };
+  const unforward = async (port: number): Promise<void> => {
+    const r = await bridgeCall('perimeter:unforward', { port });
+    if (r && !r.ok) setError(`Порт ${port}: ${r.message ?? 'не убрался'}`);
+    await refresh();
+  };
+  return { list, busy, error, open, unforward, refresh };
+}
+
+/** Карточка «Приложение» на живых данных: порты машины хоста; адреса — напрямую, через мост окна или только список. */
 export function LiveAppCard(): ReactNode {
   const { source, allowed, online, right } = usePanel('cmd:net.ports');
   const load = useLoad<ListenPort[]>(allowed && online, () => source!.netPorts(), 'ports');
+  const mode = portMode({ desktop: isDesktopApp(), hostname: location.hostname, bridge: bridgeInfo() });
+  const fw = useForwards(mode === 'app');
   if (!allowed && source) return <NoRight right={right!} what="Порты машины" />;
   if (!online) return <Offline />;
   if (load.data === null) return <PanelPending load={load} />;
-  return <AppListView ports={load.data} local={localHub({ desktop: isDesktopApp(), hostname: location.hostname })} onRefresh={load.refresh} />;
+  return <AppListView ports={load.data} mode={mode} forwards={fw.list} busy={fw.busy} error={fw.error} onOpen={(p) => void fw.open(p)} onUnforward={(p) => void fw.unforward(p)} onRefresh={() => { load.refresh(); if (mode === 'app') void fw.refresh(); }} />;
 }

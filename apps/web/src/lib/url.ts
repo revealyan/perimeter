@@ -2,6 +2,7 @@
 // открывается состояние (стенд, закладки), при переходах адрес обновляется без перезагрузки.
 // Перенос сессий (этап 2, Э2-7): приложение передаёт странице цели — `env` (метка этой среды — подпись «переехала
 // из …» на цели) и `targets` (json [{id, name, wsUrl}] — остальные среды v2, до которых окно дотягивается туннелями).
+// Проброс портов (этап 3, Э3-4): `bridge` — мост к окну приложения для карточки «Приложение».
 import type { Nav } from '../data/types';
 import { SECTIONS, type SectionId } from '../data/mock';
 
@@ -67,4 +68,18 @@ export function parseTargets(params: URLSearchParams): { env: string | null; tar
     targets.push({ id, name: name.slice(0, 120), wsUrl });
   }
   return { env, targets };
+}
+
+/** Мост к окну приложения (Э3-4): 'app' — проброс портов делает окно, среда conn; 'local' — «этот компьютер», адреса открываются напрямую. */
+export type BridgeInfo = { kind: 'app'; conn: string } | { kind: 'local' };
+/**
+ * Мост из адреса страницы: `bridge=1&conn=<id>` (сервер v2 — окно передаёт id открытой среды; без conn — мост есть,
+ * среда неизвестна), `bridge=local` («этот компьютер»); иначе — моста нет (телефон по ключу, стенд без приложения).
+ */
+export function parseBridge(params: URLSearchParams): BridgeInfo | null {
+  const b = params.get('bridge');
+  if (b === 'local') return { kind: 'local' };
+  if (b !== '1') return null;
+  const conn = params.get('conn')?.trim() ?? '';
+  return { kind: 'app', conn: conn.slice(0, 120) };
 }

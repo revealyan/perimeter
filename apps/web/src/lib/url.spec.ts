@@ -1,7 +1,7 @@
 // Адрес страницы: по нему открывается то же состояние; неизвестный раздел настроек — «Общие». Цели переноса и метка
-// среды (Э2-7) — из параметров targets/env, что передало приложение.
+// среды (Э2-7) — из параметров targets/env, что передало приложение; мост к окну для проброса портов (Э3-4) — bridge/conn.
 import { describe, expect, it } from 'vitest';
-import { navOf, parseTargets, parseView, viewParams } from './url';
+import { navOf, parseBridge, parseTargets, parseView, viewParams } from './url';
 
 describe('адрес страницы', () => {
   it('по умолчанию — последняя сессия', () => {
@@ -43,5 +43,20 @@ describe('цели переноса из адреса (Э2-7)', () => {
     expect(r.targets.map((t) => t.id)).toEqual(['c-v2', 'd', 'e']);
     expect(r.targets[1]!.wsUrl).toBe('wss://a/ws');
     expect(r.targets[2]!.name).toHaveLength(120);
+  });
+});
+
+describe('мост к окну приложения из адреса (Э3-4)', () => {
+  it('сервер v2: bridge=1&conn=<id> — мост есть, среда по id; без conn — мост есть, среда пустая', () => {
+    expect(parseBridge(new URLSearchParams('live=ws%3A%2F%2F127.0.0.1%3A8801&bridge=1&conn=c-1a2b3c'))).toEqual({ kind: 'app', conn: 'c-1a2b3c' });
+    expect(parseBridge(new URLSearchParams('bridge=1'))).toEqual({ kind: 'app', conn: '' });
+    expect(parseBridge(new URLSearchParams(`bridge=1&conn=${encodeURIComponent('c a&b')}`))).toEqual({ kind: 'app', conn: 'c a&b' });
+    expect(parseBridge(new URLSearchParams(`bridge=1&conn=${'x'.repeat(200)}`))).toEqual({ kind: 'app', conn: 'x'.repeat(120) });
+  });
+  it('«этот компьютер»: bridge=local — адреса напрямую; без bridge, bridge=0, true, другой текст — моста нет', () => {
+    expect(parseBridge(new URLSearchParams('bridge=local&conn=local-v2'))).toEqual({ kind: 'local' });
+    expect(parseBridge(new URLSearchParams(''))).toBeNull();
+    expect(parseBridge(new URLSearchParams('conn=c-v2'))).toBeNull();
+    for (const v of ['0', 'true', 'yes', 'app', 'LOCAL']) expect(parseBridge(new URLSearchParams(`bridge=${v}&conn=c-v2`))).toBeNull();
   });
 });

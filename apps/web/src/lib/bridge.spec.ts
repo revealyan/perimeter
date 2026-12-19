@@ -1,0 +1,162 @@
+// Мост к окну приложения (Э3-4): разбор ответов, handshake-кадр (источник — не сам пульт, порт обязателен), клиент
+// над портом — запрос-ответ по id, таймаут, чужой id, события списка пробросов, закрытие; bridgeCall — вне моста null.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BRIDGE_TIMEOUT_MS, HANDSHAKE, HANDSHAKE_WAIT_MS, bridgeCall, bridgeInfo, createBridgeClient, installBridge, isHandshake, parseReply, setBridgePort, waitForBridge } from './bridge';
+import type { PortLike } from './bridge';
+
+/** Порт-подставка: postMessage пишет в sent, ответ окно шлёт через deliver(). */
+function fakePort(): PortLike & { sent: unknown[]; deliver: (data: unknown) => void; started: boolean } {
+  const p = { sent: [] as unknown[], onmessage: null as ((ev: { data: unknown }) => void) | null, started: false, postMessage: (d: unknown) => { p.sent.push(d); }, start: () => { p.started = true; }, deliver: (d: unknown) => { p.onmessage?.({ data: d }); } };
+  return p;
+}
+const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+
+beforeEach(() => { setBridgePort(null); });
+afterEach(() => { setBridgePort(null); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe('разбор кадров моста', () => {
+  it('parseReply: id (число или null) + известный тип + логический ok; forwards — только целые записи; чужое — null', () => {
+    expect(parseReply({ id: 1, type: 'perimeter:forward', ok: true, url: 'http://127.0.0.1:3000' })).toEqual({ id: 1, type: 'perimeter:forward', ok: true, url: 'http://127.0.0.1:3000' });
+    expect(parseReply({ id: null, type: 'perimeter:forwards', ok: true, forwards: [{ connId: 'c', remotePort: 3000, localPort: 3000, url: 'http://127.0.0.1:3000' }, { connId: 'c', remotePort: 0, localPort: 1, url: 'x' }, 'junk'] })).toEqual({ id: null, type: 'perimeter:forwards', ok: true, forwards: [{ connId: 'c', remotePort: 3000, localPort: 3000, url: 'http://127.0.0.1:3000' }] });
+    expect(parseReply({ id: 2, type: 'perimeter:forward', ok: false, reason: 'local', message: 'Этот компьютер' })).toEqual({ id: 2, type: 'perimeter:forward', ok: false, reason: 'local', message: 'Этот компьютер' });
+    expect(parseReply({ id: 3, type: 'perimeter:unforward', ok: true, removed: false })).toMatchObject({ removed: false });
+    expect(parseReply({ id: 'x', type: 'perimeter:forwards', ok: true })).toBeNull();
+    expect(parseReply({ id: 1, type: 'perimeter:open', ok: true })).toBeNull();
+    expect(parseReply({ id: 1, type: 'perimeter:forwards', ok: 'yes' })).toBeNull();
+    expect(parseReply({ id: 1, type: 'perimeter:forwards' })).toBeNull();
+    expect(parseReply('perimeter:forwards')).toBeNull();
+    expect(parseReply(null)).toBeNull();
+  });
+
+  it('isHandshake: кадр { type: perimeter:bridge:port } с портом и не от самого себя; собственный postMessage, без порта, чужой тип — null', () => {
+    const port = { postMessage: () => undefined };
+    const self = { name: 'self' };
+    expect(isHandshake({ source: {}, data: { type: HANDSHAKE, conn: 'c-v2' }, ports: [port] }, self)).toBe(port);
+    expect(isHandshake({ source: self, data: { type: HANDSHAKE }, ports: [port] }, self)).toBeNull();
+    expect(isHandshake({ source: {}, data: { type: HANDSHAKE }, ports: [] }, self)).toBeNull();
+    expect(isHandshake({ source: {}, data: { type: HANDSHAKE } }, self)).toBeNull();
+    expect(isHandshake({ source: {}, data: { type: 'perimeter:forwards' }, ports: [port] }, self)).toBeNull();
+    expect(isHandshake({ source: {}, data: { type: HANDSHAKE }, ports: [{ nope: 1 }] }, self)).toBeNull();
+    expect(isHandshake({ source: {}, data: 'x', ports: [port] }, self)).toBeNull();
+  });
+
+  it('installBridge: handshake от окна → порт у страницы (ждущие получают клиента), собственный кадр и чужой — игнор', async () => {
+    const listeners: Array<(e: { source: unknown; data: unknown; ports?: unknown }) => void> = [];
+    const w = { addEventListener: (t: string, l: (e: { source: unknown; data: unknown; ports?: unknown }) => void) => { if (t === 'message') listeners.push(l); } };
+    const self = { name: 'self' };
+    installBridge(w, self);
+    expect(listeners).toHaveLength(1);
+    const waiting = waitForBridge(1000);
+    const port = fakePort();
+    listeners[0]!({ source: {}, data: { type: HANDSHAKE }, ports: [port] });
+    const c = await waiting;
+    expect(c).not.toBeNull();
+    expect(port.started).toBe(true);
+    // собственный кадр пульта (source === window) — не мост
+    listeners[0]!({ source: self, data: { type: HANDSHAKE }, ports: [fakePort()] });
+    await expect(waitForBridge(10)).resolves.toBe(c);
+  });
+});
+
+describe('клиент моста над портом', () => {
+  it('запрос → кадр { id, type, port } в порт; ответ по id резолвит вызов; ответ с чужим id и мусор — игнор', async () => {
+    const port = fakePort();
+    const c = createBridgeClient(port, { conn: 'c-v2' });
+    const p1 = c.call('perimeter:forward', { port: 3000 });
+    expect(port.sent).toEqual([{ id: 1, type: 'perimeter:forward', port: 3000 }]);
+    const p2 = c.call('perimeter:forwards');
+    expect(port.sent[1]).toEqual({ id: 2, type: 'perimeter:forwards' });
+    port.deliver({ id: 99, type: 'perimeter:forward', ok: true, url: 'http://127.0.0.1:1' });
+    port.deliver({ hello: 1 });
+    let done = 0;
+    void p1.then(() => { done++; });
+    await tick();
+    expect(done).toBe(0);
+    port.deliver({ id: 1, type: 'perimeter:forward', ok: true, url: 'http://127.0.0.1:3000' });
+    await expect(p1).resolves.toEqual({ id: 1, type: 'perimeter:forward', ok: true, url: 'http://127.0.0.1:3000' });
+    const f = { connId: 'c-v2', remotePort: 3000, localPort: 3000, url: 'http://127.0.0.1:3000' };
+    port.deliver({ id: 2, type: 'perimeter:forwards', ok: true, forwards: [f, { connId: 'other', remotePort: 80, localPort: 80, url: 'x' }] });
+    await expect(p2).resolves.toMatchObject({ ok: true, forwards: [f] });
+    expect(c.forwards).toEqual([f]);
+  });
+
+  it('таймаут: ответа нет — { ok: false, reason: timeout } словами; таймер снимается ответом', async () => {
+    vi.useFakeTimers();
+    const port = fakePort();
+    const c = createBridgeClient(port, { timeoutMs: 50 });
+    const p = c.call('perimeter:forward', { port: 22 });
+    expect(BRIDGE_TIMEOUT_MS).toBeGreaterThan(1000);
+    expect(HANDSHAKE_WAIT_MS).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(51);
+    await expect(p).resolves.toMatchObject({ id: 1, type: 'perimeter:forward', ok: false, reason: 'timeout' });
+    expect((await p).message).toContain('не ответило');
+    const p2 = c.call('perimeter:forwards', {}, 1000);
+    port.deliver({ id: 2, type: 'perimeter:forwards', ok: true, forwards: [] });
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(p2).resolves.toMatchObject({ ok: true, forwards: [] });
+  });
+
+  it('событие списка (id null) обновляет forwards и зовёт подписчиков; отписка — больше не зовёт; close — ждущие получают closed, новые — closed', async () => {
+    const port = fakePort();
+    const c = createBridgeClient(port, { conn: 'c-v2' });
+    const seen: number[] = [];
+    const off = c.subscribe((l) => seen.push(l.length));
+    port.deliver({ id: null, type: 'perimeter:forwards', ok: true, forwards: [{ connId: 'c-v2', remotePort: 3000, localPort: 3001, url: 'http://127.0.0.1:3001' }] });
+    expect(seen).toEqual([1]);
+    expect(c.forwards).toEqual([{ connId: 'c-v2', remotePort: 3000, localPort: 3001, url: 'http://127.0.0.1:3001' }]);
+    // событие другого типа с id null — не список
+    port.deliver({ id: null, type: 'perimeter:forward', ok: true });
+    expect(seen).toEqual([1]);
+    off();
+    port.deliver({ id: null, type: 'perimeter:forwards', ok: true, forwards: [] });
+    expect(seen).toEqual([1]);
+    expect(c.forwards).toEqual([]);
+    const waiting = c.call('perimeter:forward', { port: 1 });
+    c.close();
+    await expect(waiting).resolves.toMatchObject({ ok: false, reason: 'closed' });
+    await expect(c.call('perimeter:forwards')).resolves.toMatchObject({ ok: false, reason: 'closed' });
+    expect(port.sent).toHaveLength(1);
+  });
+
+  it('порт умер (postMessage бросает) — вызов резолвится closed, не висит', async () => {
+    const port = fakePort();
+    port.postMessage = () => { throw new Error('InvalidStateError: port is closed'); };
+    const c = createBridgeClient(port);
+    await expect(c.call('perimeter:forwards')).resolves.toMatchObject({ ok: false, reason: 'closed' });
+  });
+});
+
+describe('bridgeCall страницы', () => {
+  const stubLocation = (search: string): void => { vi.stubGlobal('location', { search, host: '127.0.0.1:5174', origin: 'http://127.0.0.1:5174', href: `http://127.0.0.1:5174/${search}`, protocol: 'http:', pathname: '/' }); };
+
+  it('адрес без bridge (телефон, стенд) и bridge=local — null: окно не спрашиваем; bridge=1&conn — мост', async () => {
+    stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8792');
+    expect(bridgeInfo()).toBeNull();
+    expect(await bridgeCall('perimeter:forward', { port: 3000 })).toBeNull();
+    stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8792&bridge=local&conn=local-v2');
+    expect(bridgeInfo()).toEqual({ kind: 'local' });
+    expect(await bridgeCall('perimeter:forwards')).toBeNull();
+    stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8801&bridge=1&conn=c-v2');
+    expect(bridgeInfo()).toEqual({ kind: 'app', conn: 'c-v2' });
+  });
+
+  it('bridge=1, порт ещё не пришёл: ждёт до waitMs → no-bridge словами; порт пришёл за время ожидания — запрос уходит и отвечает; фильтр списка по conn адреса', async () => {
+    stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8801&bridge=1&conn=c-v2');
+    const slow = bridgeCall('perimeter:forward', { port: 3000 }, 1000, 30);
+    await expect(slow).resolves.toMatchObject({ ok: false, reason: 'no-bridge' });
+    // порт приходит, пока ждём
+    const waiting = bridgeCall('perimeter:forward', { port: 3000 }, 1000, 1000);
+    const port = fakePort();
+    setBridgePort(port);
+    await tick();
+    expect(port.sent).toEqual([{ id: 1, type: 'perimeter:forward', port: 3000 }]);
+    port.deliver({ id: 1, type: 'perimeter:forward', ok: false, reason: 'local', message: 'x' });
+    await expect(waiting).resolves.toMatchObject({ ok: false, reason: 'local' });
+    // фильтр списка по conn адреса: клиенту с conn достаются только записи его среды
+    const port2 = fakePort();
+    const c2 = createBridgeClient(port2, { conn: 'c-v2' });
+    const p2 = c2.call('perimeter:forwards');
+    port2.deliver({ id: 1, type: 'perimeter:forwards', ok: true, forwards: [{ connId: 'other', remotePort: 1, localPort: 1, url: 'u' }, { connId: 'c-v2', remotePort: 2, localPort: 2, url: 'u' }] });
+    expect((await p2).forwards).toEqual([{ connId: 'c-v2', remotePort: 2, localPort: 2, url: 'u' }]);
+  });
+});

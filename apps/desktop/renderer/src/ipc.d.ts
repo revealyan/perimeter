@@ -114,8 +114,8 @@ declare global {
       unforwardPort?(remotePort: number, connId?: string): Promise<boolean>;
       /** текущие пробросы всех подключений */
       forwards?(): Promise<PerimeterForward[]>;
-      /** список пробросов при каждом изменении; резолвится текущим */
-      onForwards?(cb: (list: PerimeterForward[]) => void): Promise<PerimeterForward[]>;
+      /** список пробросов при каждом изменении; резолвится текущим; dispose() — отписаться (мост пульта v2, Э3-4) */
+      onForwards?(cb: (list: PerimeterForward[]) => void): Promise<PerimeterForward[]> & { dispose(): void };
       /** хост/пользователь/порт ssh первого подключения; null — подключений нет */
       tunnelInfo?(): Promise<{ host: string; user: string; port: number } | null>;
       /** подключения VPS */
