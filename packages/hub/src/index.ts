@@ -9,6 +9,10 @@ export { Projector, toolKind, isSignal, type Effect, type ItemRef } from './proj
 export { fileEdit, editOf, linesOf, type Hunk, type DiffLine, type EditInfo } from './hunks.js';
 export { journalPath, readJournal, appendJournal, deleteJournal, healJournal, toLine, parseLine, type Loaded } from './journal.js';
 export { Hub, queueFor, isBulky, type Challenge, type HubConn, type HubOptions, type SessionRegistry, type Dispatch, type ReplyData } from './hub.js';
+export {
+  SearchIndex, SECRET_RULES, maskSecrets, normalizeWord, tokenize, queryWords, highlight, snippetAt, headSnippet, replayItems, searchKindLabel, spreadByKind, fieldText,
+  NAME_CHARS, STEP_INPUT_CHARS, STEP_OUTPUT_CHARS, STEP_RESULT_CHARS, type SearchIndexOptions, type Token,
+} from './search.js';
 export { startHubServer, originKind, tickConn, Conn, BAD_FRAMES_MAX, type HubServer, type HubServerOptions, type OriginKind, type Wire } from './wss.js';
 export {
   DeviceRegistry, FileDeviceStore, MemoryDeviceStore, Pairing, deviceRecordSchema, DEVICE_SEEN_EVERY_MS, PAIR_PENDING_MAX,

@@ -8,11 +8,15 @@ import { PROJECTS, timeLabel } from '../../data/sessions';
 import { archivedSessions, byEnv, envCounts, sidebarGroups, urgentSessions } from '../../lib/sessions';
 import { sidebarProjects } from '../../lib/projects';
 import { LIVE_EMPTY, accessText, harnessChoices, HARNESS_FEATURE, harnessLabel, modelChoices, serverLabel, visibleSections } from '../../lib/liveUi';
-import { rightsLabel } from '../../lib/access';
+import { ago, rightsLabel } from '../../lib/access';
 import { LiveEmpty } from '../../components/LiveEmpty';
-import { searchDocs } from '../../lib/search';
+import { groupHits, searchDocs, toggleKind, LIVE_GROUPS, LIVE_KINDS, SEARCH_LIMIT_MAX, SEARCH_PAGE } from '../../lib/search';
+import { tookText, useLiveSearch } from '../../lib/liveSearch';
+import { scrollToItem } from '../../lib/jump';
 import { cx } from '../../lib/cx';
-import { useConsole, useFeed } from '../../app/Console';
+import { useConsole, useFeed, type ItemJump } from '../../app/Console';
+import { GROUP_ICON, LiveHitRow } from '../SearchPage';
+import type { SearchHit as HubHit } from '@perimeter/protocol';
 import { Markdown } from '../../lib/markdown';
 import { Icon, type IconName } from '../../components/Icon';
 import { Rich } from '../../components/Rich';
@@ -159,38 +163,40 @@ function PComposer({ mode, onSent }: { mode: 'session' | 'draft'; onSent: () => 
 }
 
 function PFeedItem({ item, onResolve }: { item: FeedItem; onResolve: (item: Extract<FeedItem, { kind: 'permission' }>, r: 'allow' | 'deny') => void }) {
+  // id элемента хаба — на корне записи: переход из поиска (Э3-7a) находит её в ленте телефона
+  const fid = 'id' in item && item.id !== undefined ? { 'data-feed-id': item.id } : {};
   if (item.kind === 'you') return (
-    <div className="pme" data-status={item.status}>
+    <div className="pme" data-status={item.status} {...fid}>
       {item.md !== undefined ? <Markdown text={item.md} /> : item.paragraphs.map((p, i) => <span key={i}><Rich parts={p} />{i < item.paragraphs.length - 1 ? ' ' : ''}</span>)}
       {(item.images ?? 0) > 0 && <span className="qtag imgs"><Icon n="img" s />{item.images}</span>}
       {item.status === 'queued' && <span className="qtag queued">в очереди</span>}
     </div>
   );
   // живые данные: размышление — только текстом (Thinking/Verbose), строку «Размышление · N с» на телефоне не показываем
-  if (item.kind === 'think') return item.id === undefined ? null : <div className="pthink">{item.typing ? 'Размышляет…' : <Markdown text={item.md ?? ''} />}</div>;
+  if (item.kind === 'think') return item.id === undefined ? null : <div className="pthink" {...fid}>{item.typing ? 'Размышляет…' : <Markdown text={item.md ?? ''} />}</div>;
   if (item.kind === 'handoff') return <div className="pagent dim">{'Переехала из VPS · файлы снапшотом за '}{item.snapshot}{', ветка '}<code className="inl">{item.branch}</code></div>;
   if (item.kind === 'moved') return <div className="pagent dim" role="note" data-live="moved-from">Сессия переехала из «{item.from}» — история и настройки с собой; работа продолжается здесь.</div>;
-  if (item.kind === 'compact') return <div className="pagent dim pcompact" role="note">{item.title}{item.meta ? ` · ${item.meta}` : ''}{item.failed && item.error ? ` · ${item.error}` : ''}</div>;
-  if (item.kind === 'stop') return <div className="pquiet">остановлено</div>;
-  if (item.kind === 'error') return <div className="perr" role="alert">{item.text}</div>;
+  if (item.kind === 'compact') return <div className="pagent dim pcompact" role="note" {...fid}>{item.title}{item.meta ? ` · ${item.meta}` : ''}{item.failed && item.error ? ` · ${item.error}` : ''}</div>;
+  if (item.kind === 'stop') return <div className="pquiet" {...fid}>остановлено</div>;
+  if (item.kind === 'error') return <div className="perr" role="alert" {...fid}>{item.text}</div>;
   if (item.kind === 'notice') return null;
   if (item.kind === 'steps') {
     return (
-      <div className="psteps">
+      <div className="psteps" {...fid}>
         <div className="sh"><Icon n="d" s />{item.title}<span className="r">{item.meta.replace(/^· /, '')}</span></div>
         {item.steps.slice(0, 2).map((s, i) => (
-          <div className="pstep" key={i}><span>{s.tool}</span><span className="o">{s.target.replace(/^.*\/(?=[^/]+$)/, '…/')}</span><span className="res">{s.res.map(([t, cls]) => (cls ? <b key={t} className={cls}>{t}</b> : t))}</span></div>
+          <div className="pstep" key={i} data-feed-id={s.itemId}><span>{s.tool}</span><span className="o">{s.target.replace(/^.*\/(?=[^/]+$)/, '…/')}</span><span className="res">{s.res.map(([t, cls]) => (cls ? <b key={t} className={cls}>{t}</b> : t))}</span></div>
         ))}
       </div>
     );
   }
   if (item.kind === 'agent') {
-    if (item.md !== undefined) return <div className="pagent"><Markdown text={item.md} typing={item.typing} /></div>;
-    return <div className="pagent">{item.paragraphs.map((p, i) => <span key={i}><Rich parts={p} />{item.typing && i === item.paragraphs.length - 1 && <span className="caret"></span>}{i < item.paragraphs.length - 1 ? ' ' : ''}</span>)}</div>;
+    if (item.md !== undefined) return <div className="pagent" {...fid}><Markdown text={item.md} typing={item.typing} /></div>;
+    return <div className="pagent" {...fid}>{item.paragraphs.map((p, i) => <span key={i}><Rich parts={p} />{item.typing && i === item.paragraphs.length - 1 && <span className="caret"></span>}{i < item.paragraphs.length - 1 ? ' ' : ''}</span>)}</div>;
   }
   if (item.kind !== 'permission') return null;
   return (
-    <div className="pperm" role="alertdialog" aria-label={item.title}>
+    <div className="pperm" role="alertdialog" aria-label={item.title} {...fid}>
       <div className="ph"><Icon n="warn" />{item.title}<span className="tag">{item.tag}</span><span className="when">{item.when.replace(/^ждёт /, '')}</span></div>
       <div className="cmd">{'$ '}{item.command}</div>
       <p className="why">{item.why}</p>
@@ -257,11 +263,11 @@ function PKb() {
   );
 }
 
-function PSearch({ onOpen }: { onOpen: (id: string) => void }) {
+function PSearch({ onOpen }: { onOpen: (id: string, jump?: ItemJump | null) => void }) {
   const c = useConsole();
   const [q, setQ] = useState('');
   const hits = searchDocs(SEARCH_DOCS, q);
-  if (c.live) return <><PHeader title="Поиск" back={() => undefined} /><div className="pbody pscroll"><LiveEmpty title="Поиск" text={LIVE_EMPTY.search} /></div></>;
+  if (c.live) return <PLiveSearch onOpen={onOpen} />;
   return (
     <>
       <PHeader title="Поиск" back={() => undefined} />
@@ -276,6 +282,54 @@ function PSearch({ onOpen }: { onOpen: (id: string) => void }) {
               <div className="meta">{h.doc.meta}</div>
             </button>
           ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** Живой поиск на телефоне (Э3-7a): тот же cmd:search.query — строка, виды чипами, находки с подсветкой, «ещё». */
+function PLiveSearch({ onOpen }: { onOpen: (id: string, jump?: ItemJump | null) => void }) {
+  const c = useConsole();
+  const source = c.source;
+  const [q, setQ] = useState('');
+  const [kinds, setKinds] = useState<ReadonlySet<HubHit['kind']>>(() => new Set(LIVE_KINDS));
+  const [limit, setLimit] = useState(SEARCH_PAGE);
+  const { online, ...r } = useLiveSearch(source, q, { kinds, limit });
+  const can = source?.canSearch ?? false;
+  const projects = source?.projects ?? [];
+  const projectName = (id?: string): string | undefined => (id === undefined ? undefined : projects.find((p) => p.id === id)?.name ?? 'проект удалён');
+  const groups = groupHits(r.data?.results ?? []);
+  const asked = q.trim() !== '';
+  const count = r.data?.results.length ?? 0;
+  const open = (hit: HubHit): void => onOpen(hit.sessionId, hit.itemId !== undefined ? { sessionId: hit.sessionId, itemId: hit.itemId } : null);
+  return (
+    <>
+      <PHeader title="Поиск" back={() => undefined} sub={<span>{online ? dotOk : dotOff} {c.live ? accessText(source?.access ?? 'connecting') : ''}</span>} />
+      <div className="pbody pscroll" style={{ padding: '4px 16px 110px' }} data-live="live-search" data-state={!online ? 'offline' : !can ? 'unsupported' : !asked ? 'idle' : r.loading ? 'loading' : r.error ? 'error' : count ? 'results' : 'empty'}>
+        <div className="srch"><Icon n="search" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Сессии: имена, реплики, ответы, шаги" aria-label="Поиск" autoFocus /><span className="sp"></span>{r.loading && <span className="dim" style={{ fontSize: 13 }}>ищу…</span>}</div>
+        <div className="pchips" style={{ padding: '8px 0 0' }}>
+          {LIVE_GROUPS.map(([k, label]) => <button type="button" className={cx('pchip', kinds.has(k) && 'on')} key={k} aria-pressed={kinds.has(k)} data-kind={k} onClick={() => setKinds((s) => toggleKind(s, k))}>{label}</button>)}
+        </div>
+        <div style={{ marginTop: 6 }}>
+          {!online && <div className="dim" style={{ padding: '14px 12px' }} data-live="search-offline">Нет связи с сервером — поиск появится, когда соединение вернётся.</div>}
+          {online && !can && <div className="dim" style={{ padding: '14px 12px' }} data-live="search-unsupported">{LIVE_EMPTY.search}</div>}
+          {online && can && asked && r.error && <div className="dim" style={{ padding: '14px 12px' }} role="alert">Поиск не удался: {r.error}</div>}
+          {online && can && asked && !r.error && !r.loading && r.data && count === 0 && <div className="dim" style={{ padding: '14px 12px' }}>Ничего не нашлось. Попробуй другие слова или сними фильтры.</div>}
+          {r.data && !r.loading && count > 0 && <div className="dim" style={{ padding: '8px 12px 0', fontSize: 12.5 }}>{`${count} ${count % 10 === 1 && count % 100 !== 11 ? 'результат' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 10 || count % 100 >= 20) ? 'результата' : 'результатов'} · ${tookText(r.data.tookMs)}`}</div>}
+          {groups.map((g) => (
+            <div className="sgroup" key={g.kind} data-group={g.kind}>
+              <div className="gh"><Icon n={GROUP_ICON[g.kind]} s />{g.label}<span className="n">{g.hits.length}</span></div>
+              {g.hits.map((h, i) => <LiveHitRow hit={h} key={`${h.sessionId}:${h.itemId ?? 'name'}:${i}`} projectName={projectName} onOpen={open} />)}
+            </div>
+          ))}
+          {r.data && r.data.truncated && (
+            <div className="smore">
+              {limit < SEARCH_LIMIT_MAX
+                ? <button type="button" className="lnkbtn" data-live="search-more" onClick={() => setLimit((l) => Math.min(SEARCH_LIMIT_MAX, l + SEARCH_PAGE))}>Показать ещё</button>
+                : <span className="dim">Показаны первые {SEARCH_LIMIT_MAX} — уточните запрос</span>}
+            </div>
+          )}
         </div>
       </div>
     </>
@@ -309,8 +363,11 @@ function PSettings({ section, setSection }: { section: SectionId | null; setSect
 }
 
 type MoreScreen = 'kb' | 'search' | 'notif' | 'settings' | null;
+/** Экран «Ещё» по адресу (?pscreen=search): закладка и стенд открывают поиск сразу. */
+const MORE_SCREENS: ReadonlyArray<NonNullable<MoreScreen>> = ['kb', 'search', 'notif', 'settings'];
+const parseMoreScreen = (v: string | null): MoreScreen => (v !== null && (MORE_SCREENS as readonly string[]).includes(v) ? (v as NonNullable<MoreScreen>) : null);
 
-function PMore({ go, onOpen, screen, setScreen, section, setSection }: { go: (t: PTab) => void; onOpen: (id: string) => void; screen: MoreScreen; setScreen: (s: MoreScreen) => void; section: SectionId | null; setSection: (s: SectionId | null) => void }) {
+function PMore({ go, onOpen, screen, setScreen, section, setSection }: { go: (t: PTab) => void; onOpen: (id: string, jump?: ItemJump | null) => void; screen: MoreScreen; setScreen: (s: MoreScreen) => void; section: SectionId | null; setSection: (s: SectionId | null) => void }) {
   const c = useConsole();
   if (screen === 'kb') return <PKb />;
   if (screen === 'search') return <PSearch onOpen={onOpen} />;
@@ -350,10 +407,10 @@ export function Phone({ chrome }: { chrome: boolean }) {
   const taskCount = c.tasks.reduce((sum, col) => sum + col.tasks.length, 0);
   const [tab, setTab] = useState<PTab>(() => (['s', 'f', 't', 'm'] as const).find((x) => x === new URLSearchParams(location.search).get('ptab')) ?? 's');
   const [draft, setDraft] = useState(false);
-  const [moreScreen, setMoreScreen] = useState<MoreScreen>(null);
+  const [moreScreen, setMoreScreen] = useState<MoreScreen>(() => parseMoreScreen(new URLSearchParams(location.search).get('pscreen')));
   const [settingsSection, setSettingsSection] = useState<SectionId | null>(null);
   const pfeedRef = useState(() => ({ current: null as HTMLDivElement | null }))[0];
-  const open = (id: string): void => { c.go({ kind: 'session', id }); setTab('f'); };
+  const open = (id: string, jump?: ItemJump | null): void => { c.go({ kind: 'session', id }, jump); setTab('f'); };
   // «Ещё → Настройки → раздел» одной ссылкой (из новой сессии — «Проекты», когда проектов на сервере нет)
   const openSettings = (section: SectionId): void => { setSettingsSection(section); setMoreScreen('settings'); setDraft(false); setTab('m'); };
   const id = c.view.kind === 'session' ? c.view.id : c.lastSessionId;
@@ -364,16 +421,24 @@ export function Phone({ chrome }: { chrome: boolean }) {
   const feed = c.live ? liveFeed : (data?.feed ?? []);
   const liveProject = c.live ? (c.source?.projects ?? []).find((p) => p.id === c.liveProject)?.name : undefined;
   // новое в ленте (запись или ещё напечатанная строка) — лента вниз, сообщение всегда видно над композером;
-  // шрифты догружаются позже и лента растёт — низ ещё раз (как в ленте окна)
+  // шрифты догружаются позже и лента растёт — низ ещё раз (как в ленте окна). Из поиска (Э3-7a) — встать на элемент:
+  // пока снапшот не применён — ждать, элемента нет — подгрузить страницу истории, история кончилась — просто открыть
   useEffect(() => {
     const el = pfeedRef.current;
     if (!el || tab !== 'f') return;
+    const jump = c.jump;
+    if (c.live && jump && row && jump.sessionId === row.id && c.source) {
+      if (!c.source.isReady(row.id)) return;
+      if (scrollToItem(jump.itemId)) { c.clearJump(); return; }
+      if (c.source.hasOlder(row.id)) { void c.source.loadOlder(row.id).catch(() => c.clearJump()); return; }
+      c.clearJump();
+    }
     const down = (): void => { el.scrollTop = el.scrollHeight; };
     down();
     let alive = true;
     document.fonts.ready.then(() => { if (alive) down(); });
     return () => { alive = false; };
-  }, [feed, tab]);
+  }, [feed, tab, c.jump, c.live, c.source, c.clearJump, row]);
   return (
     <div className={cx('phone', chrome && 'has-chrome')}>
       {chrome && (

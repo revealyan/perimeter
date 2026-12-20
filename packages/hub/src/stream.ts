@@ -5,7 +5,7 @@ import {
   CLIENT_BUFFER_SOFT_BYTES, DeltaBatcher, EventSchema, FEED_CHUNK_MAX_CHARS, FEED_PAGE_BUDGET_BYTES, FEED_TEXT_MAX,
   SNAPSHOT_PAGE_BUDGET_BYTES, decodeFeedCursor, eventFeedDelta, eventFeedItem, eventPermissionRequestV2, fitFeedPage,
   resumeDecision, snapshotSchema,
-  type DeltaBatchOut, type Event, type FeedChunkData, type FeedPageData, type FeedPartial,
+  type DeltaBatchOut, type Event, type FeedChunkData, type FeedItem, type FeedPageData, type FeedPartial,
   type JournalRecord, type JournalState, type SessionSummaryV2, type Snapshot, type SubscribeAckData, type SubscribeMode,
 } from '@perimeter/protocol';
 
@@ -31,6 +31,11 @@ export interface StreamOptions {
   now?: () => number;
   /** seq ушёл вперёд — реестр может запомнить (хаб персистит с коалесценцией) */
   onSeq?: (seq: number) => void;
+  /**
+   * элемент ленты родился или изменился (после записи в журнал): поиск хаба (search.ts) держит индекс по элементам —
+   * та же модель, что на проводе. Рестарт — журналы читает сам поиск, здесь только живое.
+   */
+  onItem?: (item: FeedItem) => void;
 }
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -197,6 +202,7 @@ export class SessionStream {
     this.write({ t: 'u', seq, ts, text, ...(o.images !== undefined ? { images: o.images } : {}), ...(o.clientTag ? { clientTag: o.clientTag } : {}), ...(o.internal ? { internal: true } : {}), iv: { id: itemId, v: 1 }, ...(o.x ? { x: o.x } : {}) });
     if (o.x) this.rememberSource(o.x, itemId);
     this.routeItem(ts, seq, effect);
+    this.o.onItem?.(effect.item!);
     return { seq, itemId };
   }
 
@@ -210,6 +216,7 @@ export class SessionStream {
     const effect = this.projector.userStatus(ref, seq, status);
     this.write({ t: 'e', seq, ts, f: { type: 'event:queue.status', itemId, status }, iv: ref, ...(x ? { x } : {}) });
     this.routeItem(ts, seq, effect);
+    this.o.onItem?.(effect.item!);
     return effect;
   }
 
@@ -320,6 +327,7 @@ export class SessionStream {
     if (effect.item) {
       if (effect.full) this.keepFull(effect.item.id, effect.full);
       this.shrink(effect);
+      this.o.onItem?.(effect.item);
     }
     if (frame.type === 'event:permission.request') { this.pending.set(frame.requestId, frame.seq); this.cards.set(frame.requestId, frame); }
     if (frame.type === 'event:permission.result') { this.pending.delete(frame.requestId); this.cards.delete(frame.requestId); }

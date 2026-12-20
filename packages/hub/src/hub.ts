@@ -13,12 +13,15 @@
 // dispatch), кадры event:term.output/exit и event:rb.frame/state/exit хост шлёт хабу вне потока сессий (host.panel) —
 // хаб маршрутизирует их тому соединению (panel(): медленному — пропуск, кроме кадра по подтверждению reliable);
 // клиент ушёл — detach(его id) хосту, тот отписывает его от терминалов и браузеров.
+// Поиск (этап 3, Э3-7a) — данные хаба, без хоста: cmd:search.query читает индекс search.ts (журналы ленты + имена из
+// реестра), элементам потока — hook onItem; право read, только уровень 2, возможность `search` объявляет сам хаб.
 import {
   CLOSE_CODES, DEVICE_RIGHTS, ENVELOPE_VERSION, FEED_QUEUE_TEXT_MAX, HELLO_FEATURES, PROTOCOL_LEVEL, SERVER_FEATURES, SUBSCRIPTION_MAX,
   negotiateLevel, parseFrame, parseFrameV2, rightFor, verifyDeviceNonce,
-  type Cmd, type CmdHello, type DeviceRight, type SessionSummaryV2, type SessionSummaryWithQueueV2, type SubscribeMode,
+  type Cmd, type CmdHello, type DeviceRight, type SearchKind, type SessionSummaryV2, type SessionSummaryWithQueueV2, type SubscribeMode,
 } from '@perimeter/protocol';
 import { SessionStream, type Draft, type EmitResult, type HubClient } from './stream.js';
+import { SearchIndex } from './search.js';
 import type { Effect } from './projector.js';
 import type { DeviceRecord, DeviceRegistry, Pairing } from './devices.js';
 import type { AccountModels, AccountStore } from './models.js';
@@ -155,6 +158,8 @@ export class Hub {
   private readonly own: readonly string[];
   /** что объявил подключённый хост (host.attach.features): panels, rb, session.transfer */
   private hostFeatures: readonly string[] = [];
+  /** поиск по своим сессиям (Э3-7a): инвертированный индекс по журналам ленты и именам реестра */
+  private readonly search: SearchIndex;
   private readonly startedAt: number;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
@@ -164,6 +169,7 @@ export class Hub {
     this.log = o.log ?? (() => {});
     this.startedAt = this.now();
     this.own = SERVER_FEATURES.filter((f) => !HOST_FEATURES.includes(f) && (f !== 'device.auth' || o.devices !== undefined) && (f !== 'models' || o.models !== undefined || o.account !== undefined) && (f !== 'profiles' || o.account !== undefined));
+    this.search = new SearchIndex({ feedsDir: o.feedsDir, registry: o.registry, ...(o.now ? { now: o.now } : {}) });
     // реестр изменился — соединения отозванных режутся сразу (инвариант 19); спаривание — событием пульту
     o.devices?.onChange(() => this.cutRevoked());
     o.pairing?.listen((e) => this.broadcastAdmin(e));
@@ -214,16 +220,20 @@ export class Hub {
       s = new SessionStream({
         sessionId, feedsDir: this.o.feedsDir, registryLastSeq: this.o.registry.lastSeq(sessionId), now: this.now,
         onSeq: (seq) => this.o.onSeq?.(sessionId, seq),
+        onItem: (item) => this.search.upsert(sessionId, item),
       });
       // каждый прошедший рукопожатие слушает каждую сессию: сигналы нужны всем (§4.2), лента — по подписке
       for (const c of this.conns.values()) if (this.ready.has(c.id)) s.attach(c);
       this.streams.set(sessionId, s);
+      // первая сессия хаба — поиск читает журналы в фоне (по одному за так), чтобы первому запросу не платить за построение
+      this.search.warm();
     }
     return s;
   }
 
-  /** Сессия удалена: поток и журнал — тоже. */
+  /** Сессия удалена: поток, журнал и документы поиска — тоже. */
   drop(sessionId: string): void {
+    this.search.drop(sessionId);
     const s = this.streams.get(sessionId);
     if (!s) return;
     s.remove();
@@ -387,6 +397,13 @@ export class Hub {
       }
       case 'cmd:session.list':
         return this.ok(client, id, { sessions: this.summaries(client.level) });
+      case 'cmd:search.query': {
+        // данные хаба (журналы ленты и реестр), без хоста; только уровень 2 — старое окно ищет по-своему (cmd:sessions.search)
+        if (client.level === 1) return this.no(client, id, type);
+        const limit = typeof f['limit'] === 'number' ? f['limit'] : undefined;
+        const kinds = Array.isArray(f['kinds']) ? (f['kinds'] as SearchKind[]) : undefined;
+        return this.ok(client, id, this.search.query(String(f['query'] ?? ''), { ...(kinds !== undefined && kinds.length > 0 ? { kinds } : {}), ...(limit !== undefined ? { limit } : {}) }));
+      }
       case 'cmd:profile.list':
         if (client.level === 1) return this.no(client, id, type);
         return this.ok(client, id, { profiles: this.o.account?.read().profiles ?? this.o.registry.profiles?.() ?? [] });

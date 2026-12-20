@@ -251,6 +251,7 @@ Supervisor по-прежнему слушает только `127.0.0.1` (инв
 | `delta.batch` | `event:feed.delta` батчами окна 30–50 мс | 2 |
 | `journal` | журнал на диске: догон без дельт переживает рестарт | 2 |
 | `device.auth` | ключ устройства в рукопожатии, реестр устройств | 2 |
+| `search` | `cmd:search.query` — поиск по своим сессиям хаба (Э3-7a: имена, реплики, ответы, шаги; сниппет с подсветкой и маской секретов); объявляет сам хаб, без хоста | 2 |
 | `panels`, `rb` | терминал, файлы, git, порты; удалённый браузер (кадры v1) | 1 (кадры), 2 (объявление) |
 
 Клиент объявляет своё в `client.features`: `watch` — умеет режим без дельт. Права устройства (`read`, `write`,
@@ -261,7 +262,7 @@ Supervisor по-прежнему слушает только `127.0.0.1` (инв
 | Право | Команды |
 |---|---|
 | без права | `hello`, `ping`, `device.pair.join` (до hello) |
-| `read` | `session.list`, `session.subscribe`, `session.unsubscribe`, `snapshot.get`, `feed.page`, `feed.item`, `transcript.get`, `transcript.image`, `sessions.search`, `session.context`, `session.runtime`, `profile.list`, `profile.models`, `profile.usage`, `project.list`, `project.inspect`, `fs.list`, `fs.read`, `git.status`, `net.ports`, `sys.stats`, `env.probe`, `harness.probe`, `device.list` |
+| `read` | `session.list`, `session.subscribe`, `session.unsubscribe`, `snapshot.get`, `feed.page`, `feed.item`, `transcript.get`, `transcript.image`, `sessions.search`, `search.query`, `session.context`, `session.runtime`, `profile.list`, `profile.models`, `profile.usage`, `project.list`, `project.inspect`, `fs.list`, `fs.read`, `git.status`, `net.ports`, `sys.stats`, `env.probe`, `harness.probe`, `device.list` |
 | `write` | `session.new`, `session.open`, `message.send`, `interrupt`, `session.unqueue`, `session.stop`, `session.wake`, `session.rename`, `session.settings`, `session.archive`, `session.delete`, `session.fork`, `sessions.adopt`, `project.new`, `project.create`, `project.rename`, `project.delete`, `project.mkdir`, `project.scan` |
 | `perm` | `permission.respond` |
 | `admin` | ключи и аккаунты (`keys.*`, `profile.add/remove/update/check`, `profile.login.*`, `profile.token.*`), `mcp.*`, переезд (`migrate.*`, `session.export`, `session.import`), `storage.set`, терминал (`term.*`), браузер (`rb.*`), `delegate.settings`, `delegate.settings.set`, управление устройствами (`device.pair.start`, `device.pair.confirm`, `device.pair.cancel`, `device.revoke`) — и **всякая команда, которой в таблице нет** |
@@ -621,6 +622,7 @@ cmd:feed.page {sessionId, before?: курсор, limit?}      → ack FeedPageDa
 | `cmd:feed.page` | `sessionId`, `before?`, `limit?` (≤ 200) | `{sessionId, items, next, lastSeq}` |
 | `cmd:feed.item` | `sessionId`, `itemId`, `part` (`text`, `input`, `result`, `output`, `diff`), `offset?` | `{sessionId, itemId, part, offset, total, chunk, eof}` |
 | `cmd:profile.list` | — | `{profiles}` |
+| `cmd:search.query` | `query` (≤ 200), `kinds?` (`name` \| `user` \| `text` \| `step`), `limit?` (≤ 100, по умолчанию 30) | `{ results: [{ sessionId, name, projectId?, kind, snippet: [{ text, hit }], matches, updatedAt, seq?, itemId? }], truncated, tookMs }`; право `read` (Э3-7a) |
 | `cmd:device.list` | — | `{devices: [{id, name, platform?, rights, pairedAt, lastSeenAt?, current?}]}`; право `read` |
 | `cmd:device.revoke` | `deviceId` | `{}`; соединения устройства закрываются `4402`; `admin` |
 | `cmd:device.pair.start` | `name?` | `{pairId, url, code, expiresAt}` — ссылка для QR и код сверки; `admin`; без публичного адреса — `err UNSUPPORTED` |

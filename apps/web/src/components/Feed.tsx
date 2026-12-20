@@ -13,6 +13,7 @@ import { Icon } from './Icon';
 import { Rich } from './Rich';
 import { Markdown } from '../lib/markdown';
 import { diffOpen, stepsShown, thinkOpen, thinkTitle, visibleIn } from '../lib/feedMode';
+import { useItemJump } from '../lib/jump';
 import type { LiveSource } from '../data/live';
 import { Btn } from './primitives';
 
@@ -81,7 +82,7 @@ function StepRow({ s, open, toggle, sid, source, onImage }: { s: FeedStep; open:
   const isImg = s.result !== undefined && /^data:image\//.test(s.result);
   return (
     <div className={cx('stepw', open && 'open', s.status === 'error' && 'is-error', s.status === 'running' && 'is-running')}>
-      <div className="step" role="button" tabIndex={0} aria-expanded={open} data-step={s.status} onClick={toggle} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } }}>
+      <div className="step" role="button" tabIndex={0} aria-expanded={open} data-step={s.status} data-feed-id={s.itemId} onClick={toggle} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } }}>
         <span className="t">{s.tool}</span><span className="o" title={s.target}>{s.target}</span><span className="res"><Res res={s.res} /></span>
       </div>
       {open && (s.diff || s.result || s.output || s.full?.length) && (
@@ -411,6 +412,8 @@ export function Feed() {
   const last = items.at(-1);
   const signal = `${items.length}:${last ? ('id' in last && last.id ? last.id : '') : ''}:${last?.kind ?? ''}:${(last as { typing?: boolean } | undefined)?.typing === true}`;
   useStickyBottom(ref, signal);
+  // из поиска (Э3-7a): встать на элемент, при необходимости подгрузив историю
+  useItemJump(c, sid, items.length);
   const onImage = useCallback((x: Img) => setImg(x), []);
   const ctx = useMemo<RowCtx>(() => ({ sid, source: c.source, resolve: c.resolvePermission, canWrite: c.source?.can('write') ?? false, onImage }), [sid, c.source, c.resolvePermission, onImage]);
   const moved = c.live && c.active?.movedFrom !== undefined ? c.active.movedFrom : undefined;

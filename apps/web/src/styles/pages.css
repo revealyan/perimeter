@@ -111,13 +111,17 @@ table.t td.n{text-align:right}
 .srow2.on{background:var(--active)}
 .srow2 .t{font-size:15.5px;font-weight:600;color:var(--fg)}
 .srow2 .sn{font-size:14px;color:var(--dim);margin-top:2px;line-height:1.45}
-.srow2 .sn mark{background:var(--accent-soft);color:var(--link);border-radius:4px;padding:0 2px}
+.srow2 .sn mark,.srow2 .t mark{background:var(--accent-soft);color:var(--link);border-radius:4px;padding:0 2px}
 .srow2 .meta{font-size:13px;color:var(--faint);margin-top:2px}
 .sfilt .fh{display:flex;align-items:center;height:28px;font-size:13px;font-weight:600;color:var(--dim)}
 .sfilt .frow{display:flex;align-items:center;gap:9px;height:34px;padding:0 10px;border-radius:10px;font-size:14px;color:var(--fg2);white-space:nowrap}
 .sfilt .frow.on{background:var(--active);color:var(--fg)}
 .sfilt .frow .n{margin-left:auto;color:var(--faint);font-size:13px}
 .sfilt .frow .ic{width:15px;height:15px;color:var(--dim)}
+/* поиск живого режима (Э3-7a): «Показать ещё» под группами; подсветка элемента, к которому пришли из поиска */
+.smore{display:flex;justify-content:center;padding:10px 12px}
+.jump-flash{animation:jumpflash 2.5s ease-out;border-radius:12px}
+@keyframes jumpflash{0%{box-shadow:0 0 0 8px var(--accent-soft)}100%{box-shadow:0 0 0 0 transparent}}
 .kb{display:grid;grid-template-columns:fit-content(320px) minmax(0,1fr);height:calc(100% - 60px);min-height:0}
 .kbtree{border-right:1px solid var(--line);padding:4px 10px 10px 0;overflow:hidden}
 .kbtree .th{display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;font-size:13px;font-weight:600;color:var(--dim)}

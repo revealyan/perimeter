@@ -877,3 +877,45 @@ describe('LiveSource: харнесы (Э3-6)', () => {
     expect(claude).not.toHaveProperty('harnessKind');
   });
 });
+
+describe('поиск по сессиям (Э3-7a): cmd:search.query хаба', () => {
+  const hit = { sessionId: '11111111-1111-4111-8111-111111111111', name: 'Редизайн', kind: 'text', snippet: [{ text: 'контекст ', hit: false }, { text: 'берётся', hit: true }], matches: 1, updatedAt: 1_700_000_000_000, seq: 41, itemId: 'b41' };
+
+  it('search(): команда с запросом, видами и лимитом; ответ — по схеме протокола; пустой набор видов — без поля', async () => {
+    const sent: ClientFrame[] = [];
+    const client = {
+      cmd: async (f: ClientFrame) => { sent.push(f); return { ok: true, data: f['type'] === 'cmd:search.query' ? { results: [hit], truncated: true, tookMs: 3 } : {} }; },
+      subscribe: async () => ({ ok: true }), unsubscribe: async () => ({ ok: true }), lastSeq: () => -1,
+      features: ['subscribe', 'search'],
+    };
+    const source = new LiveSource(client, { env: 'vps' });
+    expect(source.canSearch).toBe(true);
+    const r = await source.search('  контекст ', { kinds: ['name', 'user'], limit: 60 });
+    expect(sent.at(-1)).toEqual({ type: 'cmd:search.query', query: '  контекст ', kinds: ['name', 'user'], limit: 60 });
+    expect(r).toEqual({ results: [hit], truncated: true, tookMs: 3 });
+    await source.search('x', { kinds: [] });
+    expect(sent.at(-1)).toEqual({ type: 'cmd:search.query', query: 'x' });
+    // чужой или битый ответ — пустой результат, а не крах
+    const broken = new LiveSource({ ...client, cmd: async () => ({ ok: true, data: { results: 'не то' } }), features: [] }, { env: 'vps' });
+    expect(broken.canSearch).toBe(false);
+    expect(await broken.search('x')).toEqual({ results: [], truncated: false, tookMs: 0 });
+    expect(await source.search('x')).toEqual({ results: [hit], truncated: true, tookMs: 3 });
+  });
+
+  it('isReady: до снапшота лента не готова (переход к элементу из поиска ждёт), после — готова; неудавшийся снапшот тоже отпускает', async () => {
+    let fail = false;
+    const client = {
+      cmd: async (f: ClientFrame) => { if (f['type'] === 'cmd:snapshot.get') { if (fail) throw new ClientError('SESSION_NOT_FOUND', 'нет сессии'); return { ok: true, data: { items: [item('user', 'b1', 1, { text: 'раз', truncated: false, status: 'sent' })], next: null } }; } return { ok: true, data: {} }; },
+      subscribe: async () => ({ ok: true }), unsubscribe: async () => ({ ok: true }), lastSeq: () => -1,
+    };
+    const source = new LiveSource(client, { env: 'vps' });
+    expect(source.isReady('s-1')).toBe(false);
+    await source.open('s-1');
+    expect(source.isReady('s-1')).toBe(true);
+    expect(source.feed('s-1')).toHaveLength(1);
+    fail = true;
+    const other = new LiveSource(client, { env: 'vps' });
+    await expect(other.open('s-2')).rejects.toThrow('нет сессии');
+    expect(other.isReady('s-2')).toBe(true);
+  });
+});

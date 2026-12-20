@@ -213,7 +213,7 @@ const FREE_COMMANDS = ['cmd:hello', 'cmd:ping', 'cmd:device.pair.join'] as const
 /** Чтение: список, лента, транскрипт, файлы на чтение, сведения об окружении. */
 const READ_COMMANDS = [
   'cmd:session.list', 'cmd:session.subscribe', 'cmd:session.unsubscribe', 'cmd:snapshot.get', 'cmd:feed.page', 'cmd:feed.item',
-  'cmd:transcript.get', 'cmd:transcript.image', 'cmd:sessions.search', 'cmd:session.context', 'cmd:session.runtime',
+  'cmd:transcript.get', 'cmd:transcript.image', 'cmd:sessions.search', 'cmd:search.query', 'cmd:session.context', 'cmd:session.runtime',
   'cmd:profile.list', 'cmd:profile.models', 'cmd:profile.usage',
   'cmd:project.list', 'cmd:project.inspect',
   'cmd:fs.list', 'cmd:fs.read', 'cmd:git.status', 'cmd:net.ports', 'cmd:sys.stats', 'cmd:env.probe', 'cmd:harness.probe',
@@ -386,6 +386,7 @@ export const SERVER_FEATURES = [
   'rb',             // удалённый браузер (кадры v1)
   'session.transfer', // перенос сессий: export.begin/read/release, import.begin/chunk/commit (кусками) и export/import одним кадром (v1)
   'harness',         // харнесы codex / ACP в хосте движков (Э3-6): cmd:harness.probe, cmd:session.new { harness }, карточки с вариантами
+  'search',          // поиск по своим сессиям хаба (Э3-7a): cmd:search.query — лента и имена, сниппет с подсветкой и маской секретов
 ] as const;
 export type ServerFeature = typeof SERVER_FEATURES[number];
 
@@ -1048,6 +1049,59 @@ export type FeedChunkData = z.infer<typeof feedChunkDataSchema>;
 /** Профили аккаунтов — отдельным запросом: hello их больше не возит (тяжесть), изменения — event:profiles. */
 export const cmdProfileList = cmdBase.extend({ type: z.literal('cmd:profile.list') });
 
+// ─── Поиск по сессиям (этап 3, Э3-7a) ──────────────────────────────────────
+
+/** Где искать: имя сессии, реплики человека, текст агента (ответы, размышления, ошибки), шаги (вызовы инструментов). */
+export const SEARCH_KINDS = ['name', 'user', 'text', 'step'] as const;
+export const searchKindSchema = z.enum(SEARCH_KINDS);
+export type SearchKind = z.infer<typeof searchKindSchema>;
+/** Запрос длиннее — кадр не проходит схему (SCHEMA): слов в нём всё равно больше, чем нужно. */
+export const SEARCH_QUERY_MAX = 200;
+/** Результатов в ответе: по умолчанию и потолок («показать ещё» — новый запрос с большим limit). */
+export const SEARCH_LIMIT_DEFAULT = 30;
+export const SEARCH_LIMIT_MAX = 100;
+/** Сниппет: окно вокруг первого совпадения (знаков) и потолок частей разметки в одном сниппете. */
+export const SEARCH_SNIPPET_CHARS = 240;
+export const SEARCH_SNIPPET_PARTS_MAX = 64;
+
+/** Поиск по своим сессиям хаба (лента: имена, реплики, ответы, размышления, шаги). Пустой запрос — пустой результат. */
+export const cmdSearchQuery = cmdBase.extend({
+  type: z.literal('cmd:search.query'),
+  query: z.string().max(SEARCH_QUERY_MAX),
+  kinds: z.array(searchKindSchema).max(SEARCH_KINDS.length).optional(),
+  limit: z.number().int().positive().max(SEARCH_LIMIT_MAX).optional(),
+});
+
+/** Часть сниппета: текст или совпавшее слово (подсветка — сервером: он же нормализовал и замаскировал секреты). */
+export const searchSnippetPartSchema = z.object({ text: z.string().max(SEARCH_SNIPPET_CHARS), hit: z.boolean() });
+export type SearchSnippetPart = z.infer<typeof searchSnippetPartSchema>;
+
+/** Одна находка: элемент ленты сессии (или само имя сессии). */
+export const searchHitSchema = z.object({
+  sessionId: sessionIdSchema,
+  /** имя сессии сейчас (из реестра) */
+  name: z.string().max(200),
+  projectId: z.string().min(1).max(80).optional(),
+  kind: searchKindSchema,
+  snippet: z.array(searchSnippetPartSchema).max(SEARCH_SNIPPET_PARTS_MAX),
+  /** сколько раз слова запроса встретились в элементе */
+  matches: int,
+  /** время элемента (ms); у имени — время сведений сессии */
+  updatedAt: int,
+  /** seq элемента ленты — куда встать при переходе; имени сессии — последнего события */
+  seq: int.optional(),
+  /** id элемента ленты — чтобы пульт нашёл его в ленте и промотал */
+  itemId: itemIdSchema.optional(),
+});
+export type SearchHit = z.infer<typeof searchHitSchema>;
+export const searchDataSchema = z.object({
+  results: z.array(searchHitSchema).max(SEARCH_LIMIT_MAX),
+  /** находок больше, чем в ответе: «показать ещё» — тот же запрос с большим limit */
+  truncated: z.boolean(),
+  tookMs: int,
+});
+export type SearchData = z.infer<typeof searchDataSchema>;
+
 // ─── Перенос сессий между серверами (этап 2, Э2-6) ─────────────────────────
 
 /** Ручка переноса: uuid, файл `<данные хоста>/transfers/<handle>.jsonl` (экспорт) или `.part` (импорт). */
@@ -1285,7 +1339,7 @@ export type ReplyV2 = z.infer<typeof ReplyV2Schema>;
 
 export const CmdV2Schema = z.discriminatedUnion('type', [
   cmdHelloSchema,
-  cmdSessionSubscribe, cmdSessionUnsubscribe, cmdSnapshotGet, cmdFeedPage, cmdFeedItem, cmdProfileList,
+  cmdSessionSubscribe, cmdSessionUnsubscribe, cmdSnapshotGet, cmdFeedPage, cmdFeedItem, cmdProfileList, cmdSearchQuery,
   cmdDeviceList, cmdDeviceRevoke, cmdDevicePairStart, cmdDevicePairJoin, cmdDevicePairConfirm, cmdDevicePairCancel,
   cmdSessionExportBegin, cmdSessionExportRead, cmdSessionExportRelease, cmdSessionImportBegin, cmdSessionImportChunk, cmdSessionImportCommit,
 ]);
@@ -1316,7 +1370,7 @@ const SHARED_V2_TYPES: readonly string[] = Object.keys(SHARED_V2_SCHEMAS);
 /** Кадры, которые знает только уровень 2 (уровень 1 их игнорирует как незнакомые). */
 export const V2_CMD_TYPES: readonly string[] = [
   'cmd:session.subscribe', 'cmd:session.unsubscribe', 'cmd:snapshot.get', 'cmd:feed.page', 'cmd:feed.item',
-  'cmd:profile.list',
+  'cmd:profile.list', 'cmd:search.query',
   'cmd:device.list', 'cmd:device.revoke', 'cmd:device.pair.start', 'cmd:device.pair.join', 'cmd:device.pair.confirm', 'cmd:device.pair.cancel',
   'cmd:session.export.begin', 'cmd:session.export.read', 'cmd:session.export.release', 'cmd:session.import.begin', 'cmd:session.import.chunk', 'cmd:session.import.commit',
 ] as const;

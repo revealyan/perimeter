@@ -18,11 +18,12 @@
 // (изменился один — пересоздалась одна запись). Уведомление подписчиков говорит, что изменилось: список строк или
 // ленты каких сессий — чужой поток открытую ленту не трогает. История — страницами (cmd:feed.page) кверху по курсору
 // снапшота; обрезанное до превью — кусками cmd:feed.item (feedPart); очередь реплик — по статусу элемента user.
-import { deviceListDataSchema, devicePairDataSchema, rbInputSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type FeedItemOf, type ProjectInfoFrame, type QueuedMessageV2, type RbInput, type SessionSummaryV2 } from '@perimeter/protocol';
+import { deviceListDataSchema, devicePairDataSchema, rbInputSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type FeedItemOf, type ProjectInfoFrame, type QueuedMessageV2, type RbInput, type SearchData, type SearchKind as HubSearchKind, type SessionSummaryV2 } from '@perimeter/protocol';
 import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, ProfileInfo, ServerInfo, HarnessInfo } from '../lib/client';
 import type { TransferSide } from '../lib/transfer';
 import type { DiffLine, Env, FeedItem as ConsoleItem, FeedPermission, FeedStep, FeedSteps, FeedText, SessionRow, SessionState as RowState } from './types';
 import { parseProject, parseProjects, parseStorage, type CreateData, type CreateQuery, type InspectData, type InspectQuery, type ScanData, type StorageInfo } from '../lib/projects';
+import { parseSearch, SEARCH_FEATURE } from '../lib/search';
 import { FS_READ_MAX_BYTES, parseFsList, parseFsRead, parseGitStatus, parsePorts, parseRbEvent, parseRbInfo, parseRbList, parseSysStats, parseTermAttach, parseTermEvent, parseTermInfo, parseTermList, type FsList, type FsRead, type GitStatus, type ListenPort, type RbEvent, type RbInfo, type SysStats, type TermAttached, type TermEvent, type TermInfo } from '../lib/panels';
 import { rich } from '../lib/rich';
 import { paragraphsOf } from '../lib/markdown';
@@ -268,6 +269,8 @@ interface FeedState {
   stamp: number;
   cache: ConsoleItem[] | null;
   cacheStamp: number;
+  /** снапшот применён (или не удался): до этого лента ещё не вся — переход к элементу из поиска ждёт */
+  ready: boolean;
 }
 
 /** Живой источник: кадры хаба приходят в ingest(), пульт читает sessions и feed() и слушает изменения. */
@@ -368,6 +371,8 @@ export class LiveSource {
   }
   /** Возможности сервера из ack на hello: `device.auth` — вход по ключу включён. */
   get features(): readonly string[] { return this.client.features ?? []; }
+  /** Сервер умеет поиск по сессиям (Э3-7a: возможность `search` в ack); нет — экран поиска честно говорит об этом. */
+  get canSearch(): boolean { return this.features.includes(SEARCH_FEATURE); }
   /** Поколение соединения (растёт на каждом переподключении): подписки терминалов после обрыва — заново (attach). */
   get connGeneration(): number { return this.client.state?.generation ?? 0; }
 
@@ -404,6 +409,8 @@ export class LiveSource {
   feedStamp(sessionId: string): number { return this.feeds.get(sessionId)?.stamp ?? 0; }
   /** Есть ли более старая история (курсор снапшота/страницы). */
   hasOlder(sessionId: string): boolean { return this.feeds.get(sessionId)?.next != null; }
+  /** Снапшот сессии применён (или не удался): до этого неизвестно, вся ли лента в модели — переход к элементу ждёт. */
+  isReady(sessionId: string): boolean { return this.feeds.get(sessionId)?.ready === true; }
   /** Число элементов в модели (для стенда). */
   feedSize(sessionId: string): number { return this.feeds.get(sessionId)?.items.length ?? 0; }
 
@@ -446,7 +453,7 @@ export class LiveSource {
 
   private state(sessionId: string): FeedState {
     let st = this.feeds.get(sessionId);
-    if (!st) { st = { items: [], index: new Map(), next: null, loading: null, stamp: 0, cache: null, cacheStamp: -1 }; this.feeds.set(sessionId, st); }
+    if (!st) { st = { items: [], index: new Map(), next: null, loading: null, stamp: 0, cache: null, cacheStamp: -1, ready: false }; this.feeds.set(sessionId, st); }
     return st;
   }
 
@@ -551,18 +558,23 @@ export class LiveSource {
   async open(sessionId: string): Promise<void> {
     await this.client.subscribe(sessionId);
     this.opened.add(sessionId);
-    const snap = await this.client.cmd({ type: 'cmd:snapshot.get', sessionId });
-    const d = snap['data'] as { items?: HubItem[]; next?: string | null; partial?: { itemId: string; kind: 'text' | 'thinking' | 'input_json'; text: string; truncated?: boolean } | null } | undefined;
     const st = this.state(sessionId);
-    for (const item of d?.items ?? []) this.upsert(st, item);
-    if (st.next === null) st.next = d?.next ?? null;
-    // текущая печать на момент снапшота: элемент с её id и накопленным текстом — дельты продолжат его
-    const p = d?.partial;
-    if (p && !st.index.has(p.itemId)) {
-      this.upsert(st, { id: p.itemId, v: 0, seq: Number.MAX_SAFE_INTEGER - 1, ts: 0, kind: p.kind === 'thinking' ? 'thinking' : 'text', data: { text: p.text, truncated: p.truncated === true } } as unknown as HubItem);
+    try {
+      const snap = await this.client.cmd({ type: 'cmd:snapshot.get', sessionId });
+      const d = snap['data'] as { items?: HubItem[]; next?: string | null; partial?: { itemId: string; kind: 'text' | 'thinking' | 'input_json'; text: string; truncated?: boolean } | null } | undefined;
+      for (const item of d?.items ?? []) this.upsert(st, item);
+      if (st.next === null) st.next = d?.next ?? null;
+      // текущая печать на момент снапшота: элемент с её id и накопленным текстом — дельты продолжат его
+      const p = d?.partial;
+      if (p && !st.index.has(p.itemId)) {
+        this.upsert(st, { id: p.itemId, v: 0, seq: Number.MAX_SAFE_INTEGER - 1, ts: 0, kind: p.kind === 'thinking' ? 'thinking' : 'text', data: { text: p.text, truncated: p.truncated === true } } as unknown as HubItem);
+      }
+    } finally {
+      // снапшот применён или не удался (сессии нет): ждущие ленту — переход к элементу из поиска — больше не ждут
+      st.ready = true;
+      this.touch(sessionId);
+      this.notify();
     }
-    this.touch(sessionId);
-    this.notify();
   }
 
   async close(sessionId: string): Promise<void> {
@@ -876,6 +888,18 @@ export class LiveSource {
     const storage = parseStorage((r['data'] as { storage?: unknown } | undefined)?.storage);
     this.storage = storage;
     return storage;
+  }
+
+  /* ─── поиск (Э3-7a: данные хаба, право — read; сниппет с подсветкой и маской секретов считает сервер) ─── */
+
+  /**
+   * Поиск по своим сессиям: слова — в именах, репликах, ответах и шагах (kinds; пусто — везде). Ответ — по схеме
+   * протокола; чего не разобралось — пустой результат. Сервер без возможности `search` молчит на команде —
+   * экраны проверяют canSearch до запроса.
+   */
+  async search(query: string, o: { kinds?: HubSearchKind[]; limit?: number } = {}): Promise<SearchData> {
+    const r = await this.client.cmd({ type: 'cmd:search.query', query, ...(o.kinds !== undefined && o.kinds.length > 0 ? { kinds: o.kinds } : {}), ...(o.limit !== undefined ? { limit: o.limit } : {}) });
+    return parseSearch(r['data']);
   }
 
   /* ─── панели (Э3-1: исполняет хост движков; право — read, иначе хаб откажет UNAUTHORIZED) ─── */

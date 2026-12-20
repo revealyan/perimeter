@@ -20,6 +20,7 @@ import {
   resumeDecision,
   sessionSummarySchemaV2, snapshotSchema, sortFeed, subscribeAckDataSchema,
   exportBeginDataSchema, exportReadDataSchema, importBeginDataSchema, importChunkDataSchema, importCommitDataSchema,
+  SEARCH_LIMIT_MAX, SEARCH_QUERY_MAX, cmdSearchQuery, searchDataSchema, searchHitSchema,
   type FeedItem, type JournalState,
 } from './frames.v2.js';
 
@@ -85,6 +86,9 @@ const cmdSamples: unknown[] = [
   env({ id: 'p2', sessionId: sid, type: 'cmd:feed.page', before: '41:toolu_01A', limit: 100 }),
   env({ id: 'f1', sessionId: sid, type: 'cmd:feed.item', itemId: 'toolu_01A', part: 'result', offset: 0 }),
   env({ id: 'l1', type: 'cmd:profile.list' }),
+  // поиск по сессиям (Э3-7a)
+  env({ id: 'q1', type: 'cmd:search.query', query: 'контекст в статусе' }),
+  env({ id: 'q2', type: 'cmd:search.query', query: 'порт', kinds: ['name', 'user'], limit: 60 }),
   env({ id: 'd1', type: 'cmd:device.list' }),
   env({ id: 'd2', type: 'cmd:device.revoke', deviceId: fp }),
   env({ id: 'd3', type: 'cmd:device.pair.start', name: 'телефон' }),
@@ -979,5 +983,34 @@ describe('v2: перенос сессий между серверами (Э2-6) 
     for (const c of ['SESSION_BUSY', 'EMPTY_SESSION', 'NO_TRANSCRIPT', 'UNKNOWN_PROJECT', 'UNKNOWN_PROFILE', 'PATCH_BASE_MISMATCH', 'PATCH_FAILED', 'IMPORT_FAILED', 'HANDLE_UNKNOWN', 'HANDLE_EXPIRED', 'SIZE_MISMATCH', 'SHA256_MISMATCH']) expect(ERROR_CODES_V2, c).toContain(c);
     expect(SERVER_FEATURES).toContain('session.transfer');
     expect(TRANSFER_TTL_MS).toBe(60 * 60_000);
+  });
+});
+
+describe('v2: поиск по сессиям (Э3-7a)', () => {
+  it('cmd:search.query разбирается парсером уровня 2, уровень 1 его не знает; право — read; возможность search объявляет хаб сам', () => {
+    const r = parseFrameV2({ v: 1, ts, id: 'q', type: 'cmd:search.query', query: 'Ёжики', kinds: ['name', 'text', 'step'], limit: 100 });
+    expect(r.ok && !('unknownType' in r) ? r.frame : undefined).toMatchObject({ type: 'cmd:search.query', query: 'Ёжики', kinds: ['name', 'text', 'step'], limit: 100 });
+    const old = v1.parseFrame({ v: 1, ts, id: 'q', type: 'cmd:search.query', query: 'x' });
+    expect(old.ok && 'unknownType' in old).toBe(true);
+    expect(rightFor('cmd:search.query')).toBe('read');
+    expect(V2_CMD_TYPES).toContain('cmd:search.query');
+    expect(SERVER_FEATURES).toContain('search');
+    // пустой запрос — валиден (ответ пуст); длиннее SEARCH_QUERY_MAX, неизвестный вид, limit больше потолка — не проходит схема
+    expect(cmdSearchQuery.safeParse({ v: 1, ts, id: 'q', type: 'cmd:search.query', query: '' }).success).toBe(true);
+    expect(cmdSearchQuery.safeParse({ v: 1, ts, id: 'q', type: 'cmd:search.query', query: 'я'.repeat(SEARCH_QUERY_MAX + 1) }).success).toBe(false);
+    expect(cmdSearchQuery.safeParse({ v: 1, ts, id: 'q', type: 'cmd:search.query', query: 'x', kinds: ['kb'] }).success).toBe(false);
+    expect(cmdSearchQuery.safeParse({ v: 1, ts, id: 'q', type: 'cmd:search.query', query: 'x', limit: SEARCH_LIMIT_MAX + 1 }).success).toBe(false);
+    expect(cmdSearchQuery.safeParse({ v: 1, ts, id: 'q', type: 'cmd:search.query', query: 'x', limit: 0 }).success).toBe(false);
+  });
+
+  it('ответ: находки с разметкой сниппета (текст / совпадение), truncated и tookMs; больше SEARCH_LIMIT_MAX находок или пустой запрос — не схема', () => {
+    const hit = { sessionId: sid, name: 'Редизайн клиента', projectId: 'p1', kind: 'text', snippet: [{ text: '…контекст ', hit: false }, { text: 'берётся', hit: true }], matches: 2, updatedAt: ts, seq: 41, itemId: 'b41' };
+    expect(searchDataSchema.safeParse({ results: [hit, { ...hit, kind: 'name', itemId: undefined, seq: undefined }], truncated: false, tookMs: 3 }).success).toBe(true);
+    expect(searchHitSchema.safeParse({ ...hit, kind: 'notice' }).success).toBe(false);
+    expect(searchHitSchema.safeParse({ ...hit, sessionId: 'не uuid' }).success).toBe(false);
+    expect(searchHitSchema.safeParse({ ...hit, snippet: [{ text: 'x', hit: 'yes' }] }).success).toBe(false);
+    expect(searchHitSchema.safeParse({ ...hit, snippet: [{ text: 'x' }] }).success).toBe(false);
+    expect(searchDataSchema.safeParse({ results: new Array(SEARCH_LIMIT_MAX + 1).fill(hit), truncated: true, tookMs: 1 }).success).toBe(false);
+    expect(searchDataSchema.safeParse({ results: [], truncated: false }).success).toBe(false); // tookMs обязателен
   });
 });

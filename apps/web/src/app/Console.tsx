@@ -78,7 +78,12 @@ export interface State {
   env: string;
   /** живой режим, карточка «Файлы» (Э3-1): по сессии — открытая папка (относительно cwd) и файл для просмотра */
   files: Record<string, FilesView>;
+  /** живой режим (Э3-7a): к какому элементу ленты встать, открыв сессию из поиска; null — открыть как обычно */
+  jump: ItemJump | null;
 }
+
+/** Переход из поиска: сессия и элемент ленты, к которому проматываем (подгрузив страницы истории, если его нет). */
+export interface ItemJump { sessionId: string; itemId: string }
 
 /** Состояние «Файлов» сессии: папка относительно cwd ('' — корень), file — открытый для просмотра. */
 export interface FilesView {
@@ -114,9 +119,12 @@ export interface Console extends State, Picks {
   settings: Settings;
   setPrefs: (patch: Partial<Prefs>) => void;
   setSetting: (id: SettingId, value: Settings[SettingId]) => void;
-  go: (v: View) => void;
+  /** открыть экран; jump — живой режим: элемент ленты сессии, к которому встать (из поиска), null — только открыть */
+  go: (v: View, jump?: ItemJump | null) => void;
   setFilter: (f: EnvFilter) => void;
   setPopover: (p: Popover) => void;
+  /** живой режим: открыть сессию и встать на элемент ленты (поиск); null — только открыть */
+  clearJump: () => void;
   active: SessionRow | null;
   current: SessionData | null;
   /** реплика в открытую сессию */
@@ -252,6 +260,7 @@ function initialState(live: LiveSource | null): State {
     targets: live ? parseTargets(q).targets : [],
     env: parseTargets(q).env ?? serverLabel(),
     files: {},
+    jump: null,
   };
   // стенд: ?moved=1 — состояние «после переезда» (кадр 4b)
   if (q.get('moved') === '1' && view.kind === 'session') {
@@ -307,7 +316,8 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     for (const [k, val] of Object.entries(liveUrlParams())) params.set(k, val);
     history.replaceState(null, '', `${location.pathname}${params ? `?${params}` : ''}`);
   }, []);
-  const go = useCallback((v: View) => { patch((s) => ({ view: v, popover: null, lastSessionId: s.view.kind === 'session' ? s.view.id : s.lastSessionId })); syncUrl(v); }, [patch, syncUrl]);
+  const go = useCallback((v: View, jump?: ItemJump | null) => { patch((s) => ({ view: v, popover: null, lastSessionId: s.view.kind === 'session' ? s.view.id : s.lastSessionId, ...(jump !== undefined ? { jump } : {}) })); syncUrl(v); }, [patch, syncUrl]);
+  const clearJump = useCallback(() => patch(() => ({ jump: null })), [patch]);
 
   // сторона эффектов (лента, сценарий, таймеры) — вне функций-обновлений состояния: в StrictMode они вызываются дважды
   const startSession = useCallback((raw: string) => {
@@ -412,6 +422,7 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     go,
     setFilter: (f) => patch(() => ({ filter: f })),
     setPopover: (p) => patch(() => ({ popover: p })),
+    clearJump,
     send, startSession, resolvePermission, deleteSession, interrupt, showToast,
     closeToast: () => patch(() => ({ toast: null })),
     toggleCards: () => patch((s) => (s.view.kind === 'session' ? { cardsOn: { ...s.cardsOn, [s.view.id]: !s.cardsOn[s.view.id] } } : null)),
