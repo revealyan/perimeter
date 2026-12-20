@@ -12,6 +12,9 @@
 // прямо в xterm карточки, минуя состояние React; пришедшее до подписки — копится и отдаётся при onTerm.
 // Браузер (Э3-3) — та же схема: rbOpen/Attach/Ack/Navigate/Input/Resize/Close/List, события event:rb.frame/state/exit —
 // подписчикам onRb(rbId) (кадр — прямо в <img> карточки, без рендера), пришедшее до подписки копится (последний кадр).
+// Уведомления (Э3-7c): сигналы хаба (итог хода, карточка разрешения, смерть движка — protocol-v2 §4.2, всем без подписки)
+// уходят подписчикам onSignal (lib/notify.ts решает: тост, уведомление ОС) мимо состояния React; пришедшие до подписки
+// копятся и отдаются первому.
 // Лента (Э3-5, принцип «лента не тормозит»): элементы сессии — неизменяемые (дельта — новый объект элемента), по
 // порядку рождения с индексом по id; feed(sessionId) — записи пульта из кэша, пока версия ленты (feedStamp) не
 // изменилась — та же ссылка массива,React не перерисовывает соседние блоки; записи кэшируются по экземпляру элемента
@@ -25,6 +28,7 @@ import type { DiffLine, Env, FeedItem as ConsoleItem, FeedPermission, FeedStep, 
 import { parseProject, parseProjects, parseStorage, type CreateData, type CreateQuery, type InspectData, type InspectQuery, type ScanData, type StorageInfo } from '../lib/projects';
 import { parseSearch, SEARCH_FEATURE } from '../lib/search';
 import { FS_READ_MAX_BYTES, parseFsList, parseFsRead, parseGitStatus, parsePorts, parseRbEvent, parseRbInfo, parseRbList, parseSysStats, parseTermAttach, parseTermEvent, parseTermInfo, parseTermList, type FsList, type FsRead, type GitStatus, type ListenPort, type RbEvent, type RbInfo, type SysStats, type TermAttached, type TermEvent, type TermInfo } from '../lib/panels';
+import { signalOf, type Signal } from '../lib/notify';
 import { rich } from '../lib/rich';
 import { paragraphsOf } from '../lib/markdown';
 import { diffOf, previewText, sec, stepResult, stepResultText, stepTarget, toolLabel } from '../lib/steps';
@@ -40,6 +44,8 @@ const START_RETRIES = 5;
 const TERM_EARLY_MAX = 64;
 /** События браузера, пришедшие раньше подписки onRb: кадры тяжёлые — держим последний, state — последний, exit — всегда. */
 const RB_EARLY_MAX = 8;
+/** Сигналы уведомлений, пришедшие раньше подписки onSignal (пульт монтируется раньше хаба — редко): копим и отдаём первому. */
+const SIGNAL_EARLY_MAX = 32;
 /** Печать копится в элементе до превью текста (16 КБ, как режет проектор) — дальше дельты глотаются, блок придёт элементом. */
 const DELTA_TEXT_MAX = 16 * 1024;
 /** Живой вывод команды (хвост) — столько строк держим в элементе. */
@@ -301,6 +307,10 @@ export class LiveSource {
   private readonly rbFans = new Map<string, Set<(ev: RbEvent) => void>>();
   /** события браузера до подписки — отдаются первому onRb(rbId) */
   private readonly rbEarly = new Map<string, RbEvent[]>();
+  /** подписчики сигналов уведомлений (Э3-7c: итог хода, карточка, смерть движка — хук useNotifier) */
+  private readonly signalFans = new Set<(s: Signal) => void>();
+  /** сигналы до подписки onSignal — отдаются первому */
+  private signalEarly: Signal[] = [];
   private projectList: ProjectInfoFrame[] = [];
   /** харнесы сервера после cmd:harness.probe (Э3-6); null — только из ack */
   private harnessList: readonly HarnessInfo[] | null = null;
@@ -611,6 +621,11 @@ export class LiveSource {
   ingest(f: ClientFrame): void {
     const type = String(f['type']);
     const sessionId = typeof f['sessionId'] === 'string' ? f['sessionId'] : '';
+    // сигналы уведомлений (Э3-7c) — подписчикам onSignal мимо состояния: итог хода, карточка, смерть движка
+    if (type === 'event:turn.result' || type === 'event:permission.request' || type === 'event:error') {
+      const signal = signalOf(f);
+      if (signal) this.signal(signal);
+    }
     switch (type) {
       case 'event:session.created':
       case 'event:session.updated': {
@@ -852,6 +867,25 @@ export class LiveSource {
     const early = this.rbEarly.get(rbId);
     if (early) { this.rbEarly.delete(rbId); for (const ev of early) fn(ev); }
     return () => { const s = this.rbFans.get(rbId); s?.delete(fn); if (s?.size === 0) this.rbFans.delete(rbId); };
+  }
+
+  /* ─── уведомления (Э3-7c: сигналы хаба — итог хода, карточка разрешения, смерть движка; решение — lib/notify.ts) ─── */
+
+  /**
+   * Подписаться на сигналы уведомлений: приходят всем (protocol-v2 §4.2), без подписки на ленту. Пришедшие до подписки
+   * (пульт монтировался раньше хаба) — первым делом. Возвращает отписку.
+   */
+  onSignal(fn: (s: Signal) => void): () => void {
+    this.signalFans.add(fn);
+    const early = this.signalEarly;
+    this.signalEarly = [];
+    for (const s of early) fn(s);
+    return () => { this.signalFans.delete(fn); };
+  }
+
+  private signal(s: Signal): void {
+    if (this.signalFans.size) { for (const fn of this.signalFans) fn(s); return; }
+    if (this.signalEarly.length < SIGNAL_EARLY_MAX) this.signalEarly.push(s);
   }
 
   /* ─── проекты (настройки → «Проекты», новая сессия) ─── */

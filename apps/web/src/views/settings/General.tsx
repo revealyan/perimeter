@@ -1,9 +1,14 @@
 // Настройки → «Общие»: запуск, обновления, язык и звук — на этом устройстве. Кадра в дизайн-системе нет —
 // собрано на тех же строках (кадры 5, 6, 10–13). Живой режим: строки макета ни к чему не подключены (запуск при
 // входе и обновления — про приложение, языка и звука в пульте нет) — вместо них сервер и это устройство из хаба.
+// Уведомления (Э3-7c) — в обоих режимах: конец хода, карточки разрешения, «только когда пульт не перед глазами»;
+// вне приложения — разрешение браузера на уведомления (Notification.requestPermission).
+import { useState } from 'react';
 import type { Settings } from '../../data/types';
 import { serverLabel } from '../../lib/liveUi';
 import { accessLabel, rightsLabel } from '../../lib/access';
+import { browserPermission, permissionText } from '../../lib/notify';
+import { inAppWindow } from '../../lib/bridge';
 import { useConsole } from '../../app/Console';
 import { Icon } from '../../components/Icon';
 import { PageHead, SecHead, Seg, Select, SetRow, Switch } from '../../components/primitives';
@@ -18,6 +23,36 @@ export function uptimeText(ms: number): string {
   return h ? `${hWord(h)} ${m} мин` : m ? mWord(m) : `${s} с`;
 }
 
+/** У браузера спрашиваем разрешение и перечитываем ответ (старый WebKit не возвращает промис — читаем после вызова). */
+export function requestBrowserPermission(): Promise<void> {
+  const N = typeof Notification === 'undefined' ? undefined : Notification;
+  if (!N) return Promise.resolve();
+  return Promise.resolve(N.requestPermission()).then(() => undefined, () => undefined);
+}
+
+/** «Общие → Уведомления» (Э3-7c): три правила и — вне приложения — разрешение браузера. */
+export function NotifyRows() {
+  const c = useConsole();
+  const s = c.settings;
+  const inApp = inAppWindow();
+  const [perm, setPerm] = useState(() => browserPermission());
+  const ask = (): void => { void requestBrowserPermission().then(() => setPerm(browserPermission())); };
+  return (
+    <>
+      <SecHead style={{ marginTop: 14 }}>Уведомления</SecHead>
+      <SetRow title="Уведомлять о конце хода" sub="ход завершён или прерван, движок сессии остановлен; ход, остановленный вами, — молча"><Switch on={s.notifyTurn} onChange={(v) => c.setSetting('notifyTurn', v)} label="Уведомлять о конце хода" /></SetRow>
+      <SetRow title="О карточках разрешения" sub="агент ждёт разрешения или задал вопрос"><Switch on={s.notifyPermission} onChange={(v) => c.setSetting('notifyPermission', v)} label="О карточках разрешения" /></SetRow>
+      <SetRow title="Только когда пульт не перед глазами" sub="вкладка скрыта, не в фокусе или открыта другая сессия; иначе — только тост"><Switch on={s.notifyOnlyAway} onChange={(v) => c.setSetting('notifyOnlyAway', v)} label="Только когда пульт не перед глазами" /></SetRow>
+      {inApp
+        ? <SetRow title="Уведомления системы" sub="показывает окно приложения; выключить — в настройках окна, «Уведомления ОС»"><span className="st">окно приложения</span></SetRow>
+        : <SetRow title="Уведомления браузера" sub="вне приложения уведомление показывает браузер — нужно разрешение сайта">
+            <span className="st" data-notify-permission={perm}>{permissionText(perm, false)}</span>
+            {perm !== 'granted' && perm !== 'unsupported' && perm !== 'denied' && <button type="button" className="btn sm" onClick={ask}>Разрешить</button>}
+          </SetRow>}
+    </>
+  );
+}
+
 export function General() {
   const c = useConsole();
   const s = c.settings;
@@ -28,7 +63,7 @@ export function General() {
     const a = accessLabel(live.access);
     return (
       <section className="page" style={{ paddingBottom: 14 }} data-live="general">
-        <PageHead title="Общие" sub="Сервер и это устройство — из хаба" />
+        <PageHead title="Общие" sub="Сервер, это устройство и уведомления" />
         <SecHead style={{ marginTop: 4 }}>Сервер</SecHead>
         <SetRow title="Perimeter v2" sub={srv ? `${srv.version} · в работе ${uptimeText(srv.uptimeMs + Math.max(0, Date.now() - srv.at))}` : 'нет данных — соединение устанавливается'}>
           <span className="st" style={{ color: a.ok ? 'var(--ok)' : undefined }} data-access={live.access}>{a.ok && <Icon n="check" s />}{a.text}</span>
@@ -39,6 +74,7 @@ export function General() {
           {device && <button type="button" className="btn sm" onClick={() => c.go({ kind: 'settings', section: 'access' })}>Доступ</button>}
         </SetRow>
         <div className="dim" style={{ fontSize: 12.5, padding: '10px 2px 0' }}>Внешний вид — тема, стекло и палитра — в разделе «Внешний вид»; устройства и спаривание — в «Доступ».</div>
+        <NotifyRows />
       </section>
     );
   }
@@ -52,6 +88,7 @@ export function General() {
       </SetRow>
       <SetRow title="Язык" sub="язык интерфейса"><Select value={s.language} options={[['ru', 'Русский'], ['en', 'English']] as Array<[Settings['language'], string]>} onChange={(v) => c.setSetting('language', v)} width={220} /></SetRow>
       <SetRow title="Звук уведомлений" sub="короткий сигнал, когда агент ждёт разрешения"><Switch on={s.sounds} onChange={(v) => c.setSetting('sounds', v)} label="Звук уведомлений" /></SetRow>
+      <NotifyRows />
     </section>
   );
 }

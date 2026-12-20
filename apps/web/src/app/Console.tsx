@@ -5,7 +5,9 @@ import type { Access, Card, CardKind, Effort, Env, Mode, TaskColumn, EnvFilter, 
 import { ACTIVE_SESSION_ID, CARDS, FEED_AFTER_MOVE, SESSIONS, dataFor, freshSession } from '../data/sessions';
 import { TASK_COLUMNS } from '../data/mock';
 import { loadSettings, saveSettings } from '../lib/settings';
+import { DEFAULT_NOTIFY_PREFS, type NotifyPrefs } from '../lib/notify';
 import { parseTargets, parseView, viewParams, type TransferTarget, type View } from '../lib/url';
+import { useNotifier, type NotifierHost } from './useNotifier';
 import { usePrefs, type Prefs } from '../lib/theme';
 import { liveUrlParams, parsePick, serverLabel } from '../lib/liveUi';
 import { dirName } from '../lib/panels';
@@ -150,7 +152,8 @@ export interface Console extends State, Picks {
   closeFile: (sessionId: string) => void;
   moveHere: () => void;
   undoMove: () => void;
-  showToast: (text: string, undoLabel?: string) => void;
+  /** тост: текст, действие («Отменить»), уведомление о чужой сессии — «Открыть» и иконка по смыслу (Э3-7c) */
+  showToast: (text: string, undoLabel?: string, extra?: Pick<Toast, 'open' | 'icon'>) => void;
   closeToast: () => void;
   setPick: (patch: Partial<Picks>) => void;
   setDraft: (patch: Partial<Draft>) => void;
@@ -411,7 +414,17 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     runTurn(state.view.id, permissionTurn(item, answer === 'deny' ? 'deny' : 'allow'));
   }, [state.view, patchFeed, runTurn, live, patch]);
 
-  const showToast = useCallback((text: string, undoLabel?: string) => patch(() => ({ toast: { id: Date.now(), text, undoLabel } })), [patch]);
+  const showToast = useCallback((text: string, undoLabel?: string, extra?: Pick<Toast, 'open' | 'icon'>) => patch(() => ({ toast: { id: Date.now(), text, undoLabel, ...extra } })), [patch]);
+
+  // уведомления (Э3-7c): сигналы источника → тост (всегда) и уведомление ОС (окно по мосту или браузер) — правила
+  // lib/notify.ts; хук читает настройки, открытую сессию и фокус на момент сигнала через ref
+  const notifyHost = useRef<NotifierHost>({ prefs: DEFAULT_NOTIFY_PREFS, openSessionId: null, toast: () => undefined });
+  notifyHost.current = {
+    prefs: { notifyTurn: settings.notifyTurn, notifyPermission: settings.notifyPermission, notifyOnlyAway: settings.notifyOnlyAway },
+    openSessionId: state.view.kind === 'session' ? state.view.id : null,
+    toast: (d) => showToast(d.toast, undefined, { icon: d.icon, ...(d.other ? { open: d.sessionId } : {}) }),
+  };
+  useNotifier(live ?? null, notifyHost);
 
   const value: Console = {
     ...state, ...state.picks, prefs, settings, active: null, current: null,

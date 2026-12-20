@@ -90,6 +90,43 @@ npx tsx apps/desktop/scripts/local-v2-shot.mts 9333 <папка снимков> 
 `local-beta-sidebar.png` (скриншот страницы включает `<webview>`). Сессий не заводит. После — остановить всё по PID,
 проверить `ss -ltnp | grep -E ":(5173|8791|8792|9333) "` и `pgrep -f "[X]vfb"`。
 
+## Уведомления пульта через окно: кадр `perimeter:notify` моста (`scripts/notify-shot.mts`)
+
+Пульт v2 в `<webview>` решает сам, когда человек должен узнать о конце хода или карточке разрешения, не глядя в окно
+(правила, тексты и настройки — `apps/web/README.md`, «Уведомления»); уведомление ОС показывает окно — тот же
+`ipcMain.handle('perimeter:notify')`, что у беты (`main/index.mjs`: `new Notification({ title, body }).show()` и строка
+журнала `[notify] <заголовок> — <текст>` в stdout main — что показали, не секрет). Канал — мост Э3-4: пульт шлёт по порту
+`{ id, type: 'perimeter:notify', title, body }`, окно отвечает `{ id, type, ok: true }` после `ipcM.notify(title, body)`
+или отказом словами (`ok: false, reason: 'error'`): заголовок — непустая строка до 200 знаков (`NOTIFY_MAX`, пульт режет
+так же), текст — строка до 200; `notify` в preload нет (старый preload) — «уведомления — только в приложении». В отличие
+от проброса, `perimeter:notify` работает и для «этого компьютера» (`bridge=local`): уведомление про окно, не про среду.
+Выключатель беты действует и на пульт: `localStorage['perimeter:notify'] === 'off'` в окне — preload не зовёт main.
+
+Стенд — настоящий Electron 45 под Xvfb, изолированный HOME, без ssh:
+
+```
+npx tsx apps/desktop/scripts/notify-shot.mts [порт cdp=9334] [папка] [--keep]    # ~2 мин; код выхода 1 — что-то не сошлось
+```
+
+Скрипт сам: собирает `apps/web/dist`, поднимает стендовые хост с подставным движком и хаб (проект «demo», как
+`apps/web/scripts/notify-shot.mts`), vite окна (`:5173`, если ещё не слушает) и Electron (`xvfb-run -a`). Через CDP: окно
+с включённой локальной v2 (`local-enabled=on`, `local-product=v2`, `perimeter:notify` не выключен) само запускает
+V2Local — webview с `bridge=local` монтируется при «запущен»; сессий в нём не заводим (это настоящий Claude Code
+владельца): адрес webview переключается на стендовый хаб (`bridge=local` остаётся, dom-ready нового документа повторяет
+handshake). Дальше: гость без фокуса (`document.hasFocus()` false, `Emulation.setFocusEmulationEnabled` не трогали) —
+чужая сессия закончила ход → в stdout Electron `[notify] perimeter · уведомления — ход завершён`, в пульте тост с
+«Открыть» → `setFocusEmulationEnabled(true)` + открыть ту же сессию: ход кончился → тост есть, строки `[notify]` нет →
+фокус снят: `[notify] … — ход завершён · Проверил карточки приложений…` (первые слова итога из открытой ленты) → чужая
+сессия спросила Edit: `[notify] perimeter · правка — ждёт разрешения: Edit`, тост-колокольчик → открыть её (хаб
+перевыпускает карточку — второй строки нет) → ход, остановленный человеком (`interrupted: true`), — молча → прогон
+протокола из гостя (синтетический dom-ready): notify без заголовка / длинный / текст не строка — отказ с id, forward →
+`local`. 18 проверок, снимки `notify-e-1-тост-чужая / -2-окно / -3-тост-своя-без-фокуса / -4-тост-разрешение /
+-5-карточка.png` в `~/.cache/tmp/perimeter-stand/notify-electron` (со своей папкой — в `<папка>/shots`). Всё
+останавливает сам (окно закрывается — V2Local тоже; vite — группа процессов `npx → node vite`, Electron — группа),
+проверяет, что порты 5173/8791/8792/9334 свободны и процессов нет. Под Xvfb без D-Bus уведомление ОС не показывается
+(в журнале Chromium ошибки dbus) — строка `[notify]` в stdout говорит, что main его попросил показать.
+Юнит-тесты моста — `renderer/src/lib/pultBridge.spec.ts` (кадр, лимиты, `local` зовёт notify, без notify — отказ).
+
 ## Проброс портов из пульта: мост окно ↔ webview (`scripts/ports-shot.mts`)
 
 Карточка «Приложение» пульта в `<webview>` просит окно пробросить порт сервера (`perimeter:forward-port`), адрес

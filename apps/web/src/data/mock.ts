@@ -103,6 +103,7 @@ export const DEFAULT_SETTINGS: Settings = {
   conserve: true, compress: true, autodelete: false,
   teamHub: false,
   launchAtLogin: false, updates: 'auto', language: 'ru', sounds: true,
+  notifyTurn: true, notifyPermission: true, notifyOnlyAway: true,
   layerMain: 'AGENTS.md', layerConfirm: true, layerSync: true,
   voiceModel: 'Whisper large-v3 · 2,4 ГБ', voiceLang: 'Авто · русский и английский', voiceLocalOnly: true, voiceKey: '⌥ Option', voiceMessages: 'off',
 };

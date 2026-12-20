@@ -13,12 +13,15 @@
 // постить лишь окно) и только с портом; ответы и события приходят лишь по этому порту. Чужие id и кадры — игнор.
 // Адрес страницы: `bridge=1&conn=<id>` — мост есть, среда conn; `bridge=local` — «этот компьютер» (мост на проброс
 // отвечает local, адреса открываются напрямую); без параметра — телефон или стенд без окна, моста не ждём (null).
+// Уведомления (Э3-7c): `{ id, type: 'perimeter:notify', title, body }` → `{ id, type, ok }` — окно показывает уведомление
+// ОС (perimeter:notify в main, как бета); работает и для `bridge=local` (уведомление про окно, не про среду); строки
+// до NOTIFY_MAX знаков, иначе окно отказывает. Вне приложения (моста нет) — Notification API браузера (lib/notify.ts).
 
 import { parseBridge, type BridgeInfo } from './url';
 
 export type { BridgeInfo };
-export type BridgeType = 'perimeter:forward' | 'perimeter:unforward' | 'perimeter:forwards';
-export interface BridgeRequest { id: number; type: BridgeType; port?: number }
+export type BridgeType = 'perimeter:forward' | 'perimeter:unforward' | 'perimeter:forwards' | 'perimeter:notify';
+export interface BridgeRequest { id: number; type: BridgeType; port?: number; title?: string; body?: string }
 export interface BridgeForward { connId: string; remotePort: number; localPort: number; url: string }
 export interface BridgeReply {
   id: number | null;
@@ -42,8 +45,10 @@ export const HANDSHAKE = 'perimeter:bridge:port';
 export const BRIDGE_TIMEOUT_MS = 8000;
 /** Сколько ждать порт после handshake-кадра, если пульт встал раньше окна (переподключение webview). */
 export const HANDSHAKE_WAIT_MS = 3000;
+/** Заголовок и текст уведомления — не длиннее (то же ограничение в окне: lib/pultBridge.ts). */
+export const NOTIFY_MAX = 200;
 
-const TYPES: readonly BridgeType[] = ['perimeter:forward', 'perimeter:unforward', 'perimeter:forwards'];
+const TYPES: readonly BridgeType[] = ['perimeter:forward', 'perimeter:unforward', 'perimeter:forwards', 'perimeter:notify'];
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
 const portOk = (p: unknown): p is number => typeof p === 'number' && Number.isInteger(p) && p >= 1 && p <= 65535;
 
@@ -74,7 +79,7 @@ export function isHandshake(e: { source: unknown; data: unknown; ports?: unknown
 
 export interface BridgeClient {
   /** Запрос окну; ответ (в том числе отказ словами) — по id. timeoutMs — иначе { ok: false, reason: 'timeout' }. */
-  call(type: BridgeType, payload?: { port?: number }, timeoutMs?: number): Promise<BridgeReply>;
+  call(type: BridgeType, payload?: { port?: number; title?: string; body?: string }, timeoutMs?: number): Promise<BridgeReply>;
   /** Последний известный список пробросов (ответ forwards, событие, результат forward не меняет — ждём событие). */
   readonly forwards: readonly BridgeForward[];
   /** Список пробросов изменился; отписка. */
@@ -86,7 +91,7 @@ export interface BridgeClient {
 export function createBridgeClient(port: PortLike, o: { timeoutMs?: number; conn?: string | null } = {}): BridgeClient {
   const timeoutMs = o.timeoutMs ?? BRIDGE_TIMEOUT_MS;
   let nextId = 1;
-  const pending = new Map<number, { resolve: (r: BridgeReply) => void; timer: ReturnType<typeof setTimeout> }>();
+  const pending = new Map<number, { resolve: (r: BridgeReply) => void; timer: ReturnType<typeof setTimeout>; type: BridgeType }>();
   const listeners = new Set<(list: readonly BridgeForward[]) => void>();
   let list: readonly BridgeForward[] = [];
   let closed = false;
@@ -120,17 +125,17 @@ export function createBridgeClient(port: PortLike, o: { timeoutMs?: number; conn
     call(type, payload = {}, ms = timeoutMs) {
       if (closed) return Promise.resolve({ id: null, type, ok: false, reason: 'closed', message: 'Мост к окну закрыт — перезагрузите пульт.' });
       const id = nextId++;
-      const req: BridgeRequest = { id, type, ...(payload.port !== undefined ? { port: payload.port } : {}) };
+      const req: BridgeRequest = { id, type, ...(payload.port !== undefined ? { port: payload.port } : {}), ...(payload.title !== undefined ? { title: payload.title, body: payload.body ?? '' } : {}) };
       return new Promise((resolve) => {
         const timer = setTimeout(() => { pending.delete(id); resolve({ id, type, ok: false, reason: 'timeout', message: 'Окно приложения не ответило — попробуйте ещё раз.' }); }, ms);
-        pending.set(id, { resolve, timer });
+        pending.set(id, { resolve, timer, type });
         try { port.postMessage(req); } catch { clearTimeout(timer); pending.delete(id); resolve({ id, type, ok: false, reason: 'closed', message: 'Мост к окну закрыт — перезагрузите пульт.' }); }
       });
     },
     subscribe(cb) { listeners.add(cb); return () => { listeners.delete(cb); }; },
     close() {
       closed = true;
-      for (const [id, p] of pending) { clearTimeout(p.timer); p.resolve({ id, type: 'perimeter:forwards', ok: false, reason: 'closed', message: 'Мост к окну закрыт — перезагрузите пульт.' }); }
+      for (const [id, p] of pending) { clearTimeout(p.timer); p.resolve({ id, type: p.type, ok: false, reason: 'closed', message: 'Мост к окну закрыт — перезагрузите пульт.' }); }
       pending.clear();
     },
   };
@@ -178,6 +183,24 @@ export async function bridgeCall(type: BridgeType, payload: { port?: number } = 
   if (!c) return { id: null, type, ok: false, reason: 'no-bridge', message: 'Окно приложения не подключилось — перезагрузите пульт.' };
   return c.call(type, payload, timeoutMs);
 }
+
+const clipNotify = (s: string): string => (s.length > NOTIFY_MAX ? s.slice(0, NOTIFY_MAX - 1) + '…' : s);
+
+/**
+ * Уведомление ОС через окно приложения (Э3-7c): мост обещан адресом — `bridge=1&conn=…` или `bridge=local` (уведомление
+ * про окно, не про среду, поэтому «этот компьютер» не отказывает). Заголовок и текст — до NOTIFY_MAX знаков.
+ * null — моста нет (телефон, стенд): пусть показывает браузер.
+ */
+export async function notifyBridge(title: string, body: string, timeoutMs?: number, waitMs = HANDSHAKE_WAIT_MS): Promise<BridgeReply | null> {
+  const info = bridgeInfo();
+  if (!info) return null;
+  const c = client ?? (await waitForBridge(waitMs));
+  if (!c) return { id: null, type: 'perimeter:notify', ok: false, reason: 'no-bridge', message: 'Окно приложения не подключилось — перезагрузите пульт.' };
+  return c.call('perimeter:notify', { title: clipNotify(title), body: clipNotify(body) }, timeoutMs);
+}
+
+/** Пульт в окне приложения (адрес обещает мост — сервер или «этот компьютер»): уведомления — через окно. */
+export const inAppWindow = (): boolean => bridgeInfo() !== null;
 
 /**
  * Приёмник порта — ставится при старте страницы (main.tsx) до рендера: слушатель должен стоять раньше dom-ready,

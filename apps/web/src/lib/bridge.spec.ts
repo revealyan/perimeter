@@ -1,7 +1,7 @@
 // Мост к окну приложения (Э3-4): разбор ответов, handshake-кадр (источник — не сам пульт, порт обязателен), клиент
 // над портом — запрос-ответ по id, таймаут, чужой id, события списка пробросов, закрытие; bridgeCall — вне моста null.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRIDGE_TIMEOUT_MS, HANDSHAKE, HANDSHAKE_WAIT_MS, bridgeCall, bridgeInfo, createBridgeClient, installBridge, isHandshake, parseReply, setBridgePort, waitForBridge } from './bridge';
+import { BRIDGE_TIMEOUT_MS, HANDSHAKE, HANDSHAKE_WAIT_MS, NOTIFY_MAX, bridgeCall, bridgeInfo, createBridgeClient, inAppWindow, installBridge, isHandshake, notifyBridge, parseReply, setBridgePort, waitForBridge } from './bridge';
 import type { PortLike } from './bridge';
 
 /** Порт-подставка: postMessage пишет в sent, ответ окно шлёт через deliver(). */
@@ -26,6 +26,9 @@ describe('разбор кадров моста', () => {
     expect(parseReply({ id: 1, type: 'perimeter:forwards' })).toBeNull();
     expect(parseReply('perimeter:forwards')).toBeNull();
     expect(parseReply(null)).toBeNull();
+    // уведомление (Э3-7c): ответ окна того же типа
+    expect(parseReply({ id: 5, type: 'perimeter:notify', ok: true })).toEqual({ id: 5, type: 'perimeter:notify', ok: true });
+    expect(parseReply({ id: 6, type: 'perimeter:notify', ok: false, reason: 'error', message: 'заголовок уведомления — строка до 200 знаков' })).toMatchObject({ type: 'perimeter:notify', ok: false });
   });
 
   it('isHandshake: кадр { type: perimeter:bridge:port } с портом и не от самого себя; собственный postMessage, без порта, чужой тип — null', () => {
@@ -78,6 +81,20 @@ describe('клиент моста над портом', () => {
     port.deliver({ id: 2, type: 'perimeter:forwards', ok: true, forwards: [f, { connId: 'other', remotePort: 80, localPort: 80, url: 'x' }] });
     await expect(p2).resolves.toMatchObject({ ok: true, forwards: [f] });
     expect(c.forwards).toEqual([f]);
+  });
+
+  it('уведомление: кадр { id, type: perimeter:notify, title, body } в порт, ответ по id; закрытие моста — closed с тем же типом', async () => {
+    const port = fakePort();
+    const c = createBridgeClient(port, { conn: 'c-v2' });
+    const p = c.call('perimeter:notify', { title: 'perimeter · сессия', body: 'ход завершён' }, 2000);
+    expect(port.sent).toEqual([{ id: 1, type: 'perimeter:notify', title: 'perimeter · сессия', body: 'ход завершён' }]);
+    void c.call('perimeter:notify', { title: 't' }, 100);
+    expect(port.sent[1]).toEqual({ id: 2, type: 'perimeter:notify', title: 't', body: '' });
+    port.deliver({ id: 1, type: 'perimeter:notify', ok: true });
+    await expect(p).resolves.toEqual({ id: 1, type: 'perimeter:notify', ok: true });
+    const waiting = c.call('perimeter:notify', { title: 't', body: 'b' });
+    c.close();
+    await expect(waiting).resolves.toMatchObject({ type: 'perimeter:notify', ok: false, reason: 'closed' });
   });
 
   it('таймаут: ответа нет — { ok: false, reason: timeout } словами; таймер снимается ответом', async () => {
@@ -138,6 +155,27 @@ describe('bridgeCall страницы', () => {
     expect(await bridgeCall('perimeter:forwards')).toBeNull();
     stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8801&bridge=1&conn=c-v2');
     expect(bridgeInfo()).toEqual({ kind: 'app', conn: 'c-v2' });
+    expect(inAppWindow()).toBe(true);
+  });
+
+  it('notifyBridge: без моста — null (пусть браузер); bridge=local и bridge=1 — окну с заголовком и текстом до 200 знаков; без порта — no-bridge словами', async () => {
+    const long = 'я'.repeat(300);
+    stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8792');
+    expect(await notifyBridge('t', 'b')).toBeNull();
+    expect(inAppWindow()).toBe(false);
+    stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8792&bridge=local&conn=local-v2');
+    const local = notifyBridge('perimeter · редизайн', long, 1000, 1000);
+    const port = fakePort();
+    setBridgePort(port);
+    await tick();
+    expect(port.sent).toEqual([{ id: 1, type: 'perimeter:notify', title: 'perimeter · редизайн', body: `${'я'.repeat(199)}…` }]);
+    expect(NOTIFY_MAX).toBe(200);
+    port.deliver({ id: 1, type: 'perimeter:notify', ok: true });
+    await expect(local).resolves.toEqual({ id: 1, type: 'perimeter:notify', ok: true });
+    setBridgePort(null);
+    stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8801&bridge=1&conn=c-v2');
+    const none = notifyBridge('t', 'b', 1000, 20);
+    await expect(none).resolves.toMatchObject({ type: 'perimeter:notify', ok: false, reason: 'no-bridge' });
   });
 
   it('bridge=1, порт ещё не пришёл: ждёт до waitMs → no-bridge словами; порт пришёл за время ожидания — запрос уходит и отвечает; фильтр списка по conn адреса', async () => {

@@ -7,26 +7,35 @@
 // app://perimeter этого webview (targetOrigin), ответы приходят лишь оттуда; окно подставляет connId открытой среды,
 // пульт его не выбирает. Протокол (JSON):
 //   пульт → окно   { id, type: 'perimeter:forward', port } | { id, type: 'perimeter:unforward', port } | { id, type: 'perimeter:forwards' }
+//                   { id, type: 'perimeter:notify', title, body }   уведомление (Э3-7c): строки до NOTIFY_MAX знаков
 //   окно → пульт   { id, type, ok: true, url }                 forward: 'http://127.0.0.1:<локальный порт>' (повторно — тот же адрес)
 //                   { id, type, ok: true, removed }            unforward: был ли проброс
 //                   { id, type, ok: true, forwards }           forwards: список пробросов этой среды
+//                   { id, type, ok: true }                     notify: показано окном (perimeter:notify → уведомление ОС,
+//                                                               как у беты; работает и для «этого компьютера»)
 //                   { id, type, ok: false, reason: 'local', message }   «этот компьютер»: проброс не нужен, без IPC
-//                   { id, type, ok: false, reason: 'error', message }   отказ словами (туннель не поднят, неверный порт…)
+//                   { id, type, ok: false, reason: 'error', message }   отказ словами (туннель не поднят, неверный порт,
+//                                                               слишком длинный заголовок уведомления…)
 //                   { id: null, type: 'perimeter:forwards', ok: true, forwards }   список изменился (событие)
 import type { Forward } from '../connections';
 
 type Ipc = NonNullable<Window['perimeterIPC']>;
 /** Что мосту нужно от IPC окна (методы необязательные — старый preload мог их не иметь). */
-export type PultIpc = Partial<Pick<Ipc, 'forwardPort' | 'unforwardPort' | 'forwards' | 'onForwards'>>;
+export type PultIpc = Partial<Pick<Ipc, 'forwardPort' | 'unforwardPort' | 'forwards' | 'onForwards' | 'notify'>>;
 
 export const PULT_ORIGIN = 'app://perimeter';
 /** Кадр пульту после dom-ready: порт моста (в transfer) и параметры среды. */
 export const PULT_HANDSHAKE = 'perimeter:bridge:port';
 export const LOCAL_REASON = 'Этот компьютер — порт и так на этой машине: адрес открывается напрямую.';
 export const NO_IPC = 'проброс портов — только в приложении';
+export const NO_NOTIFY = 'уведомления — только в приложении';
+/** Заголовок и текст уведомления — не длиннее (пульт режет так же: apps/web/src/lib/bridge.ts NOTIFY_MAX). */
+export const NOTIFY_MAX = 200;
+export const NOTIFY_TITLE_ERROR = 'заголовок уведомления — непустая строка до 200 знаков';
+export const NOTIFY_BODY_ERROR = 'текст уведомления — строка до 200 знаков';
 
-export type PultType = 'perimeter:forward' | 'perimeter:unforward' | 'perimeter:forwards';
-export interface PultFrame { id: number; type: PultType; port?: number }
+export type PultType = 'perimeter:forward' | 'perimeter:unforward' | 'perimeter:forwards' | 'perimeter:notify';
+export interface PultFrame { id: number; type: PultType; port?: number; title?: string; body?: string }
 export interface PultReply {
   id: number | null;
   type: PultType;
@@ -38,12 +47,26 @@ export interface PultReply {
   message?: string;
 }
 
-/** Кадр от пульта: объект с числовым id и известным типом; у портовых — целый порт 1…65535 (иначе ответ-отказ, не тишина). */
+/** Заголовок и текст уведомления от пульта: строки в лимите — { title, body }, иначе { error } словами. */
+export function notifyArgs(title: unknown, body: unknown): { title: string; body: string } | { error: string } {
+  if (typeof title !== 'string' || title.trim() === '' || title.length > NOTIFY_MAX) return { error: NOTIFY_TITLE_ERROR };
+  if (typeof body !== 'string' || body.length > NOTIFY_MAX) return { error: NOTIFY_BODY_ERROR };
+  return { title, body };
+}
+
+/**
+ * Кадр от пульта: объект с числовым id и известным типом; у портовых — целый порт 1…65535 (иначе ответ-отказ, не тишина);
+ * у уведомления — строки в лимите (иначе тоже отказ с тем же id).
+ */
 export function parsePultFrame(data: unknown): { frame: PultFrame | null; reply?: PultReply } {
   if (!data || typeof data !== 'object') return { frame: null };
-  const { id, type, port } = data as Record<string, unknown>;
-  if (type !== 'perimeter:forward' && type !== 'perimeter:unforward' && type !== 'perimeter:forwards') return { frame: null };
+  const { id, type, port, title, body } = data as Record<string, unknown>;
+  if (type !== 'perimeter:forward' && type !== 'perimeter:unforward' && type !== 'perimeter:forwards' && type !== 'perimeter:notify') return { frame: null };
   if (typeof id !== 'number' || !Number.isFinite(id)) return { frame: null };
+  if (type === 'perimeter:notify') {
+    const args = notifyArgs(title, body);
+    return 'error' in args ? { frame: null, reply: { id, type, ok: false, reason: 'error', message: args.error } } : { frame: { id, type, title: args.title, body: args.body } };
+  }
   if (type === 'perimeter:forwards') return { frame: { id, type } };
   const p = Number(port);
   if (!portIs(p)) return { frame: null, reply: { id, type, ok: false, reason: 'error', message: 'неверный номер порта' } };
@@ -67,6 +90,11 @@ export function createPultBridge(o: { connId: string; local: boolean; ipc: PultI
     async handle(frame) {
       const base = { id: frame.id, type: frame.type };
       const fail = (message: string): PultReply => ({ ...base, ok: false, reason: 'error', message });
+      // уведомление — про окно, не про среду: «этот компьютер» не отказывает (main и так умеет perimeter:notify)
+      if (frame.type === 'perimeter:notify') {
+        if (!o.ipc.notify) return fail(NO_NOTIFY);
+        try { o.ipc.notify(frame.title!, frame.body ?? ''); return { ...base, ok: true }; } catch (e) { return fail(ipcErrorText(e)); }
+      }
       if (o.local) return frame.type === 'perimeter:forwards' ? { ...base, ok: true, forwards: [] } : { ...base, ok: false, reason: 'local', message: LOCAL_REASON };
       if (frame.type === 'perimeter:forward') {
         if (!o.ipc.forwardPort) return fail(NO_IPC);

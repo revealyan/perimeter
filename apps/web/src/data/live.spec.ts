@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import type { DeviceRight, FeedItem as HubItem, SessionSummaryV2 } from '@perimeter/protocol';
 import { ClientError, type Blocked, type ClientFrame, type ClientState, type HelloDevice } from '../lib/client';
 import { FS_READ_MAX_BYTES, panelRight } from '../lib/panels';
+import type { Signal } from '../lib/notify';
 import { LiveSource, PROJECT_CREATE_TIMEOUT_MS, toConsoleItems } from './live';
 
 const item = (kind: string, id: string, seq: number, data: Record<string, unknown>, v = 1): HubItem => ({ id, v, seq, ts: seq * 1000, kind, data } as unknown as HubItem);
@@ -921,5 +922,48 @@ describe('поиск по сессиям (Э3-7a): cmd:search.query хаба', (
     const other = new LiveSource(client, { env: 'vps' });
     await expect(other.open('s-2')).rejects.toThrow('нет сессии');
     expect(other.isReady('s-2')).toBe(true);
+  });
+});
+
+describe('LiveSource: сигналы уведомлений (Э3-7c)', () => {
+  it('итог хода, карточка разрешения и смерть движка — подписчикам onSignal (всем без подписки на ленту); служебные ошибки и прочие кадры — нет; сигнал не добавляет уведомлений рендера; до подписки — копится и отдаётся первым; отписка', async () => {
+    const { source } = fake({ sessions: [summary('s1', { name: 'редизайн', state: 'working' })] });
+    await source.start();
+    const got: Signal[] = [];
+    let renders = 0;
+    source.subscribe(() => { renders++; });
+    const off = source.onSignal((s) => { got.push(s); });
+    expect(got).toEqual([]);
+    const before = renders;
+    source.ingest({ type: 'event:session.state', sessionId: 's1', seq: 1, state: 'working' });
+    source.ingest({ type: 'event:feed.item', sessionId: 's1', seq: 2, item: item('text', 'b2', 2, { text: 'готово', truncated: false }) });
+    source.ingest({ type: 'event:error', sessionId: 's1', seq: 3, code: 'RESYNC_NEEDED', message: 'служебное' });
+    expect(got).toEqual([]);
+    source.ingest({ type: 'event:turn.result', sessionId: 's1', seq: 4, subtype: 'success', durationMs: 10 });
+    source.ingest({ type: 'event:permission.request', sessionId: 's1', seq: 5, requestId: 'r1', toolName: 'Bash', input: { command: 'ls' } });
+    source.ingest({ type: 'event:permission.result', sessionId: 's1', seq: 6, requestId: 'r1', behavior: 'allow' });
+    source.ingest({ type: 'event:error', sessionId: 's1', seq: 7, code: 'ENGINE_EXIT', message: 'поток claude завершился' });
+    expect(got).toEqual([
+      { kind: 'turn', sessionId: 's1', seq: 4, ok: true, interrupted: false },
+      { kind: 'permission', sessionId: 's1', seq: 5, requestId: 'r1', toolName: 'Bash', question: false },
+      { kind: 'engine', sessionId: 's1', seq: 7, message: 'поток claude завершился' },
+    ]);
+    // итог хода и ошибки — не состояние пульта (как раньше: только карточка меняет ленту и уведомляет рендер)
+    const afterCard = renders;
+    source.ingest({ type: 'event:permission.request', sessionId: 's1', seq: 8, requestId: 'r2', toolName: 'Edit', input: {} });
+    await Promise.resolve();
+    expect(renders).toBe(afterCard + 1);
+    expect(got).toHaveLength(4);
+    void before;
+    off();
+    source.ingest({ type: 'event:turn.result', sessionId: 's1', seq: 9, subtype: 'success' });
+    expect(got).toHaveLength(4);
+    // после отписки и до новой подписки — копится (ограниченно) и отдаётся первому подписчику
+    source.ingest({ type: 'event:turn.result', sessionId: 's1', seq: 10, subtype: 'error_max_turns', isError: true, result: 'лимит' });
+    const late: Signal[] = [];
+    const off2 = source.onSignal((s) => { late.push(s); });
+    expect(late).toEqual([{ kind: 'turn', sessionId: 's1', seq: 9, ok: true, interrupted: false }, { kind: 'turn', sessionId: 's1', seq: 10, ok: false, interrupted: false, error: 'лимит' }]);
+    off2();
+    expect(source.sessions[0]!.state).toBe('run');
   });
 });

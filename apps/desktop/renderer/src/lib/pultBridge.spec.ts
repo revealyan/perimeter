@@ -2,7 +2,7 @@
 // transfer), фейковый канал и фейковый IPC. Фильтр кадров пульта, ответы, «этот компьютер» — отказ без единого IPC,
 // onForwards — событие пульту, detach. Настоящий Electron — стенд scripts/ports-shot.mts.
 import { describe, expect, it, vi } from 'vitest';
-import { attachPultBridge, createPultBridge, fakeChannel, forwardsOf, ipcErrorText, parsePultFrame, PULT_HANDSHAKE, PULT_ORIGIN } from './pultBridge';
+import { attachPultBridge, createPultBridge, fakeChannel, forwardsOf, ipcErrorText, NOTIFY_MAX, notifyArgs, parsePultFrame, PULT_HANDSHAKE, PULT_ORIGIN } from './pultBridge';
 import type { Forward } from '../connections';
 
 type Listener = () => void;
@@ -35,6 +35,19 @@ describe('кадр от пульта (parsePultFrame)', () => {
     expect(parsePultFrame('perimeter:forward')).toEqual({ frame: null });
     expect(parsePultFrame(null)).toEqual({ frame: null });
     expect(parsePultFrame({ id: NaN, type: 'perimeter:forwards' })).toEqual({ frame: null });
+  });
+  it('уведомление (Э3-7c): { id, type: perimeter:notify, title, body } — строки до 200 знаков; пустой/не строка/длинный заголовок, не строка/длинный текст — отказ с id', () => {
+    expect(parsePultFrame({ id: 1, type: 'perimeter:notify', title: 'perimeter · редизайн', body: 'ход завершён' })).toEqual({ frame: { id: 1, type: 'perimeter:notify', title: 'perimeter · редизайн', body: 'ход завершён' } });
+    expect(parsePultFrame({ id: 2, type: 'perimeter:notify', title: 't', body: 'x'.repeat(NOTIFY_MAX) })).toEqual({ frame: { id: 2, type: 'perimeter:notify', title: 't', body: 'x'.repeat(NOTIFY_MAX) } });
+    expect(parsePultFrame({ id: 3, type: 'perimeter:notify', title: '  ', body: '' })).toEqual({ frame: null, reply: { id: 3, type: 'perimeter:notify', ok: false, reason: 'error', message: 'заголовок уведомления — непустая строка до 200 знаков' } });
+    expect(parsePultFrame({ id: 4, type: 'perimeter:notify', body: 'b' })?.reply?.message).toBe('заголовок уведомления — непустая строка до 200 знаков');
+    expect(parsePultFrame({ id: 5, type: 'perimeter:notify', title: 'я'.repeat(201), body: '' })?.reply?.ok).toBe(false);
+    expect(parsePultFrame({ id: 6, type: 'perimeter:notify', title: 't' })?.reply?.message).toBe('текст уведомления — строка до 200 знаков');
+    expect(parsePultFrame({ id: 7, type: 'perimeter:notify', title: 't', body: { x: 1 } })?.reply?.ok).toBe(false);
+    expect(parsePultFrame({ id: 8, type: 'perimeter:notify', title: 't', body: 'b'.repeat(201) })?.reply?.ok).toBe(false);
+    expect(parsePultFrame({ type: 'perimeter:notify', title: 't', body: 'b' })).toEqual({ frame: null });
+    expect(notifyArgs('t', '')).toEqual({ title: 't', body: '' });
+    expect(notifyArgs('t', 5)).toEqual({ error: 'текст уведомления — строка до 200 знаков' });
   });
   it('порт вне диапазона / не число — ответ-отказ с тем же id (пульт не ждёт до таймаута)', () => {
     expect(parsePultFrame({ id: 4, type: 'perimeter:forward', port: 0 })).toEqual({ frame: null, reply: { id: 4, type: 'perimeter:forward', ok: false, reason: 'error', message: 'неверный номер порта' } });
@@ -72,6 +85,20 @@ describe('ответы моста над IPC (createPultBridge)', () => {
     expect(await old.handle({ id: 6, type: 'perimeter:forwards' })).toMatchObject({ ok: false, message: 'проброс портов — только в приложении' });
   });
 
+  it('уведомление: notify IPC с заголовком и текстом → ok; «этот компьютер» — то же (не local); без notify в мосте — «только в приложении»; IPC бросил — отказ словами', async () => {
+    const ipc = { notify: vi.fn() };
+    const b = createPultBridge({ connId: 'c-v2', local: false, ipc });
+    expect(await b.handle({ id: 1, type: 'perimeter:notify', title: 'perimeter · сессия', body: 'ждёт разрешения: Bash' })).toEqual({ id: 1, type: 'perimeter:notify', ok: true });
+    expect(ipc.notify).toHaveBeenCalledWith('perimeter · сессия', 'ждёт разрешения: Bash');
+    const local = createPultBridge({ connId: 'local-v2', local: true, ipc: { notify: vi.fn() } });
+    expect(await local.handle({ id: 2, type: 'perimeter:notify', title: 't', body: 'ход завершён' })).toEqual({ id: 2, type: 'perimeter:notify', ok: true });
+    expect(await local.handle({ id: 3, type: 'perimeter:notify', title: 't' })).toEqual({ id: 3, type: 'perimeter:notify', ok: true });
+    const old = createPultBridge({ connId: 'c-v2', local: false, ipc: { forwardPort: vi.fn() } });
+    expect(await old.handle({ id: 4, type: 'perimeter:notify', title: 't', body: 'b' })).toEqual({ id: 4, type: 'perimeter:notify', ok: false, reason: 'error', message: 'уведомления — только в приложении' });
+    const broken = createPultBridge({ connId: 'c-v2', local: false, ipc: { notify: () => { throw new Error("Error invoking remote method 'perimeter:notify': Error: закрыто"); } } });
+    expect(await broken.handle({ id: 5, type: 'perimeter:notify', title: 't', body: 'b' })).toEqual({ id: 5, type: 'perimeter:notify', ok: false, reason: 'error', message: 'закрыто' });
+  });
+
   it('сервер: unforward → removed из IPC (false — проброса не было, но ok); forwards — только этой среды и только целые записи', async () => {
     const bad: unknown[] = [fwd('c-v2', 3000, 3000), fwd('c-other', 80, 8080), { connId: 'c-v2', remotePort: 0, localPort: 1, url: 'x' }, { connId: 'c-v2', remotePort: 1, localPort: 70000, url: 'x' }, { connId: 'c-v2', remotePort: 2, localPort: 2 }];
     const ipc = { forwardPort: vi.fn(), unforwardPort: vi.fn(async (port: number) => port === 3000), forwards: vi.fn(async () => bad as Forward[]) };
@@ -85,7 +112,7 @@ describe('ответы моста над IPC (createPultBridge)', () => {
 });
 
 describe('мост на webview (attachPultBridge)', () => {
-  const ipc = () => ({ forwardPort: vi.fn(async (port: number) => `http://127.0.0.1:${port}`), unforwardPort: vi.fn(async () => true), forwards: vi.fn(async () => [fwd('c-v2', 3000, 3000)]) });
+  const ipc = () => ({ forwardPort: vi.fn(async (port: number) => `http://127.0.0.1:${port}`), unforwardPort: vi.fn(async () => true), forwards: vi.fn(async () => [fwd('c-v2', 3000, 3000)]), notify: vi.fn() });
 
   it('dom-ready → порт гостю: contentWindow.postMessage с кадром handshake, targetOrigin app://perimeter и портом в transfer; кадр пульта по порту → ответ туда же', async () => {
     const w = fakeWebview();
@@ -106,12 +133,19 @@ describe('мост на webview (attachPultBridge)', () => {
     pult.postMessage({ id: 8, type: 'perimeter:forwards' });
     await tick();
     expect(got[1]).toMatchObject({ id: 8, ok: true, forwards: [{ remotePort: 3000, localPort: 3000 }] });
+    // уведомление по порту → IPC notify окна; слишком длинный заголовок — отказ с id
+    pult.postMessage({ id: 10, type: 'perimeter:notify', title: 'perimeter · сессия', body: 'ход завершён' });
+    pult.postMessage({ id: 11, type: 'perimeter:notify', title: 'я'.repeat(201), body: '' });
+    await tick();
+    // отказ по кадру уходит сразу, ответ handle — микротаской: порядок не обещаем, ищем по id
+    expect(got.slice(2, 4).find((g) => (g as { id: number }).id === 10)).toEqual({ id: 10, type: 'perimeter:notify', ok: true });
+    expect(got.slice(2, 4).find((g) => (g as { id: number }).id === 11)).toMatchObject({ id: 11, type: 'perimeter:notify', ok: false, message: 'заголовок уведомления — непустая строка до 200 знаков' });
     // чужой кадр — тишина; неверный порт — отказ с id
     pult.postMessage({ hello: 'world' });
     pult.postMessage({ id: 9, type: 'perimeter:forward', port: 70000 });
     await tick();
-    expect(got).toHaveLength(3);
-    expect(got[2]).toMatchObject({ id: 9, ok: false, message: 'неверный номер порта' });
+    expect(got).toHaveLength(5);
+    expect(got[4]).toMatchObject({ id: 9, ok: false, message: 'неверный номер порта' });
     detach();
   });
 

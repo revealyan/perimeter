@@ -103,6 +103,22 @@ describe('окно сессии и «Новая сессия» в живом р�
     for (const fake of ['Запускать при входе', 'Обновления', 'Звук уведомлений', 'Язык']) expect(html).not.toContain(fake);
     expect(render(false, <General />)).toContain('Запускать при входе');
   });
+  it('«Настройки → Общие → Уведомления» (Э3-7c): три правила в обоих режимах; вне приложения — разрешение браузера (кнопка «Разрешить», пока не решено), в приложении — «окно приложения»', async () => {
+    const { General } = await import('./settings/General');
+    const live = render(true, <General />);
+    for (const row of ['Уведомления', 'Уведомлять о конце хода', 'О карточках разрешения', 'Только когда пульт не перед глазами']) expect(live).toContain(row);
+    expect(live).toContain('Уведомления браузера');
+    expect(live).toContain('data-notify-permission="unsupported"'); // Notification API в тесте нет — словами «не умеет»
+    expect(live).not.toContain('Уведомления системы');
+    expect(render(false, <General />)).toContain('Уведомлять о конце хода');
+    loc.search = '?live=ws%3A%2F%2F127.0.0.1%3A8792&bridge=1&conn=c-v2';
+    try {
+      const inApp = render(true, <General />);
+      expect(inApp).toContain('Уведомления системы');
+      expect(inApp).not.toContain('Уведомления браузера');
+      expect(inApp).toContain('aria-label="Только когда пульт не перед глазами"');
+    } finally { loc.search = ''; }
+  });
 });
 
 describe('телефон в живом режиме', () => {

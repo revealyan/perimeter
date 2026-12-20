@@ -227,6 +227,10 @@ export interface Toast {
   id: number;
   text: string;
   undoLabel?: string;
+  /** открыть сессию кнопкой «Открыть» (уведомление о чужой сессии, Э3-7c) */
+  open?: string;
+  /** иконка: check (по умолчанию) / bell — ждёт разрешения / warn — ошибка */
+  icon?: 'check' | 'bell' | 'warn';
 }
 
 /* ───── задачи ───── */
@@ -316,6 +320,10 @@ export interface Settings {
   updates: 'auto' | 'ask' | 'off';
   language: 'ru' | 'en';
   sounds: boolean;
+  /* Общие → Уведомления (Э3-7c; форма NotifyPrefs из lib/notify.ts — настройки читает хук useNotifier) */
+  notifyTurn: boolean;
+  notifyPermission: boolean;
+  notifyOnlyAway: boolean;
   /* Слой проекта */
   layerMain: string;
   layerConfirm: boolean;

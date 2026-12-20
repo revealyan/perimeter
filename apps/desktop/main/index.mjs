@@ -228,8 +228,13 @@ migrateClientDir(); // до первого чтения: конфиги врем
 conns.start();
 
 ipcMain.handle('perimeter:tunnel-status', () => tunnelStatus);
+// уведомление ОС: окно беты (конец хода, «ждёт разрешения») и пульт v2 по мосту (Э3-7c: lib/pultBridge.ts perimeter:notify);
+// строка в журнале — что показали (стенд scripts/notify-shot.mts читает stdout; тексты не секретны)
 ipcMain.handle('perimeter:notify', (_e, { title, body }) => {
-  if (Notification.isSupported()) new Notification({ title: String(title), body: String(body) }).show();
+  const t = String(title);
+  const b = String(body);
+  if (Notification.isSupported()) new Notification({ title: t, body: b }).show();
+  console.log(`[notify] ${t} — ${b}`);
 });
 ipcMain.handle('perimeter:auto-launch', () => app.getLoginItemSettings().openAtLogin);
 ipcMain.handle('perimeter:set-auto-launch', (_e, enabled) => {
