@@ -563,8 +563,13 @@ CLI — `claude` пользователя), проекты в хабе и пул
   main-потоком. Чего сервер не даёт: картинки реплики (только счётчик), картинки из вывода инструментов
   (`transcript.image` в v2 нет), живой вывод команды дельтами, убрать из очереди реплику у движка. Память на 10 000
   элементов — на границе (165 МБ приращения), следующий шаг — виртуализация.
-- [ ] **Э3-6. Харнесы codex / ACP в драйвере хоста** (`packages/supervisor/src/harness/{codex,acp}` → engine-host),
-  выбор харнеса в новой сессии.
+- [x] **Э3-6. Харнесы codex / ACP в драйвере хоста — сделан 20.12 (журнал).** Копия беты в
+  `packages/engine-host/src/harness` (codex, acp, rpc, caps, registry + спеки, фейки), свои ACP-агенты `acp:<id>` из
+  `<данные>/harness.json`, `SessionDriver` выбирает рантайм по `seed.harness` (resume по nativeId), `cmd:harness.probe`,
+  возможность `harness`, `UNKNOWN_HARNESS`/`HARNESS_UNAVAILABLE`, карточки разрешений с вариантами/вопросами (в бете не
+  были сделаны); хаб — хунки из `apply_patch`/`content.diff`; пульт — выбор харнеса, пометки, карточки. Только
+  подставные codex/ACP; не проверено: настоящие, packaged, win/mac. Не сделано: `turn/plan`, `turn/diff`, `tool.output`,
+  очередь steer, режимы/политика Codex в пульте.
 - [ ] **Э3-7. Задачи, база знаний, поиск, уведомления** (P1; в пульте на подставных).
 Исходный план с указателями:
 1. Бандл v2 в приложение: `apps/desktop/scripts/prepare-pack.mjs` — рядом с `app-supervisor`/`app-server` собрать
