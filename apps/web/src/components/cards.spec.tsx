@@ -15,6 +15,9 @@ import { LiveTermCard } from './LiveTermCard';
 import { BrowserView, LiveBrowserCard } from './LiveBrowserCard';
 import { cardMeta, CardsColumn, isLiveCard, paletteNote } from './Cards';
 import { bridgeInfo } from '../lib/bridge';
+import { toConsoleItems } from '../data/live';
+import { sessionPlan } from '../lib/sessionTasks';
+import { LiveTasksCard, olderDecision, PLAN_OLDER_PAGES, planState, TasksPhoneView, tasksSubtitle, tasksViewModel, TasksView } from './LiveTasksCard';
 
 /** renderToString ставит \x3c!-- --\x3e между соседними текстовыми узлами — для сверок текста убираем. */
 const txt = (html: string): string => html.replace(/<!-- -->/g, '');
@@ -31,13 +34,18 @@ beforeAll(() => {
 const sid = '11111111-1111-4111-8111-111111111111';
 const session = { id: sid, name: 'Разбор', state: 'idle' as const, needs: null };
 
-/** Живой источник с сессией; права — устройства (по ключу) или все (локально); access — как задано состоянием. */
-async function source(o: { rights?: string[]; access?: 'local' | 'ready' | 'offline' | 'connecting' } = {}) {
+type HubItem = import('@perimeter/protocol').FeedItem;
+/** Живой источник с сессией; права — устройства (по ключу) или все (локально); access — как задано состоянием. snapshot/next — что хаб отдаст на cmd:snapshot.get сессии (лента и курсор истории). */
+async function source(o: { rights?: string[]; access?: 'local' | 'ready' | 'offline' | 'connecting'; snapshot?: HubItem[]; next?: string | null } = {}) {
   const keyed = o.rights !== undefined;
   const ready = o.access !== 'offline' && o.access !== 'connecting';
   const generation = o.access === 'connecting' ? 0 : 1;
+  const sent: string[] = [];
   const client = {
-    cmd: async (f: Record<string, unknown>) => ({ ok: true, data: f['type'] === 'cmd:session.list' ? { sessions: [session] } : {} }),
+    cmd: async (f: Record<string, unknown>) => {
+      sent.push(String(f['type']));
+      return { ok: true, data: f['type'] === 'cmd:session.list' ? { sessions: [session] } : f['type'] === 'cmd:snapshot.get' ? { items: o.snapshot ?? [], next: o.next ?? null } : f['type'] === 'cmd:feed.page' ? { items: [], next: null } : {} };
+    },
     subscribe: async () => ({ ok: true }), unsubscribe: async () => ({ ok: true }), lastSeq: () => -1,
     state: { ready, generation, blocked: null, rights: new Set(o.rights ?? ['read', 'write', 'perm', 'admin']) },
     rights: new Set(o.rights ?? ['read', 'write', 'perm', 'admin']),
@@ -45,8 +53,22 @@ async function source(o: { rights?: string[]; access?: 'local' | 'ready' | 'offl
   };
   const s = new LiveSource(client as never, { keyed });
   await s.start();
+  (s as unknown as { sent: string[] }).sent = sent;
   return s;
 }
+/** Элемент tool хаба (превью ввода и результата — как на проводе). */
+let n = 0;
+const tool = (name: string, input: unknown, result?: unknown): HubItem => ({ id: `t${++n}`, v: 1, seq: n, ts: n * 1000, kind: 'tool', data: { callId: `c${n}`, tool: name, status: result === undefined ? 'running' : 'done', input, ...(result !== undefined ? { result } : {}) } }) as unknown as HubItem;
+/** План стенда: TaskCreate ×4, две сделаны, одна в работе, одна дальше. */
+const PLAN_ITEMS: HubItem[] = [
+  tool('TaskCreate', { subject: 'Найти причину', description: 'в RightRail', activeForm: 'Ищу причину' }, { task: { id: '1', subject: 'Найти причину' } }),
+  tool('TaskCreate', { subject: 'Правка и тесты', activeForm: 'Правлю и гоню тесты' }, { task: { id: '2', subject: 'Правка и тесты' } }),
+  tool('TaskCreate', { subject: 'Пересборка клиента', activeForm: 'Пересобираю клиент' }, { task: { id: '3', subject: 'Пересборка клиента' } }),
+  tool('TaskCreate', { subject: 'Снимок стенда', activeForm: 'Делаю снимок' }, { task: { id: '4', subject: 'Снимок стенда' } }),
+  tool('TaskUpdate', { taskId: '1', status: 'completed' }, { success: true, taskId: '1' }),
+  tool('TaskUpdate', { taskId: '2', status: 'completed' }, { success: true, taskId: '2' }),
+  tool('TaskUpdate', { taskId: '3', status: 'in_progress' }, { success: true, taskId: '3' }),
+];
 const render = async (node: React.ReactNode, q = `?view=session&id=${sid}`): Promise<string> => { search = q; return renderToString(node); };
 
 const list = (path: string, entries: Array<{ name: string; kind: 'file' | 'dir' | 'link'; size?: number }>, o: { truncated?: boolean; total?: number } = {}) => ({
@@ -225,41 +247,47 @@ describe('карточки в живом режиме', () => {
     expect(txt(await render(<ConsoleProvider live={connecting}><LiveAppCard /></ConsoleProvider>))).toContain('Нет связи с хабом');
   });
 
-  it('колонка: живая сессия начинается с «Изменения» и «Приложение», в шапках живых карточек нет подписи подставных; палитра помечает подставные, живые — с подписью данных', async () => {
+  it('колонка: живая сессия начинается с «Изменения», «Приложение» и «Задачи» (Э3-7b), в шапках живых карточек нет подписи подставных; палитра помечает подставные, живые — с подписью данных', async () => {
     const src = await source();
     const html = await render(<ConsoleProvider live={src}><CardsColumn /></ConsoleProvider>);
     expect(html).toContain('data-live="cards"');
-    expect(html.split('<section').length - 1).toBe(2);
+    expect(html.split('<section').length - 1).toBe(3);
     expect(html).toContain('aria-label="Изменения"');
     expect(html).toContain('aria-label="Приложение"');
+    expect(html).toContain('aria-label="Задачи"');
     expect(html).not.toContain('aria-label="Файлы"');
     expect(html).not.toContain('подставные данные');
     expect(html).not.toContain('3 изменены');
     const edit = await render(<ConsoleProvider live={src}><CardsColumn /></ConsoleProvider>, `?view=session&id=${sid}&edit=1`);
     expect(edit).toContain('aria-label="Добавить карточку"');
-    // подставные в живом режиме: задачи, контекст, журнал — помечены; файлы, изменения, приложение, терминал, браузер — нет
-    expect(edit.split('data-live="palette-mock"').length - 1).toBe(3);
+    // подставные в живом режиме: контекст, журнал — помечены; файлы, изменения, приложение, терминал, браузер, задачи — нет
+    expect(edit.split('data-live="palette-mock"').length - 1).toBe(2);
     expect(edit).toContain('<b>Файлы</b><span>папка сессии</span>');
     expect(edit).toContain('<b>Изменения</b><span>git папки</span>');
     expect(edit).toContain('<b>Приложение</b><span>порты машины</span>');
     expect(edit).toContain('<b>Терминал</b><span>оболочка на сервере</span>');
     expect(edit).toContain('<b>Браузер</b><span>браузер на сервере</span>');
-    expect(edit.split('data-live="palette-mock"').length - 1).toBe(3);
-    // живые карточки в колонке — без подписи в шапке, тело ждёт данные
+    expect(edit).toContain('<b>Задачи</b><span>план сессии</span>');
+    // живые карточки в колонке — без подписи в шапке, тело ждёт данные; «Задачи» без плана в ленте — словами
     expect(edit).toContain('<b>Изменения</b><span class="sp"></span>');
-    expect(edit.split('role="status"').length - 1).toBe(2);
+    expect(edit).toContain('<b>Задачи</b><span class="sp"></span>');
+    expect(edit.split('role="status"').length - 1).toBe(3);
+    // сессию не открывали (снапшот не применён) — «Задачи» честно ждут ленту, а не говорят «задач нет»
+    expect(txt(edit)).toContain('Лента сессии ещё загружается…');
+    expect(txt(edit)).not.toContain('Задач нет');
   });
 
   it('подписи: палитра и шапка — подставные в живом режиме помечены, живые — с подписью данных или без подписи', async () => {
     expect(paletteNote('term', null, true)).toBe('оболочка на сервере');
     expect(paletteNote('globe', 'картинка серверного', true)).toBe('браузер на сервере');
-    expect(paletteNote('tasks', 'план сессии', true)).toBe('подставные данные');
+    expect(paletteNote('tasks', 'план сессии', true)).toBe('план сессии');
+    expect(paletteNote('spark', null, true)).toBe('подставные данные');
     expect(paletteNote('diff', 'git папки', true)).toBe('git папки');
     expect(paletteNote('diff', 'git папки', false)).toBe('git папки');
     expect(paletteNote('term', null, false)).toBeNull();
     expect(paletteNote('globe', 'картинка серверного', false)).toBe('картинка серверного');
-    for (const k of ['file', 'diff', 'app', 'term', 'globe'] as CardKind[]) expect(isLiveCard(k)).toBe(true);
-    for (const k of ['tasks', 'spark', 'info'] as CardKind[]) expect(isLiveCard(k)).toBe(false);
+    for (const k of ['file', 'diff', 'app', 'term', 'globe', 'tasks'] as CardKind[]) expect(isLiveCard(k)).toBe(true);
+    for (const k of ['spark', 'info'] as CardKind[]) expect(isLiveCard(k)).toBe(false);
     // шапка: подставный режим — подпись макета, живой — у подставных «подставные данные», у живых нет
     expect(cardMeta('file', false)).toBe('3 изменены');
     expect(cardMeta('term', false)).toBe('npm run build');
@@ -268,7 +296,11 @@ describe('карточки в живом режиме', () => {
     expect(cardMeta('app', true)).toBeUndefined();
     expect(cardMeta('term', true)).toBeUndefined();
     expect(cardMeta('globe', true)).toBeUndefined();
-    expect(cardMeta('tasks', true)).toBe('подставные данные');
+    expect(cardMeta('tasks', true)).toBeUndefined();
+    expect(cardMeta('spark', true)).toBe('подставные данные');
+    // подставный режим — подпись макета в палитре и шапке
+    expect(paletteNote('tasks', 'план сессии', false)).toBe('план сессии');
+    expect(cardMeta('tasks', false)).toBe('план сессии');
   });
 
   it('«Терминал» (Э3-2): в набор по умолчанию не входит, из палитры — живая; без права admin — «недоступно по правам» словами; нет связи — честно; с правом — «Загружаю терминал…» и экран (xterm — из эффекта, в строку не приходит)', async () => {
@@ -353,7 +385,7 @@ describe('карточки в живом режиме', () => {
     const opened = openFileIn(base, sid, 'src/a.ts', 1000);
     expect(opened.files?.[sid]).toEqual({ path: 'src', file: 'src/a.ts' });
     const cards = (opened as { data: Record<string, { cards: Array<{ id: string; kind: string }> }> }).data[sid]!.cards.map((c) => c.kind);
-    expect(cards).toEqual(['diff', 'app', 'file']);
+    expect(cards).toEqual(['diff', 'app', 'tasks', 'file']);
     // файл в корне — папка корень
     expect(openFileIn(base, sid, 'top.md').files?.[sid]).toEqual({ path: '', file: 'top.md' });
     // карточка «Файлы» уже была — не дублируется
@@ -366,5 +398,130 @@ describe('карточки в живом режиме', () => {
     expect(closeFileIn({ files: {} }, sid)).toBeNull();
     expect(openFolderIn({ files: { [sid]: { path: 'src', file: 'x' } } }, sid, '').files?.[sid]).toEqual({ path: '', file: null });
     expect(openFileIn({ files: {}, data: {} }, 'other', 'a.ts')).toEqual({ files: { other: { path: '', file: 'a.ts' } } });
+  });
+});
+
+describe('карточка «Задачи» (Э3-7b): план сессии из ленты', () => {
+  const planOf = (items: HubItem[]) => sessionPlan(toConsoleItems(items));
+
+  it('вид: группы «Сделано · 2», «В работе», «Дальше» только непустые, прогресс «2 из 4» и полоса; в работе — «что делаю»; пустая — словами; план старше истории — своим словом', async () => {
+    const plan = planOf(PLAN_ITEMS)!;
+    const html = await render(<TasksView plan={plan} />);
+    expect(html).toContain('data-live="tasks" data-state="plan" data-total="4" data-done="2" data-in-progress="1"');
+    expect(txt(html)).toContain('План сессии</span><span class="n">· в работе 1');
+    expect(html).toContain('role="progressbar" aria-label="Прогресс плана" aria-valuemin="0" aria-valuemax="4" aria-valuenow="2"');
+    expect(html).toContain('<i style="width:50%">');
+    expect(html.split('class="tgroup"').length - 1).toBe(3);
+    expect(html).toContain('data-group="done"');
+    expect(html).toContain('<div class="tg"><span>Сделано</span><span class="n">2</span></div>');
+    expect(html).toContain('<div class="tg"><span>В работе</span><span class="n">1</span></div>');
+    expect(html).toContain('<div class="tg"><span>Дальше</span><span class="n">1</span></div>');
+    expect(html.split('class="step trow completed"').length - 1).toBe(2);
+    expect(html.split('class="step trow in_progress"').length - 1).toBe(1);
+    expect(html.split('class="step trow pending"').length - 1).toBe(1);
+    // в работе — activeForm агента («что делаю»), тема — в подсказке; сделано — тема
+    expect(html).toContain('<span class="o">Пересобираю клиент</span><span class="res">в работе</span>');
+    expect(html).toContain('data-task-id="3" title="Пересборка клиента"');
+    expect(html).toContain('<span class="o">Найти причину</span>');
+    // всё сделано — одна группа, прогресс 4 из 4
+    const all = planOf([...PLAN_ITEMS, tool('TaskUpdate', { taskId: '3', status: 'completed' }), tool('TaskUpdate', { taskId: '4', status: 'completed' })])!;
+    const done = await render(<TasksView plan={all} />);
+    expect(done.split('class="tgroup"').length - 1).toBe(1);
+    expect(done).toContain('data-total="4" data-done="4" data-in-progress="0"');
+    expect(txt(done)).not.toContain('в работе');
+    expect(done).toContain('<i style="width:100%">');
+    // пустая и «старше истории»
+    const empty = await render(<TasksView plan={null} />);
+    expect(empty).toContain('data-live="tasks" data-state="empty"');
+    expect(empty).toContain('role="status"');
+    expect(txt(empty)).toContain('Задач нет — агент ещё не составлял план');
+    const older = await render(<TasksView plan={planOf([tool('TaskUpdate', { taskId: '1', status: 'completed' })])!} />);
+    expect(older).toContain('data-state="older"');
+    expect(txt(older)).toContain('Правки задач есть, но сам план составлен раньше загруженной истории.');
+    // всё убрано — снова «нет задач»
+    const gone = planOf([tool('TaskCreate', { subject: 'А' }, { task: { id: '1' } }), tool('TaskUpdate', { taskId: '1', status: 'deleted' })])!;
+    expect((await render(<TasksView plan={gone} />))).toContain('data-state="empty"');
+  });
+
+  it('вид телефона: группы карточками и полоса прогресса, подзаголовок — чей план и сколько сделано; без плана — словами', async () => {
+    const html = await render(<TasksPhoneView plan={planOf(PLAN_ITEMS)!} />);
+    expect(html).toContain('data-live="phone-tasks"');
+    expect(tasksSubtitle(planOf(PLAN_ITEMS)!, 'Редизайн клиента')).toBe('План сессии «Редизайн клиента» · 2 из 4');
+    expect(tasksSubtitle(null, 'Редизайн клиента')).toBe('План сессии «Редизайн клиента»');
+    expect(tasksSubtitle(null)).toBe('План сессии');
+    expect(html).toContain('data-live="tasks" data-state="plan" data-total="4" data-done="2"');
+    expect(html).toContain('aria-valuenow="2"');
+    expect(html.split('class="psteps"').length - 1).toBe(3);
+    expect(html).toContain('data-group="doing"');
+    expect(html).toContain('<div class="sh"><i class="ic ic-act s" aria-hidden="true"></i>В работе<span class="r">1</span></div>');
+    expect(html.split('class="pstep trow completed"').length - 1).toBe(2);
+    expect(html.split('<span class="o">Правка и тесты</span>').length - 1).toBe(1); // сделано — тема, «что делаю» только у задачи в работе
+    const empty = await render(<TasksPhoneView plan={null} />);
+    expect(empty).toContain('data-state="empty"');
+    expect(txt(empty)).toContain('Задач нет — агент ещё не составлял план');
+    expect((await render(<TasksPhoneView plan={planOf([tool('TaskUpdate', { taskId: '1', status: 'completed' })])!} />))).toContain('data-state="older"');
+  });
+
+  it('решения о истории за планом: не готов снапшот — ждём; плана нет — кнопка; правки без задач — страницы сам (до 10), дальше — словом; история кончилась — не нашлось', () => {
+    const older = planOf([tool('TaskUpdate', { taskId: '1', status: 'completed' })])!;
+    expect(planState(null)).toBe('empty');
+    expect(planState(older)).toBe('older');
+    expect(planState(planOf(PLAN_ITEMS)!)).toBe('plan');
+    expect(olderDecision(null, true, false, 0)).toEqual({ auto: false, note: 'Лента сессии ещё загружается…' });
+    expect(olderDecision(null, true, true, 0)).toEqual({ auto: false, note: 'В загруженной истории плана нет.' });
+    expect(olderDecision(null, false, true, 0)).toEqual({ auto: false, note: null });
+    expect(olderDecision(older, true, true, 0)).toEqual({ auto: true, note: 'План составлен раньше загруженной истории — подгружаю…' });
+    expect(olderDecision(older, true, true, PLAN_OLDER_PAGES - 1)!.auto).toBe(true);
+    expect(olderDecision(older, true, true, PLAN_OLDER_PAGES)).toEqual({ auto: false, note: 'План старше загруженной истории — загрузите историю в ленте («Раньше»).' });
+    expect(olderDecision(older, false, true, 3)).toEqual({ auto: false, note: 'Правки задач есть, но самих задач в истории не нашлось.' });
+    expect(olderDecision(planOf(PLAN_ITEMS)!, true, true, 0)).toEqual({ auto: false, note: null });
+    expect(olderDecision(planOf([]) ?? null, false, true, 0).auto).toBe(false);
+    // модель вида: только непустые группы, в порядке плана
+    const vm = tasksViewModel(older);
+    expect(vm.groups).toEqual([]);
+    expect([vm.progress, vm.share, vm.done, vm.total]).toEqual(['', 0, 0, 0]);
+    const full = tasksViewModel(planOf(PLAN_ITEMS)!);
+    expect(full.groups.map((g) => [g.key, g.title, g.count, g.tasks.map((t) => t.id)])).toEqual([
+      ['done', 'Сделано', 2, ['1', '2']], ['doing', 'В работе', 1, ['3']], ['next', 'Дальше', 1, ['4']],
+    ]);
+  });
+
+  it('живая карточка: план открытой сессии — из ленты источника (TaskCreate/TaskUpdate → группы и прогресс); ленты нет — «Задач нет»; сессия не открыта — подсказка; снапшот не применён — «загружается»', async () => {
+    const withPlan = await source({ snapshot: PLAN_ITEMS });
+    await withPlan.open(sid);
+    const html = await render(<ConsoleProvider live={withPlan}><LiveTasksCard /></ConsoleProvider>);
+    expect(html).toContain('data-live="tasks" data-state="plan" data-total="4" data-done="2"');
+    expect(txt(html)).toContain('План сессии</span><span class="n">· в работе 1');
+    expect(html.split('class="tgroup"').length - 1).toBe(3);
+    expect(html).toContain('<span class="o">Пересобираю клиент</span>');
+    // колонка целиком: карточка «Задачи» живая — с планом, без пометки подставных; прогресс плана — в шапке карточки
+    const col = await render(<ConsoleProvider live={withPlan}><CardsColumn /></ConsoleProvider>);
+    expect(col).toContain('aria-label="Задачи"');
+    expect(col).not.toContain('подставные данные');
+    expect(col.split('data-live="tasks"').length - 1).toBeGreaterThanOrEqual(1);
+    expect(col).toContain('<b>Задачи</b><span class="n">2 из 4</span>');
+    expect(col).toContain('role="progressbar"');
+    // лента без инструментов задач
+    const noPlan = await source({ snapshot: [tool('Bash', { command: 'ls' }, { stdout: '' })] });
+    await noPlan.open(sid);
+    const empty = await render(<ConsoleProvider live={noPlan}><LiveTasksCard /></ConsoleProvider>);
+    expect(empty).toContain('data-state="empty"');
+    expect(txt(empty)).toContain('Задач нет — агент ещё не составлял план');
+    expect(empty).not.toContain('загрузить раньше');
+    // в истории есть более старое, плана в хвосте нет — кнопка «загрузить раньше» (страницы не тянутся сами)
+    const older = await source({ snapshot: [tool('Bash', { command: 'ls' }, { stdout: '' })], next: 'cursor-1' });
+    await older.open(sid);
+    const btn = await render(<ConsoleProvider live={older}><LiveTasksCard /></ConsoleProvider>);
+    expect(btn).toContain('data-live="tasks-older"');
+    expect(plain(btn)).toContain('В загруженной истории плана нет — загрузить раньше');
+    expect((older as unknown as { sent: string[] }).sent).not.toContain('cmd:feed.page');
+    // сессия не открыта (экран «новая сессия»)
+    const none = await render(<ConsoleProvider live={await source()}><LiveTasksCard /></ConsoleProvider>, '?view=new');
+    expect(txt(none)).toContain('Откройте сессию — план живёт в её ленте.');
+    // снапшот ещё не применён (сессию не открывали) — честное «загружается», а не «задач нет»
+    const notReady = await source({ snapshot: PLAN_ITEMS });
+    const loading = await render(<ConsoleProvider live={notReady}><LiveTasksCard /></ConsoleProvider>);
+    expect(txt(loading)).toContain('Лента сессии ещё загружается…');
+    expect(txt(loading)).not.toContain('Задач нет');
   });
 });

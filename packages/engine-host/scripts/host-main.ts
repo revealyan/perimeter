@@ -15,6 +15,7 @@
 //   PERIMETER_PROFILES_FILE    реестр профилей аккаунта (data/profiles.json); PERIMETER_PROFILES_DIR — их env (data/profiles)
 //   PERIMETER_TRANSFERS_DIR    файлы ручек переноса сессий (по умолчанию data/transfers; 0700, очищаются на старте и при SIGTERM)
 //   PERIMETER_PROJECTS_ROOT    корень хранилища проектов — где cmd:sys.stats мерит диск без сессии (тот же, что у хаба; по умолчанию ~/projects)
+//   PERIMETER_TASKS            0 — Claude-сессии без списка задач (TaskCreate/TaskUpdate/TaskList/TaskGet в allowedTools, Э3-7b; по умолчанию включено)
 // Аккаунт — окружение самого процесса (как у службы беты); профиль сессии подменяет его своим env (z.ai и т. п.).
 // Терминал (Э3-2): снаряд — оболочка пользователя службы; у службы нет login-окружения, поэтому SHELL берётся из
 // /etc/passwd по uid (нет $SHELL в окружении юнита), PATH — службы из юнита.
@@ -28,8 +29,8 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ensureHostToken, type HarnessRuntime, type HarnessRuntimes } from '@perimeter/engine';
-import { scanTakenMessages, sdkFactory, transcriptPath, type SdkSessionOptions, type TakenMessage } from '@perimeter/engine';
-import { AcpAgentFile, AcpRuntimes, CodexRuntimes, FileSeedStore, HarnessRegistry, ProfileEnvs, RemoteBrowserManager, TerminalManager, chromiumLauncher, findChromium, freeBytes, loginShellOf, sessionWeight, startEngineHost, sweepTmpProfiles, type SessionDriver, type SessionSeed } from '../src/index.js';
+import { scanTakenMessages, sdkFactory, transcriptPath, type TakenMessage } from '@perimeter/engine';
+import { AcpAgentFile, AcpRuntimes, claudeLaunch, CodexRuntimes, FileSeedStore, HarnessRegistry, ProfileEnvs, RemoteBrowserManager, TerminalManager, chromiumLauncher, findChromium, freeBytes, loginShellOf, sessionWeight, startEngineHost, sweepTmpProfiles, type SessionDriver, type SessionSeed } from '../src/index.js';
 
 const env = process.env;
 const dataDir = env['PERIMETER_DATA'] ?? join(homedir(), '.perimeter-v2');
@@ -57,16 +58,8 @@ const swept = sweepTmpProfiles();
 if (swept > 0) console.log(`[rb] убрано временных профилей браузера прошлых запусков: ${swept}`);
 const rbrowser = new RemoteBrowserManager({ launcher: chromiumLauncher(undefined, rbProfile === 'temp' ? {} : { profileDir: rbProfile }) });
 
-/** Как поднять Claude Code сессии: параметры сессии + окружение процесса (аккаунт); resume — по claudeSessionId. */
-const launch = (seed: SessionSeed, resume: boolean): SdkSessionOptions => ({
-  cwd: seed.cwd,
-  ...(seed.model !== undefined ? { model: seed.model } : {}),
-  ...(seed.permissionMode !== undefined ? { permissionMode: seed.permissionMode as SdkSessionOptions['permissionMode'] } : {}),
-  ...(seed.effort !== undefined ? { effort: seed.effort } : {}),
-  ...(seed.compactWindow !== undefined ? { window: seed.compactWindow } : {}),
-  ...(resume && seed.claudeSessionId !== undefined ? { resume: seed.claudeSessionId } : {}),
-  env: envOf(seed),
-});
+/** Как поднять Claude Code сессии: параметры сессии + окружение процесса (аккаунт) + инструменты списка задач (Э3-7b: PERIMETER_TASKS=0 — без них); resume — по claudeSessionId. */
+const launch = claudeLaunch({ envOf, env });
 
 /**
  * Харнесы codex / ACP (Э3-6): реестр — claude/codex/gemini по переменным PERIMETER_*_BIN плюс свои агенты acp:<id> из

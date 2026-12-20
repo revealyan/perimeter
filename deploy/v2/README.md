@@ -10,7 +10,7 @@ Supervisor v2 делится на два юнита (принцип 2, `design/v
 
 | Юнит | Порт | Что держит | Переменные |
 |---|---|---|---|
-| `perimeter-v2-host.service` | 8791 (только 127.0.0.1) | движки сессий, реестр `<данные>/sessions.json`, пароль канала | `PERIMETER_HOST_PORT`, `PERIMETER_HOST_TOKEN_FILE`, `PERIMETER_IDLE_MS` |
+| `perimeter-v2-host.service` | 8791 (только 127.0.0.1) | движки сессий, реестр `<данные>/sessions.json`, пароль канала | `PERIMETER_HOST_PORT`, `PERIMETER_HOST_TOKEN_FILE`, `PERIMETER_IDLE_MS`, `PERIMETER_TASKS` (`0` — Claude-сессии без списка задач) |
 | `perimeter-v2-hub.service` | 8792 (только 127.0.0.1; снаружи — обратный прокси) | клиенты, реестр-зеркало, журнал `<данные>/feeds/`, реестр устройств `<данные>/devices.json` | `PERIMETER_HUB_PORT`, `PERIMETER_HOST_URL`, `PERIMETER_HOST_TOKEN_FILE`, `PERIMETER_PUBLIC_ORIGIN`, `PERIMETER_DEVICES_FILE` |
 | `perimeter-v2-proxy.service` | 80/443 | HTTPS перед хабом и статикой пульта (Caddy) | `proxy.env`: `PERIMETER_DOMAIN`, `PERIMETER_WEB_ROOT`, `PERIMETER_HUB_ADDR` |
 

@@ -25,6 +25,8 @@ export function toolLabel(tool: string): string {
   const known: Record<string, string> = {
     Bash: 'Команда', BashOutput: 'Команда', KillShell: 'Команда', Read: 'Чтение', Edit: 'Правка', MultiEdit: 'Правка', Write: 'Запись', NotebookEdit: 'Правка',
     Glob: 'Поиск', Grep: 'Поиск', WebSearch: 'Поиск в сети', WebFetch: 'Страница', TodoWrite: 'Задачи', Task: 'Субагент', Agent: 'Субагент', AskUserQuestion: 'Вопрос',
+    // список задач (TaskCreate/TaskUpdate…, Э3-7b): строкой ленты — что за задача и что с ней, как в бете
+    TaskCreate: 'Задача', TaskUpdate: 'Задача', TaskList: 'Задачи', TaskGet: 'Задача',
   };
   if (known[tool]) return known[tool]!;
   const m = /^mcp__(.+?)__(.+)$/.exec(tool);
@@ -40,8 +42,13 @@ export function stepTarget(tool: string, input: unknown, title: string | undefin
   const file = searching ? '' : str(i['file_path']) || str(i['path']) || str(i['notebook_path']);
   if (file) return shortPath(file);
   if (title) return title.length > 120 ? `${title.slice(0, 119)}…` : title;
-  const own = str(i['command']) || str(i['pattern']) || str(i['url']) || str(i['query']) || str(i['description']) || str(i['subject']);
+  // у задачи главное — тема (описание — второстепенно)
+  const own = (tool === 'TaskCreate' || tool === 'TaskUpdate' ? str(i['subject']) : '') || str(i['command']) || str(i['pattern']) || str(i['url']) || str(i['query']) || str(i['description']) || str(i['subject']);
   if (own) { const first = own.split('\n')[0]!.trim(); return first.length > 120 ? `${first.slice(0, 119)}…` : first; }
+  // список задач: правка/чтение по id — «#3», список — «список», новая без темы — «новая»
+  if (tool === 'TaskUpdate' || tool === 'TaskGet') return str(i['taskId']) ? `#${str(i['taskId'])}` : 'задача';
+  if (tool === 'TaskList') return 'список';
+  if (tool === 'TaskCreate') return 'новая';
   void tool;
   return JSON.stringify(input ?? {}).slice(0, 120);
 }
@@ -83,6 +90,11 @@ export function stepResult(tool: string, input: unknown, result: unknown, status
     case 'WebSearch': return [['найдено', 'dim'], ...time];
     case 'Task': case 'Agent': return [['закончил', 'ok'], ...time];
     case 'TodoWrite': { const n = Array.isArray(r?.['newTodos']) ? (r!['newTodos'] as unknown[]).length : undefined; return n === undefined ? [['ok', 'ok']] : [[count(n, 'пункт', 'пункта', 'пунктов'), 'dim']]; }
+    // список задач (Э3-7b): создана; правка — новым статусом; список — числом задач
+    case 'TaskCreate': return [['создана', 'dim']];
+    case 'TaskUpdate': { const st = str(asObj(input)?.['status']); return [[st === 'completed' ? 'готово' : st === 'in_progress' ? 'в работе' : st === 'deleted' ? 'убрана' : 'обновлена', st === 'completed' ? 'ok' : 'dim']]; }
+    case 'TaskList': { const n = Array.isArray(r?.['tasks']) ? (r!['tasks'] as unknown[]).length : undefined; return n === undefined ? [['ok', 'ok']] : [[count(n, 'задача', 'задачи', 'задач'), 'dim']]; }
+    case 'TaskGet': return [['прочитана', 'dim']];
     case 'AskUserQuestion': return [['отвечено', 'ok']];
     default: {
       void input;

@@ -415,3 +415,28 @@ html[data-wall="flat"] .win{background:var(--wall)}
 .perm .perm-other{display:flex;flex-direction:column;gap:4px;font-size:13px}
 .perm .perm-other input{padding:8px 11px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--fg);font:inherit}
 .pcbar select.live-harness{max-width:38%}
+
+/* ─── Задачи сессии (Э3-7b): карточка «Задачи» окна и «Ещё → Задачи» телефона — план из ленты ─── */
+.card .tasks-card .tbar{height:4px;margin:0 16px 4px;border-radius:2px;background:rgba(127,127,127,.22);overflow:hidden}
+.tbar i{display:block;height:100%;border-radius:2px;background:linear-gradient(90deg,var(--accent-2),var(--accent));transition:width .3s}
+.card .tgroup:last-child .trow:last-child{border-bottom:0}
+.card .tg{display:flex;align-items:center;gap:6px;height:30px;padding:0 16px;border-top:1px solid var(--line);font-size:12.5px;font-weight:600;color:var(--dim);white-space:nowrap}
+.card .tg .n{margin-left:auto;font-weight:400;color:var(--faint);font-variant-numeric:tabular-nums}
+.card .trow{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:8px;align-items:center;min-height:32px;padding:3px 16px;border-top:1px solid var(--line);font-size:13.5px;color:var(--fg2)}
+.card .trow .st{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;color:var(--dim);font-size:13px;line-height:1}
+.card .trow .o{font-family:inherit;font-size:13.5px;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card .trow .res{font-size:12.5px;color:var(--dim);white-space:nowrap}
+.card .trow.done .st{color:var(--ok)}
+.card .trow.done .o{color:var(--dim);text-decoration:line-through;text-decoration-color:var(--dim);text-decoration-thickness:1px}
+.card .trow.in_progress .o{font-weight:500}
+.card .trow.in_progress .dot{width:8px;height:8px;background:var(--run)}
+.ringdot{display:inline-block;width:8px;height:8px;border-radius:50%;border:1.5px solid var(--dim)}
+/* телефон: полоса прогресса под шапкой, строки задач — обычным шрифтом, значок статуса слева */
+.tbar.ptbar{height:5px;margin:2px 16px 12px;border-radius:3px;background:rgba(127,127,127,.22)}
+.pstep.trow{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:8px}
+.pstep.trow .st{display:inline-flex;align-items:center;justify-content:center;width:16px;color:var(--dim);font-size:13px}
+.pstep.trow .o{font-family:inherit;font-size:14px}
+.pstep.trow.done .st{color:var(--ok)}
+.pstep.trow.done .o{color:var(--dim);text-decoration:line-through;text-decoration-color:var(--dim);text-decoration-thickness:1px}
+.pstep.trow.in_progress .dot{width:8px;height:8px;background:var(--run)}
+.pstep.trow .res{font-size:12.5px}

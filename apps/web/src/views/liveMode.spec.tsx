@@ -122,3 +122,83 @@ describe('телефон в живом режиме', () => {
     } finally { loc.search = ''; }
   });
 });
+
+describe('телефон: «Ещё → Задачи» в живом режиме (Э3-7b)', () => {
+  const sid = '11111111-1111-4111-8111-111111111111';
+  let n = 0;
+  const tool = (name: string, input: unknown, result?: unknown) => ({ id: `t${++n}`, v: 1, seq: n, ts: n * 1000, kind: 'tool', data: { callId: `c${n}`, tool: name, status: result === undefined ? 'running' : 'done', input, ...(result !== undefined ? { result } : {}) } });
+  const PLAN = [
+    tool('TaskCreate', { subject: 'Найти причину' }, { task: { id: '1', subject: 'Найти причину' } }),
+    tool('TaskCreate', { subject: 'Правка и тесты', activeForm: 'Правлю и гоню тесты' }, { task: { id: '2', subject: 'Правка и тесты' } }),
+    tool('TaskCreate', { subject: 'Пересборка клиента', activeForm: 'Пересобираю клиент' }, { task: { id: '3', subject: 'Пересборка клиента' } }),
+    tool('TaskCreate', { subject: 'Снимок стенда' }, { task: { id: '4', subject: 'Снимок стенда' } }),
+    tool('TaskUpdate', { taskId: '1', status: 'completed' }, { success: true, taskId: '1' }),
+    tool('TaskUpdate', { taskId: '2', status: 'completed' }, { success: true, taskId: '2' }),
+    tool('TaskUpdate', { taskId: '3', status: 'in_progress' }, { success: true, taskId: '3' }),
+  ];
+  /** Хаб с одной сессией и её лентой (план в снапшоте). */
+  const hubWithPlan = async (open = true): Promise<LiveSource> => {
+    const src = new LiveSource({
+      cmd: async (f: { type?: string }) => ({ ok: true, data: f['type'] === 'cmd:session.list' ? { sessions: [{ id: sid, name: 'Редизайн клиента', state: 'idle', needs: null }] } : f['type'] === 'cmd:snapshot.get' ? { items: PLAN, next: null } : {} }),
+      subscribe: async () => ({}), unsubscribe: async () => ({}), lastSeq: () => -1,
+      state: { ready: true, generation: 1, blocked: null }, features: [],
+    } as never, { keyed: false });
+    await src.start();
+    if (open) await src.open(sid);
+    return src;
+  };
+
+  it('?pscreen=tasks открывает план открытой сессии сразу: заголовок с именем и прогрессом «2 из 4», группы «Сделано · 2 / В работе · 1 / Дальше · 1»; в «Ещё» у пункта «Задачи» — тот же прогресс; без сессии — подсказка словами', async () => {
+    const src = await hubWithPlan();
+    try {
+      loc.search = `?ptab=m&pscreen=tasks&view=session&id=${sid}`;
+      const html = renderToString(<ConsoleProvider live={src}><Phone chrome={false} /></ConsoleProvider>);
+      expect(html).toContain('data-live="phone-tasks-screen" data-has-session="1"');
+      expect(html).toContain('data-live="phone-tasks"');
+      expect(html).toContain('data-live="phone-tasks-sub">План сессии «Редизайн клиента» · 2 из 4');
+      // заголовок с «назад» один: кнопка, «Задачи», подзаголовок
+      expect(html.split('class="phead"').length - 1).toBe(1);
+      expect(html).toContain('aria-label="Назад"');
+      expect(html).toMatch(/<div class="tt"><b>Задачи<\/b><div class="sub"><span data-live="phone-tasks-sub">План сессии «Редизайн клиента» · 2 из 4<\/span><\/div><\/div>/);
+      expect(html).toContain('data-live="tasks" data-state="plan" data-total="4" data-done="2"');
+      expect(html.split('class="psteps"').length - 1).toBe(3);
+      expect(html).toContain('data-group="done"');
+      expect(html).toContain('data-group="doing"');
+      expect(html).toContain('data-group="next"');
+      expect(html).toContain('<span class="o">Пересобираю клиент</span>');
+      expect(html).toContain('aria-label="Назад"');
+      // «Ещё»: пункт «Задачи» живой — с прогрессом, без пилюли подставной доски
+      loc.search = `?ptab=m&view=session&id=${sid}`;
+      const more = renderToString(<ConsoleProvider live={src}><Phone chrome={false} /></ConsoleProvider>);
+      expect(more).toContain('data-live="more-tasks"');
+      expect(more).toContain('data-live="more-tasks-progress">2 из 4');
+      expect(more).not.toContain('<span class="pill n">3</span>');
+      expect(more).not.toContain('data-live="phone-tasks-screen"');
+      // сессии нет — что открыть, словами
+      loc.search = '?ptab=m&pscreen=tasks';
+      const none = renderToString(<ConsoleProvider live={src}><Phone chrome={false} /></ConsoleProvider>);
+      expect(none).toContain('data-has-session="0"');
+      expect(none).toContain('Откройте сессию — её план покажется здесь');
+      // сессия не открывалась (пришли по адресу без сессии, потом открыли) — лента ещё не применена: «загружается»
+      const fresh = await hubWithPlan(false);
+      loc.search = `?ptab=m&pscreen=tasks&view=session&id=${sid}`;
+      const loading = renderToString(<ConsoleProvider live={fresh}><Phone chrome={false} /></ConsoleProvider>);
+      expect(loading).toContain('data-has-session="1"');
+      expect(loading).toContain('Лента сессии ещё загружается…');
+    } finally { loc.search = ''; }
+    // путь пункта «Задачи» в живом режиме — экран плана (setScreen('tasks')), не вкладка доски
+    const srcPhone = (await import('node:fs')).readFileSync(new URL('./phone/Phone.tsx', import.meta.url), 'utf8');
+    expect(srcPhone).toContain("c.live ? setScreen('tasks') : go('t')");
+  });
+
+  it('подставный режим: «Задачи» в «Ещё» — вкладка доски с пилюлей, экрана плана нет', () => {
+    loc.search = '?ptab=m';
+    try {
+      const html = render(false, <Phone chrome={false} />);
+      expect(html).toContain('data-live="more-tasks"');
+      expect(html).toContain('<span class="pill n">3</span>');
+      expect(html).not.toContain('data-live="more-tasks-progress"');
+      expect(html).not.toContain('data-live="phone-tasks"');
+    } finally { loc.search = ''; }
+  });
+});

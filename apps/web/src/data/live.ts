@@ -119,6 +119,8 @@ function stepOf(it: ToolItem): FeedStep {
   const view = preparing ? {} : stepResultText(d.tool, d.result, d.output, status, status === 'error');
   return {
     tool: toolLabel(d.tool), target: preparing ? 'готовит ввод…' : stepTarget(d.tool, input, d.title), res, status, itemId: it.id, durationMs: d.durationMs,
+    // сырой вызов (Э3-7b: план сессии из TaskCreate/TaskUpdate) — ссылки на превью с провода, без копий
+    call: { tool: d.tool, input, result: d.result },
     ...(edit && !edit.truncated ? { diff: diffOf(edit.hunks) } : {}),
     ...(d.output ? { output: d.output } : {}),
     ...(view.text !== undefined ? { result: view.text } : view.image ? { result: view.image } : {}),

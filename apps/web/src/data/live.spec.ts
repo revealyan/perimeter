@@ -47,6 +47,10 @@ describe('toConsoleItems: элементы хаба → записи пульт�
     if (steps.kind !== 'steps') throw new Error('не шаги');
     expect(steps).toMatchObject({ kind: 'steps', id: 'b7', title: '2 шага', meta: '· 1 файл · 2 с', added: 2, removed: 1 });
     expect(steps.steps[0]).toMatchObject({ tool: 'Чтение', target: '/proj/a.ts', res: [['строки 1–12', 'dim'], [' · '], ['1 с']], status: 'done', itemId: 'b7', result: 'a\nb' });
+    // сырой вызов (Э3-7b: план сессии) — имя инструмента как есть, ввод и результат — те же объекты, что в элементе (без копий)
+    const read = items[3] as Extract<HubItem, { kind: 'tool' }>;
+    expect(steps.steps[0]!.call).toEqual({ tool: 'Read', input: read.data.input, result: read.data.result });
+    expect(steps.steps[0]!.call!.input).toBe(read.data.input);
     expect(steps.steps[1]).toMatchObject({ tool: 'Правка', target: '/proj/a.ts', res: [['+2', 'add'], ['−1', 'del']], status: 'done', itemId: 'b9' });
     expect(steps.steps[1]!.diff?.map((l) => [l.sign, l.a, l.b])).toEqual([[' ', '1', '1'], ['−', '2', null], ['+', null, '2'], ['+', null, '3']]);
     expect(feed[4]).toEqual({ kind: 'notice', id: 'b11', text: 'Итог хода · 20 с · $0.31' });

@@ -84,3 +84,28 @@ describe('feedMode: режимы детализации', () => {
     expect(thinkTitle(200, false)).toBe('Размышление');
   });
 });
+
+describe('steps: список задач (TaskCreate/TaskUpdate/TaskList/TaskGet, Э3-7b)', () => {
+  it('глагол «Задача», цель — тема (не описание), правка без темы — «#id», итог — что стало с задачей', () => {
+    expect(toolLabel('TaskCreate')).toBe('Задача');
+    expect(toolLabel('TaskUpdate')).toBe('Задача');
+    expect(toolLabel('TaskList')).toBe('Задачи');
+    expect(toolLabel('TaskGet')).toBe('Задача');
+    expect(stepTarget('TaskCreate', { subject: 'Разобрать баг', description: '…' }, undefined)).toBe('Разобрать баг');
+    expect(stepTarget('TaskCreate', { description: 'только описание' }, undefined)).toBe('только описание');
+    expect(stepTarget('TaskCreate', {}, undefined)).toBe('новая');
+    expect(stepTarget('TaskUpdate', { taskId: '3', status: 'completed' }, undefined)).toBe('#3');
+    expect(stepTarget('TaskUpdate', { taskId: '3', subject: 'Новое', status: 'pending' }, undefined)).toBe('Новое');
+    expect(stepTarget('TaskGet', { taskId: '7' }, undefined)).toBe('#7');
+    expect(stepTarget('TaskList', {}, undefined)).toBe('список');
+    expect(stepResult('TaskCreate', { subject: 'x' }, { task: { id: '1' } }, 'done')).toEqual([['создана', 'dim']]);
+    expect(stepResult('TaskUpdate', { taskId: '1', status: 'in_progress' }, { success: true }, 'done')).toEqual([['в работе', 'dim']]);
+    expect(stepResult('TaskUpdate', { taskId: '1', status: 'completed' }, { success: true }, 'done')).toEqual([['готово', 'ok']]);
+    expect(stepResult('TaskUpdate', { taskId: '1', status: 'deleted' }, { success: true }, 'done')).toEqual([['убрана', 'dim']]);
+    expect(stepResult('TaskUpdate', { taskId: '1', subject: 'Новое' }, { success: true }, 'done')).toEqual([['обновлена', 'dim']]);
+    expect(stepResult('TaskUpdate', { taskId: '1', status: 'completed' }, undefined, 'running')).toEqual([['идёт', 'run']]);
+    expect(stepResult('TaskList', {}, { tasks: [{}, {}, {}] }, 'done')).toEqual([['3 задачи', 'dim']]);
+    expect(stepResult('TaskList', {}, {}, 'done')).toEqual([['ok', 'ok']]);
+    expect(stepResult('TaskGet', { taskId: '1' }, { task: { id: '1' } }, 'done')).toEqual([['прочитана', 'dim']]);
+  });
+});

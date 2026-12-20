@@ -16,3 +16,5 @@ export { TerminalManager, loadNodePty, resolveShell, loginShellOf, killTree, Lin
 export { RemoteBrowserManager, chromiumLauncher, findChromium, sweepTmpProfiles, displayMode, normalizeUrl, type RbSubscriber, type RbInfo, type RemoteBrowserOptions, type BrowserLauncher, type LaunchedBrowser } from './panels/rbrowser.js';
 // харнесы codex / ACP (этап 3, Э3-6) — копия беты + свои ACP-агенты из <данные>/harness.json; движок на рантайме выбирает SessionDriver по seed.harness
 export { HarnessRegistry, CodexRuntimes, AcpRuntimes, AcpAgentFile, resolveCodexBin, resolveGeminiBin, splitCmd, capsOf, harnessName, type AcpAgentSpec } from './harness/index.js';
+// задачи сессии (этап 3, Э3-7b) — копия беты: TaskCreate/TaskUpdate/TaskList/TaskGet в allowedTools Claude (PERIMETER_TASKS=0 — выключено); launch Claude-сессии — host-main.ts
+export { TASK_TOOLS, TASKS_ENV, taskTools, claudeLaunch, type ClaudeLaunchDeps } from './tasks.js';

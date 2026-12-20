@@ -105,6 +105,15 @@ driver.open({ id: randomUUID(), cwd, model: 'glm-5.4' });      // новая с�
 driver.restore([{ id, cwd, claudeSessionId }]);                // известные иначе — остывшими, без процесса
 ```
 
+**Задачи сессии** (этап 3, Э3-7b; `tasks.ts`): Claude-сессии поднимаются с `TaskCreate` / `TaskUpdate` / `TaskList` /
+`TaskGet` в `allowedTools` — копия правила беты (`supervisor/src/session/tasks.ts`, `supervisor.ts · toolOptions`): в режиме
+SDK Claude Code даёт эти инструменты только старым моделям, явное перечисление включает любой и не спрашивает разрешения.
+`host-main.ts` собирает опции запуска функцией `claudeLaunch({ envOf, env })` (`launch(seed, resume)` → `sdkFactory`), а не
+в скрипте — подставная фабрика теста (`tasks.spec.ts`: драйвер, хост и хаб на сокетах) и стенда проходит тот же путь и видит
+`allowedTools` у новой и возрождённой по resume сессии; `PERIMETER_TASKS=0` в окружении хоста — без них. Харнесы codex / ACP
+не затронуты (их сессии идут через рантайм, фабрика Claude не нужна). Нативные `Task`/`Agent` не прячутся: в бете их прячет
+настройка `nativeAgents`, в v2 профили — только env, флага нет.
+
 **Реестр на диске** (`registry.ts`): `<данные>/sessions.json`, `{ version: 1, sessions: [SessionSeed…] }`, права
 0600, запись атомарная и с коалесценцией (200 мс; `flush()` — на остановке хоста). Пишется, когда меняются слова
 хоста: создана, удалена, переименована, настройки, и когда из `system/init` пришёл `claudeSessionId`. Битый или не той

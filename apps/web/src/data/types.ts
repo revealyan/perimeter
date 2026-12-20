@@ -101,6 +101,9 @@ export interface DiffLine {
   tokens: Array<[string, string?]>;
 }
 
+/** Сырой вызов живой ленты: имя инструмента как есть (TaskCreate, не подпись), ввод и результат — превью с провода. */
+export interface StepCall { tool: string; input: unknown; result: unknown }
+
 export interface FeedStep {
   tool: string;
   target: string;
@@ -119,6 +122,8 @@ export interface FeedStep {
   /** живые данные: id элемента хаба (для «целиком») */
   itemId?: string;
   durationMs?: number;
+  /** живые данные: сырой вызов (имя, ввод, результат) — план сессии (Э3-7b) читает отсюда */
+  call?: StepCall;
 }
 
 export interface FeedSteps {

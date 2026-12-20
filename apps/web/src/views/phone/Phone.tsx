@@ -13,8 +13,10 @@ import { LiveEmpty } from '../../components/LiveEmpty';
 import { groupHits, searchDocs, toggleKind, LIVE_GROUPS, LIVE_KINDS, SEARCH_LIMIT_MAX, SEARCH_PAGE } from '../../lib/search';
 import { tookText, useLiveSearch } from '../../lib/liveSearch';
 import { scrollToItem } from '../../lib/jump';
+import { progressText } from '../../lib/sessionTasks';
 import { cx } from '../../lib/cx';
 import { useConsole, useFeed, type ItemJump } from '../../app/Console';
+import { tasksSubtitle, TasksPhoneView, useSessionPlan } from '../../components/LiveTasksCard';
 import { GROUP_ICON, LiveHitRow } from '../SearchPage';
 import type { SearchHit as HubHit } from '@perimeter/protocol';
 import { Markdown } from '../../lib/markdown';
@@ -362,17 +364,42 @@ function PSettings({ section, setSection }: { section: SectionId | null; setSect
   );
 }
 
-type MoreScreen = 'kb' | 'search' | 'notif' | 'settings' | null;
-/** Экран «Ещё» по адресу (?pscreen=search): закладка и стенд открывают поиск сразу. */
-const MORE_SCREENS: ReadonlyArray<NonNullable<MoreScreen>> = ['kb', 'search', 'notif', 'settings'];
+type MoreScreen = 'kb' | 'search' | 'notif' | 'settings' | 'tasks' | null;
+/** Экран «Ещё» по адресу (?pscreen=search, ?pscreen=tasks): закладка и стенд открывают его сразу. */
+const MORE_SCREENS: ReadonlyArray<NonNullable<MoreScreen>> = ['kb', 'search', 'notif', 'settings', 'tasks'];
 const parseMoreScreen = (v: string | null): MoreScreen => (v !== null && (MORE_SCREENS as readonly string[]).includes(v) ? (v as NonNullable<MoreScreen>) : null);
+
+/** Живой режим (Э3-7b): «Ещё → Задачи» — план открытой сессии (той же сессии, что вкладка «Ленты»), группами и с прогрессом. */
+function PSessionTasks({ back }: { back: () => void }) {
+  const c = useConsole();
+  const id = c.view.kind === 'session' ? c.view.id : c.lastSessionId;
+  const row = c.sessions.find((s) => s.id === id);
+  // лента открыта? — план читает источник, если сессия ещё не открыта (пришли по адресу с pscreen=tasks) — открыть
+  useEffect(() => {
+    if (row && c.source && !c.source.isOpen(row.id)) void c.source.open(row.id).catch(() => undefined);
+  }, [row, c.source]);
+  const plan = useSessionPlan(c.live && row ? row.id : null);
+  return (
+    <>
+      <PHeader title="Задачи" back={back} sub={<span data-live="phone-tasks-sub">{tasksSubtitle(plan, row?.name)}</span>} />
+      <div className="pbody pscroll" style={{ padding: '0 0 110px' }} data-live="phone-tasks-screen" data-has-session={row ? '1' : '0'}>
+        {!row && <div className="dim" style={{ padding: '14px 16px' }} data-live="tasks" data-state="no-session">Откройте сессию — её план покажется здесь: агент ведёт список задач (что сделано, что в работе, что дальше).</div>}
+        {row && <TasksPhoneView plan={plan} note={plan === null && c.source?.isReady(row.id) === false ? 'Лента сессии ещё загружается…' : undefined} />}
+      </div>
+    </>
+  );
+}
 
 function PMore({ go, onOpen, screen, setScreen, section, setSection }: { go: (t: PTab) => void; onOpen: (id: string, jump?: ItemJump | null) => void; screen: MoreScreen; setScreen: (s: MoreScreen) => void; section: SectionId | null; setSection: (s: SectionId | null) => void }) {
   const c = useConsole();
+  // живой режим: у открытой сессии есть план — справа у пункта «Задачи» прогресс «2 из 4»
+  const planSid = c.live ? (c.view.kind === 'session' ? c.view.id : c.lastSessionId || null) : null;
+  const plan = useSessionPlan(planSid);
   if (screen === 'kb') return <PKb />;
   if (screen === 'search') return <PSearch onOpen={onOpen} />;
   if (screen === 'notif') return <><PHeader title="Уведомления" back={() => setScreen(null)} /><div className="pbody pscroll"><LiveEmpty title="Уведомления" text={LIVE_EMPTY.notify} /></div></>;
   if (screen === 'settings') return <PSettings section={section} setSection={setSection} />;
+  if (screen === 'tasks' && c.live) return <PSessionTasks back={() => setScreen(null)} />;
   return (
     <>
       <PHeader title="Ещё" sub={<span>{dotOk} {c.live ? accessText(c.source?.access ?? 'connecting') : '2 среды на связи · синк в порядке'}</span>} />
@@ -391,7 +418,8 @@ function PMore({ go, onOpen, screen, setScreen, section, setSection }: { go: (t:
         </div>
         )}
         <div className="pnav">
-          <button type="button" className="pni" onClick={() => go('t')}><Icon n="tasks" />Задачи{!c.live && <><span className="sp"></span><span className="r"><span className="pill n">3</span></span></>}</button>
+          {/* живой режим (Э3-7b): «Задачи» — план открытой сессии (доска задач проекта — отдельный шаг, срез 7); подставный — вкладка доски */}
+          <button type="button" className="pni" data-live="more-tasks" onClick={() => (c.live ? setScreen('tasks') : go('t'))}><Icon n="tasks" />Задачи{!c.live && <><span className="sp"></span><span className="r"><span className="pill n">3</span></span></>}{c.live && plan && plan.total > 0 && <><span className="sp"></span><span className="r" data-live="more-tasks-progress">{progressText(plan)}</span></>}</button>
           <button type="button" className="pni" onClick={() => setScreen('kb')}><Icon n="kb" />База знаний{!c.live && <><span className="sp"></span><span className="r">{kbPagesAfter(c.kbDraft).length} страниц</span></>}</button>
           <button type="button" className="pni" onClick={() => setScreen('search')}><Icon n="search" />Поиск</button>
           <button type="button" className="pni" onClick={() => (c.live ? setScreen('notif') : c.showToast('Новых уведомлений нет'))}><Icon n="bell" />Уведомления{!c.live && <><span className="sp"></span><span className="r">2 новых</span></>}</button>
