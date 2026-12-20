@@ -12,7 +12,8 @@
 import { z } from 'zod';
 // Имена своих экспортов не пересекаются с frames.ts: index.ts перепродаёт оба файла через `export *`.
 import {
-  PROTOCOL_VERSION, EffortLevelSchema, eventHello, eventPermissionRequest, eventSessionCreated, modelInfoSchema, profileInfo, projectInfoSchema, sanitizeLastSeq, type ModelInfoFrame,
+  PROTOCOL_VERSION, EffortLevelSchema, eventHello, eventPermissionRequest, eventSessionCreated, harnessInfoSchema, modelInfoSchema, permissionDiffSchema, permissionOptionSchema, profileInfo, projectInfoSchema, sanitizeLastSeq,
+  type HarnessInfo, type ModelInfoFrame,
 } from './frames.js';
 
 // ─── Уровень протокола ─────────────────────────────────────────────────────
@@ -384,6 +385,7 @@ export const SERVER_FEATURES = [
   'panels',         // терминал, файлы, git, порты (кадры v1)
   'rb',             // удалённый браузер (кадры v1)
   'session.transfer', // перенос сессий: export.begin/read/release, import.begin/chunk/commit (кусками) и export/import одним кадром (v1)
+  'harness',         // харнесы codex / ACP в хосте движков (Э3-6): cmd:harness.probe, cmd:session.new { harness }, карточки с вариантами
 ] as const;
 export type ServerFeature = typeof SERVER_FEATURES[number];
 
@@ -424,19 +426,22 @@ export const helloAckDataSchema = z.object({
   defaultModel: z.string().min(1).optional(),
   /** профили аккаунтов сервера (реестр установщика): выбор для новой сессии — cmd:session.new { profile, model }; нет — аккаунт один */
   profiles: z.array(profileInfo).max(50).optional(),
+  /** харнесы сервера (Э3-6): возможности, версии, установленность — выбор для новой сессии cmd:session.new { harness }; то же даёт cmd:harness.probe */
+  harnesses: z.array(harnessInfoSchema).max(20).optional(),
 });
 export type HelloAckData = z.infer<typeof helloAckDataSchema>;
 /** Профиль аккаунта сервера в рукопожатии (та же форма, что profileInfo уровня 1). */
 export type ProfileInfo = z.infer<typeof profileInfo>;
 
 /** Данные ack на hello: пустой или битый ack — старый сервер (возможностей нет, уровень 1). */
-export function helloAck(data: unknown): { level: number; features: string[]; device?: HelloDevice; models?: ModelInfoFrame[]; defaultModel?: string; profiles?: ProfileInfo[] } {
+export function helloAck(data: unknown): { level: number; features: string[]; device?: HelloDevice; models?: ModelInfoFrame[]; defaultModel?: string; profiles?: ProfileInfo[]; harnesses?: HarnessInfo[] } {
   const parsed = helloAckDataSchema.safeParse(data);
   if (!parsed.success) return { level: MIN_PROTOCOL_LEVEL, features: [] };
   return {
     level: negotiateLevel(parsed.data.proto), features: parsed.data.features ?? [], ...(parsed.data.device ? { device: parsed.data.device } : {}),
     ...(parsed.data.models && parsed.data.models.length ? { models: parsed.data.models } : {}), ...(parsed.data.defaultModel ? { defaultModel: parsed.data.defaultModel } : {}),
     ...(parsed.data.profiles && parsed.data.profiles.length ? { profiles: parsed.data.profiles } : {}),
+    ...(parsed.data.harnesses && parsed.data.harnesses.length ? { harnesses: parsed.data.harnesses } : {}),
   };
 }
 
@@ -512,6 +517,7 @@ export const permissionCardSchema = eventPermissionRequest
     title: z.string().max(400).optional(),
     options: z.array(z.object({ id: z.string().min(1).max(80), label: z.string().min(1).max(200), description: z.string().max(400).optional() })).max(20).optional(),
     timeoutMs: int.optional(),
+    diffs: z.array(permissionDiffSchema).max(50).optional(),
     /** когда агент спросил (epoch ms) */
     askedAt: z.number().int(),
     /** seq кадра события permission.request */
@@ -533,6 +539,7 @@ export const eventPermissionRequestV2 = sessionEvent.extend({
   title: permissionCardSchema.shape.title,
   options: permissionCardSchema.shape.options,
   timeoutMs: int.optional(),
+  diffs: permissionCardSchema.shape.diffs,
   /** когда агент спросил (epoch ms) — карточка не двигает порядок сессии в сайдбаре; нет — время кадра (ts) */
   askedAt: z.number().int().optional(),
 });
@@ -1255,6 +1262,9 @@ export const ERROR_CODES_V2 = [
   'HANDLE_EXPIRED',   // ручка жила дольше TRANSFER_TTL_MS — начать заново
   'SIZE_MISMATCH',    // принято байт не столько, сколько заявлено в begin
   'SHA256_MISMATCH',  // контрольная сумма файла не совпала — передача повреждена, начать заново
+  // харнесы codex / ACP (этап 3, Э3-6)
+  'UNKNOWN_HARNESS',  // харнеса с таким id сервер не знает (cmd:session.new { harness })
+  'HARNESS_UNAVAILABLE', // харнес известен, но не установлен на этом сервере (нет бинарника codex / агента ACP)
 ] as const;
 export type ErrorCodeV2 = typeof ERROR_CODES_V2[number];
 

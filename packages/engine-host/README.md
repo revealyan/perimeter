@@ -304,6 +304,40 @@ CDP: оборона `BAD_REQUEST`, `RB_LIMIT`, отписка до ответа 
 `scripts/e2e-rb.ts` (двумя процессами, 18 проверок, `PERIMETER_RB_PROFILE` во временной папке, SIGTERM по PID — сирот нет).
 Пульт — `apps/web/README.md` («Панели», «Терминал», «Браузер»).
 
+## Харнесы codex / ACP (`harness/`, этап 3 Э3-6)
+
+Копия беты (`packages/supervisor/src/harness/`: `rpc.ts`, `caps.ts`, `registry.ts`, `codex/{client,mapping,runtime}.ts`,
+`acp/{client,mapping,runtime}.ts` — со спеками и поддельными `scripts/fake-codex-app-server.mjs`, `fake-acp-agent.mjs`),
+зависимости беты заменены на `harness/env.ts` (splitCmd, resolveClaudeBin, runEnv, версии). Логика та же, кроме карточек
+разрешений: в бете H1.3/H2.4 не сделаны (рантаймы отвечали на запросы сервера `-32601`), здесь рантаймы ставят обработчики
+(`client.onRequest`) — запрос → `permission.ask` с вариантами и правками, ответ человека (`respondPermission` с
+`{ decision }` / `{ answers }`) → Codex своим решением, ACP — `{ outcome: { selected } }`; Codex закрыл запрос
+(`serverRequest/resolved`) или агент отменил (`$/cancel_request` → abort) → `permission.expire`; карточка, погашенная
+без ответа (таймаут UI, остановка движка) → отказ. Свои ACP-агенты `acp:<id>` — из `<данные>/harness.json`
+(`harness/config.ts`, `PERIMETER_HARNESS_FILE`): `{ version: 1, agents: [{ id, name, command, env?, cwd? }] }`, реестр
+перечитывает по mtime.
+
+- **Драйвер** (`driver.ts`): `SessionDriverOptions.harnesses` (реестр) и `runtimes` (`HarnessRuntimes`: `codex | acp`).
+  `session.new { harness }`: `claude`/нет поля — фабрика, как раньше; иначе реестр судит — незнакомый `UNKNOWN_HARNESS`,
+  не установленный `HARNESS_UNAVAILABLE` словами (`harnessInstallHint`: «Codex не найден: задайте PERIMETER_CODEX_BIN…»),
+  без рантайма у аккаунта — тоже словами. Движок поднимается на рантайме (`SessionEngine({ runtime, spawn })`): открытие
+  нити асинхронное — всё это время `initializing`, присланные реплики ждут; `seed.claudeSessionId` — родной id нити →
+  возобновление `thread/resume` / `session/load` (после смерти процесса — новый процесс и resume; остывшая сессия
+  возрождается сообщением и `cmd:session.wake`, как у Claude). `provider: 'codex'` в сводке — старому окну уровня 1.
+  `cmd:harness.probe { harness? }` → `{ harnesses }` (версии — `<bin> --version` на месте; для `acp:<id>` не спрашиваются).
+  Возможность `harness` — в `features` хоста (ack hello уровней 1 и 2). `cmd:permission.respond { decision, answers }`.
+  Кадр `event:session.init` не-Claude сессии несёт `harness` (как в бете).
+- **host-main.ts**: `PERIMETER_CODEX_BIN`, `PERIMETER_GEMINI_BIN` («node путь/к/поддельному.mjs» для стенда), иначе codex —
+  пакет из зависимостей / PATH, gemini — PATH; CODEX_HOME аккаунта — `<данные>/codex/<профиль>` (профиль может задать
+  своим env); ACP-агентам — env аккаунта плюс env записи; stderr процессов — в журнал хоста `[codex]` / `[acp]`.
+- **Чего нет** (как в бете): очередь `steer` (реплика среди хода — следующим ходом), `turn/plan`, `turn/diff`, живой вывод
+  `tool.output`, дочерние нити — движок их не мапит (кадров в протоколе нет); режимы и политика Codex / режимы ACP —
+  `setMode` есть у рантаймов, селектов в пульте нет; настоящий `codex`/`gemini` — только через установщик (R1/R2).
+- Проверки: `harness/*.spec.ts` (117, копия беты + карточки), `driver-harness.spec.ts` (11: настоящие сокеты, настоящий
+  хаб, поддельные app-server и ACP-агент: паспорт до хода, обзор, карточка → решение, interrupt, stop/wake/resume, смерть
+  процесса, probe, уровень 1, UNKNOWN_HARNESS / HARNESS_UNAVAILABLE, gemini, acp:fake из harness.json, рантаймы по
+  «харнес × профиль»), `scripts/e2e-harness.ts` (двумя процессами, 10 проверок), хаб — `projector-harness.spec.ts`.
+
 ## Теплота по памяти (`warmth.ts`, `weight.ts`)
 
 Принцип 6 (`scope-v1.md`): не по таймеру, а по памяти. Раз в `checkMs` (по умолчанию 30 с) хост смотрит на свободную

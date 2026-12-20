@@ -7,7 +7,7 @@ import { SEARCH_DOCS, SECTIONS, kbPagesAfter, type SectionId } from '../../data/
 import { PROJECTS, timeLabel } from '../../data/sessions';
 import { archivedSessions, byEnv, envCounts, sidebarGroups, urgentSessions } from '../../lib/sessions';
 import { sidebarProjects } from '../../lib/projects';
-import { LIVE_EMPTY, accessText, modelChoices, serverLabel, visibleSections } from '../../lib/liveUi';
+import { LIVE_EMPTY, accessText, harnessChoices, HARNESS_FEATURE, harnessLabel, modelChoices, serverLabel, visibleSections } from '../../lib/liveUi';
 import { rightsLabel } from '../../lib/access';
 import { LiveEmpty } from '../../components/LiveEmpty';
 import { searchDocs } from '../../lib/search';
@@ -131,13 +131,21 @@ function PComposer({ mode, onSent }: { mode: 'session' | 'draft'; onSent: () => 
           {/* живой режим: вложения и режим хаб не выбирает — подставные пикеры не показываем; слева настоящая модель:
               в сессии — её «аккаунт · модель», в новой — выбор из моделей аккаунта сервера */}
           {c.live ? (mode === 'session'
-            ? (c.active && <span className="dim" style={{ fontSize: 12.5 }}>{c.active.model}</span>)
-            : modelChoices({ models: c.source?.models ?? [], defaultModel: c.source?.defaultModel, profiles: c.source?.profiles ?? [] }).length > 0 && (
-              <select className="pick live-model" aria-label="Модель и аккаунт новой сессии" value={c.livePick ?? ''} onChange={(e) => c.setLivePick(e.target.value || null)}>
-                <option value="">По умолчанию</option>
-                {modelChoices({ models: c.source?.models ?? [], defaultModel: c.source?.defaultModel, profiles: c.source?.profiles ?? [] }).map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
-              </select>
-            )) : (<>
+            ? (c.active && <span className="dim" style={{ fontSize: 12.5 }} data-harness={c.active.harness}>{c.active.harness && c.active.harness !== 'claude' ? `${harnessLabel(c.active.harness, c.source?.harnesses ?? [])} · ` : ''}{c.active.model}</span>)
+            : (<>
+              {/* харнес (Э3-6): Claude · codex · свои ACP-агенты — из harnesses сервера ( telephone — нативный выбор) */}
+              {c.source?.features.includes(HARNESS_FEATURE) && harnessChoices(c.source.harnesses).some((h) => h.id !== 'claude') && (
+                <select className="pick live-harness" aria-label="Харнес новой сессии" data-live="harness" value={c.liveHarness ?? 'claude'} onChange={(e) => c.setLiveHarness(e.target.value === 'claude' ? null : e.target.value)}>
+                  {harnessChoices(c.source.harnesses).map((h) => <option key={h.id} value={h.id} disabled={!h.installed}>{h.label}{h.installed ? '' : ' — не установлен'}</option>)}
+                </select>
+              )}
+              {modelChoices({ models: c.source?.models ?? [], defaultModel: c.source?.defaultModel, profiles: c.source?.profiles ?? [] }).length > 0 && (
+                <select className="pick live-model" aria-label="Модель и аккаунт новой сессии" value={c.livePick ?? ''} onChange={(e) => c.setLivePick(e.target.value || null)}>
+                  <option value="">По умолчанию</option>
+                  {modelChoices({ models: c.source?.models ?? [], defaultModel: c.source?.defaultModel, profiles: c.source?.profiles ?? [] }).map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+                </select>
+              )}
+            </>)) : (<>
             <button type="button" className="plus" aria-label="Прикрепить"><Icon n="plus" /></button>
             <span className="pick"><Icon n="spark" />{MODEL[c.model]} <Icon n="d" /></span>
             <span className="pick"><Icon n="shield" />Авто <Icon n="d" /></span>
@@ -377,7 +385,7 @@ export function Phone({ chrome }: { chrome: boolean }) {
       {tab === 's' && <PSessions onOpen={open} onCreate={() => { setDraft(true); setTab('f'); }} />}
       {tab === 'f' && !draft && row && data && (
         <>
-          <PHeader title={row.name} back={() => setTab('s')} sub={c.live ? `${row.model} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}` : `${row.project ?? ''} · ${row.env === 'vps' ? 'VPS' : 'здесь'} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}`}
+          <PHeader title={row.name} back={() => setTab('s')} sub={c.live ? `${row.harness && row.harness !== 'claude' ? `${harnessLabel(row.harness, c.source?.harnesses ?? [])} · ` : ''}${row.model} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}` : `${row.project ?? ''} · ${row.env === 'vps' ? 'VPS' : 'здесь'} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}`}
             right={c.live
               ? <button type="button" className="gbtn ic" style={{ width: 34, height: 34 }} title="Удалить сессию" aria-label="Удалить сессию" data-live="delete-session"
                   onClick={() => { if (window.confirm(`Удалить сессию «${row.name}»? Переписка и журнал уйдут с сервера.`)) c.deleteSession(row.id); }}><Icon n="trash" s /></button>

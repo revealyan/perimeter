@@ -4,7 +4,7 @@
 // (Claude Code, Codex, ACP-агент) — решает адаптер: движок получает готовую HarnessSession и про SDK не знает.
 
 import type { Event } from '@perimeter/protocol';
-import type { ClaudeFlags, HarnessEvent, HarnessInput, HarnessRuntime, HarnessSession } from '../harness/types.js';
+import type { ClaudeFlags, HarnessEvent, HarnessInput, HarnessRuntime, HarnessSession, PermissionAnswer } from '../harness/types.js';
 import { wrapQuery } from '../harness/claude/adapter.js';
 import type { SpawnInfo } from './types.js';
 import type { PermissionResult, QueryLike, SdkUserInput } from './types.js';
@@ -44,6 +44,11 @@ export type EngineOptions = EngineCommon & (
   | { factory: (input: AsyncIterable<SdkUserInput>, hooks: EngineHooks) => QueryLike; runtime?: undefined; spawn?: undefined }
   | { runtime: HarnessRuntime; spawn?: SpawnInfo & { claudeSessionId?: string }; factory?: undefined }
 );
+
+/** Вариант харнеса — отказ: decline / reject / cancel / deny в id (Codex: decline; ACP: reject_once, reject_always); ответы на вопросы — не отказ. */
+export function isDenyDecision(decision: string | undefined): boolean {
+  return decision !== undefined && /^(decline|reject|cancel|deny|denied|no)[_-]?.*/i.test(decision);
+}
 
 interface PendingCard {
   /** карточка погашена без ответа человека — харнес получает отказ с этим текстом */
@@ -167,20 +172,30 @@ export class SessionEngine {
     return this.session.context();
   }
 
-  /** Ответ на карточку разрешения; false = запроса нет (таймаутнут/чужой/отменён харнесом). */
-  respondPermission(requestId: string, behavior: 'allow' | 'deny', updatedInput?: unknown, updatedPermissions?: unknown): boolean {
+  /**
+   * Ответ на карточку разрешения (Claude: allow/deny с правками ввода и правилами); false = запроса нет (таймаутнут/
+   * чужой/отменён харнесом).
+   */
+  respondPermission(requestId: string, behavior: 'allow' | 'deny', updatedInput?: unknown, updatedPermissions?: unknown): boolean;
+  /**
+   * Ответ вариантом харнеса (Э3-6: Codex accept/acceptForSession/decline, ACP allow_once…; вопросы — answers): решение
+   * уходит адаптеру как есть, в ленту — permission.result с behavior: разрешающий вариант → allow, прочий → deny.
+   */
+  respondPermission(requestId: string, answer: PermissionAnswer): boolean;
+  respondPermission(requestId: string, answer: PermissionAnswer | 'allow' | 'deny', updatedInput?: unknown, updatedPermissions?: unknown): boolean {
     const p = this.pending.get(requestId);
     const s = this.session;
     if (!p || !s) return false;
+    // форма Claude приходила behavior-строкой (перегрузка выше): собираем в тот же объект, что и раньше
+    const typed: PermissionAnswer = typeof answer === 'string'
+      ? { behavior: answer, ...(updatedInput !== undefined ? { updatedInput } : {}), ...(updatedPermissions !== undefined ? { updatedPermissions } : {}) }
+      : answer;
     // харнес уже снял запрос (отмена со стороны SDK), событие погашения ещё в пути: ответу некуда идти,
     // карточку погасит оно
-    if (!s.respondPermission(requestId, {
-      behavior,
-      ...(updatedInput !== undefined ? { updatedInput } : {}),
-      ...(updatedPermissions !== undefined ? { updatedPermissions } : {}),
-    })) return false;
+    if (!s.respondPermission(requestId, typed)) return false;
     this.pending.delete(requestId);
     if (p.timer) clearTimeout(p.timer);
+    const behavior = 'behavior' in typed ? typed.behavior : isDenyDecision(typed.decision) ? 'deny' : 'allow';
     this.emit({
       type: 'event:permission.result', requestId, behavior,
       ...(behavior === 'deny' ? { reason: 'пользователь отклонил' } : {}),
@@ -204,7 +219,7 @@ export class SessionEngine {
 
   private emit(e: EventDraft): void { this.opts.onEvent(e); }
 
-  /** Харнес спрашивает разрешения: карточка в UI, таймаут — отказ с нашей стороны. */
+  /** Харнес спрашивает разрешения: карточка в UI, таймаут — отказ с нашей стороны. Добавки харнесов (Э3-6) — чем спросил, варианты, правки, сколько ждёт. */
   private askCard(ev: Extract<HarnessEvent, { type: 'permission.ask' }>): void {
     const requestId = ev.requestId;
     this.emit({
@@ -213,6 +228,12 @@ export class SessionEngine {
       toolName: ev.request.toolName,
       input: ev.request.input,
       ...(ev.request.questions ? { questions: ev.request.questions } : {}),
+      // kind 'tool' — умолчание карточки (у Claude адаптер ставит его всегда): в кадре его нет, как раньше
+      ...(ev.request.kind !== undefined && ev.request.kind !== 'tool' ? { kind: ev.request.kind } : {}),
+      ...(ev.request.title !== undefined ? { title: ev.request.title } : {}),
+      ...(ev.request.options ? { options: ev.request.options } : {}),
+      ...(ev.request.diffs ? { diffs: ev.request.diffs } : {}),
+      ...(ev.request.timeoutMs !== undefined ? { timeoutMs: ev.request.timeoutMs } : {}),
     });
     const p: PendingCard = { cancel: ev.cancel, timer: undefined };
     const timeout = this.opts.permissionTimeoutMs ?? 0;

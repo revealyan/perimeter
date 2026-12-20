@@ -474,6 +474,37 @@ NOT_FOUND, сами картинки хаб не хранит); картинки
 реплику, ждущую запуска сессии, — у живой она сразу «у движка» (`QUEUE_SENT`). Лайтбокс в живом режиме открывается по
 картинке в markdown ответа (data URL / ссылка) и по результату Read с base64.
 
+## Харнесы codex / ACP (этап 3, Э3-6): выбор в новой сессии, пометки, карточки с вариантами
+
+Сессию на сервере может крутить не только Claude Code — Codex (`codex app-server`) или ACP-агент (Gemini, свой агент
+из `harness.json`). Пульт не знает, кто это: те же кадры, та же модель ленты; отличий три.
+
+- **Откуда данные.** `cmd:harness.probe` (при `start()`, когда ack на hello объявил возможность `harness`) —
+  `source.harnesses`: `{ id, name, installed, version?, detail?, caps }` в порядке сервера; до probe — `harnesses` из ack,
+  если сервер прислал их там. `lib/liveUi.ts`: `harnessChoices` (все с установленностью), `harnessLabel` (Claude → пусто).
+- **Новая сессия** (`Composer` в режиме draft и телефон `Phone.tsx` → `PComposer`): рядом с «модель · профиль» —
+  пикер «Claude · Codex · <ACP-агенты>» (`data-pick="harness"`, `aria-label="Харнес новой сессии"`; на телефоне —
+  `<select aria-label="Харнес новой сессии">`). Не установленные — в списке с пометкой «не установлен», выбрать нельзя
+  (`MenuItem.onSelect` молчит); когда на сервере есть только Claude — пикера нет. Выбранное — `c.liveHarness`
+  (`setLiveHarness`), в `cmd:session.new` уходит полем `harness` (Claude — без поля). Отказ хоста — тостом словами:
+  «Сессия «codex» не завелась: Codex не найден: задайте PERIMETER_CODEX_BIN…» (`harnessErrorText`).
+- **Строка сессии и шапка** — с пометкой, если харнес не Claude: в сайдбаре «Codex · аккаунт · модель»
+  (`span.evm[data-harness]`), в «ждут тебя» — имя харнеса, в шапке сессии — `span.harness-tag[data-live="harness"]`,
+  на телефоне — подпись под названием. `SessionRow.harness` — из `summary.harness`.
+- **Карточка разрешения харнеса** (`Feed.tsx → PermissionCard`): варианты приходят с сервера (`options`:
+  «Разрешить · До конца сессии · Отклонить» у Codex, «Разрешить · Всегда разрешать · Отклонить · Всегда отклонять» у ACP)
+  — кнопки из них, клик шлёт `cmd:permission.respond { behavior, decision: <id> }`; «Разрешить/Отклонить» без вариантов
+  (клавиши) → первый разрешающий / первый отказной вариант (`Console.tsx → pickDecisionId`). Правка — с дифом
+  (`diffs[].diff`, `pre.perm-diff`), вопрос агента (`questions`, Codex `requestUserInput`) — вариантами + поле «Свой
+  ответ» → `{ decision: 'answered', answers: { <id вопроса>: ответ } }`. У Claude карточка прежняя (три кнопки).
+- **Лента харнесов** — та же: `shell`/`run_shell_command` → шаг «команда» с заголовком-командой, `apply_patch`
+  (unified diff Codex) и `write_file` (`content.diff` ACP) → шаг «правка» с хунками сервера (`packages/hub/src/hunks.ts
+  → unifiedEdit`, `editOf`); итог хода, «остановлено» после Esc, ошибки — как у Claude.
+- Чего нет: режимы и модель Codex/ACP (селекты политики и песочницы, `modes` из `session.init`) — пульт их пока не
+  показывает; живой вывод команды (`tool.output`) движок не эмитит; вопросы ACP (`ask_user`) — только Codex.
+
+Тесты: `data/live.spec.ts` («LiveSource: харнесы»), `lib/harness.spec.ts`, `lib/liveUi.ts`. Стенд — `scripts/harness-shot.mts`.
+
 ## Что есть и как себя ведёт
 
 - **Сессия.** Лента: реплика → «размышление» → карточка шагов с диффом → ответ агента (печатается) → карточка

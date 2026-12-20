@@ -38,6 +38,8 @@ export interface SessionRow {
   profileId?: string;
   permissionMode?: string;
   effort?: string;
+  /** живые данные: кто крутит сессию (codex, gemini, acp:<id>); нет/claude — Claude, пометки нет */
+  harness?: string;
 }
 
 export interface Project {
@@ -143,6 +145,16 @@ export interface FeedPermission {
   at?: number;
   /** сценарий подставного агента — что делать после разрешения */
   scenario?: 'build' | 'tests' | 'stand';
+  /** харнес (Э3-6): чем спросил — command / file_change / network / question; заголовок и варианты — от Codex / ACP-агента */
+  harnessKind?: string;
+  header?: string;
+  options?: Array<{ id: string; label: string; description?: string }>;
+  /** правки к одобрению: путь и диф */
+  diffs?: Array<{ path: string; diff: string }>;
+  /** вопросы агента (Codex requestUserInput): заголовок, текст, варианты */
+  questions?: Array<{ id?: string; header?: string; question: string; options?: Array<{ label: string; description?: string }> }>;
+  /** сколько агент ждёт ответа, мс */
+  timeoutMs?: number;
 }
 
 export interface FeedHandoff {

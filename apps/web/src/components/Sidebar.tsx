@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import type { Nav, SessionRow } from '../data/types';
 import { PROJECTS, timeLabel } from '../data/sessions';
 import { sidebarProjects } from '../lib/projects';
-import { visibleSections } from '../lib/liveUi';
+import { harnessLabel, visibleSections } from '../lib/liveUi';
 import { cx } from '../lib/cx';
 import { navOf } from '../lib/url';
 import { archivedSessions, envCounts, sidebarGroups, urgentSessions } from '../lib/sessions';
@@ -78,7 +78,7 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
           <div className="plist">
             {urgent.map((s) => (
               <button key={s.id} type="button" className="srow need" onClick={() => c.go({ kind: 'session', id: s.id })}>
-                <span className="nm">{s.name}</span><Status state={s.state} waitLabel="ждёт" /><span className="tm">{timeLabel(s.time)}</span>
+                <span className="nm">{s.name}</span><Status state={s.state} waitLabel="ждёт" />{c.live && s.harness && s.harness !== 'claude' && <span className="evm" data-harness={s.harness}>{harnessLabel(s.harness, c.source?.harnesses ?? [])}</span>}<span className="tm">{timeLabel(s.time)}</span>
               </button>
             ))}
             {groups.map(({ project, sessions }) => (
@@ -87,7 +87,7 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
                 {sessions.map((s) => (
                   <button key={s.id} type="button" className={cx('srow', s.id === c.active?.id && 'on')} aria-current={s.id === c.active?.id ? 'true' : undefined}
                     title={`${s.name} · ${s.model}`} onClick={() => c.go({ kind: 'session', id: s.id })}>
-                    <span className="nm">{s.name}</span><Status state={s.state} waitLabel="разрешить" /><span className="evm">{c.live ? s.model : s.env === 'vps' ? 'VPS' : 'здесь'}</span><span className="tm">{timeLabel(s.time)}</span>
+                    <span className="nm">{s.name}</span><Status state={s.state} waitLabel="разрешить" /><span className="evm" data-harness={c.live && s.harness ? s.harness : undefined}>{c.live ? `${harnessLabel(s.harness, c.source?.harnesses ?? [])}${s.harness && s.harness !== 'claude' ? ' · ' : ''}${s.model}` : s.env === 'vps' ? 'VPS' : 'здесь'}</span><span className="tm">{timeLabel(s.time)}</span>
                   </button>
                 ))}
               </div>

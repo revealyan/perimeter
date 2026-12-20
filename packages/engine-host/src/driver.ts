@@ -29,8 +29,9 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   canTransition, retargetTranscript, retargetTranscriptFile, SessionEngine, takenHas, transcriptPath,
-  type EngineHooks, type EngineOptions, type EventDraft, type SpawnInfo, type TakenMessage,
+  type EngineHooks, type EngineOptions, type EventDraft, type HarnessRuntime, type HarnessRuntimes, type PermissionAnswer, type SpawnInfo, type TakenMessage,
 } from '@perimeter/engine';
+import type { HarnessInfo } from '@perimeter/protocol';
 import { FEED_QUEUE_TEXT_MAX, TRANSFER_CHUNK_MAX, type EffortLevel, type ExportMeta, type HostPanelEvent, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { EngineHost, type CommandContext, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
 import { findChromium, PanelError, PanelService, type ClientSink, type PanelCmd, type RemoteBrowserManager, type TerminalManager } from './panels/index.js';
@@ -121,6 +122,13 @@ export interface SessionDriverOptions {
    * читает PERIMETER_PROJECTS_ROOT, как хаб); нет — рабочая папка процесса хоста.
    */
   diskRoot?: () => string | undefined;
+  /**
+   * Харнесы codex / ACP (Э3-6): реестр (возможности, версии, установленность — cmd:harness.probe, судья session.new { harness })
+   * и рантаймы на аккаунт (harness/codex, harness/acp: процесс один на аккаунт, сессии — нити в нём). Нет реестра —
+   * возможность `harness` не объявляется, сессия с чужим harness → HARNESS_UNAVAILABLE; нет рантайма — Claude, как раньше.
+   */
+  harnesses?: HarnessRegistryLike;
+  runtimes?: HarnessRuntimes;
   log?: (line: string) => void;
 }
 
@@ -175,6 +183,26 @@ const needsOf = (req: { toolName: string; questions?: Array<{ question: string }
 export const PANELS_FEATURE = 'panels';
 /** Возможность хоста: удалённый браузер (Э3-3) — объявляется, только когда на машине найден Chromium (findChromium). */
 export const RB_FEATURE = 'rb';
+/** Возможность хоста: харнесы codex / ACP (Э3-6) — cmd:harness.probe, cmd:session.new { harness }, карточки с вариантами. */
+export const HARNESS_FEATURE = 'harness';
+
+/** Что драйверу нужно от реестра харнесов (harness/registry.ts): список и один по id, версии по --version (probe). */
+export interface HarnessRegistryLike {
+  list(): HarnessInfo[];
+  get(id: string): HarnessInfo | undefined;
+  refresh(): Promise<HarnessInfo[]>;
+}
+
+/** Claude (нет поля harness) — фабрика; прочие — рантайм на аккаунт (harness/codex, harness/acp). */
+const harnessOf = (seed: SessionSeed): string => seed.harness ?? 'claude';
+const isClaude = (seed: SessionSeed): boolean => harnessOf(seed) === 'claude';
+/** Как задать бинарник харнеса словами: для отказа «не установлен». */
+export function harnessInstallHint(id: string): string {
+  if (id === 'codex') return 'Codex не найден: задайте PERIMETER_CODEX_BIN (путь к codex или «node путь/к/скрипту») или установите @openai/codex';
+  if (id === 'gemini') return 'Gemini CLI не найден: задайте PERIMETER_GEMINI_BIN (путь к gemini) или установите его';
+  if (id.startsWith('acp:')) return `агент ACP «${id.slice(4)}» не найден: проверьте его команду в harness.json`;
+  return `харнес «${id}» не установлен на этом сервере`;
+}
 
 /** Сводка из того, что хост знает о сессии (слова хоста: реестр хаба — зеркало). */
 function summaryOf(seed: SessionSeed, state: SessionState): SessionSummaryWithQueueV2 {
@@ -226,7 +254,11 @@ export class SessionDriver implements EngineDriver {
    * при каждом обращении: хаб переподключился после установки Chromium — увидит `rb` без перезапуска хоста.
    */
   get features(): readonly string[] {
-    return ['session.transfer', PANELS_FEATURE, ...(this.panels.rbrowser !== undefined && (this.o.rbAvailable ?? (() => findChromium() !== null))() ? [RB_FEATURE] : [])];
+    return [
+      'session.transfer', PANELS_FEATURE,
+      ...(this.o.harnesses !== undefined ? [HARNESS_FEATURE] : []),
+      ...(this.panels.rbrowser !== undefined && (this.o.rbAvailable ?? (() => findChromium() !== null))() ? [RB_FEATURE] : []),
+    ];
   }
 
   /** Хост, в который драйвер кладёт поток: вызывается после создания EngineHost с этим драйвером. */
@@ -323,6 +355,7 @@ export class SessionDriver implements EngineDriver {
     this.o.store?.flush();
     this.transfers.clear();
     await this.panels.stop();
+    await this.o.runtimes?.stop().catch(() => undefined);
   }
 
   /** Клиент хаба ушёл (hub.detach): отписать от всех терминалов и браузеров — они живут дальше. */
@@ -342,10 +375,14 @@ export class SessionDriver implements EngineDriver {
       }
       case 'cmd:permission.respond': {
         const s = this.require(id);
-        const behavior = f['behavior'] === 'deny' ? 'deny' : 'allow';
-        if (!s.engine || !s.engine.respondPermission(String(f['requestId'] ?? ''), behavior, f['updatedInput'], f['updatedPermissions'])) {
-          throw new Refusal('PERMISSION_NOT_FOUND', 'запрос уже отвечен или чужой');
-        }
+        // харнес (Э3-6): ответ вариантом карточки (decision) или ответами на вопросы (answers) — адаптеру как есть
+        const decision = str(f['decision']);
+        const answers = typeof f['answers'] === 'object' && f['answers'] !== null && !Array.isArray(f['answers'])
+          ? Object.fromEntries(Object.entries(f['answers'] as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string')) : undefined;
+        const answered = decision !== undefined || answers !== undefined
+          ? s.engine?.respondPermission(String(f['requestId'] ?? ''), { ...(decision !== undefined ? { decision } : { decision: 'answered' }), ...(answers !== undefined ? { answers } : {}) } as PermissionAnswer)
+          : s.engine?.respondPermission(String(f['requestId'] ?? ''), f['behavior'] === 'deny' ? 'deny' : 'allow', f['updatedInput'], f['updatedPermissions']);
+        if (!answered) throw new Refusal('PERMISSION_NOT_FOUND', 'запрос уже отвечен или чужой');
         return undefined;
       }
       case 'cmd:interrupt': {
@@ -356,6 +393,13 @@ export class SessionDriver implements EngineDriver {
         return undefined;
       }
       case 'cmd:session.settings': return this.settings(id, f);
+      // харнесы (Э3-6): способности и версии бинарников — на месте (--version), harness задан — только он
+      case 'cmd:harness.probe': {
+        const registry = this.harnessRegistry();
+        const all = await registry.refresh();
+        const one = str(f['harness']);
+        return { harnesses: one !== undefined ? all.filter((h) => h.id === one) : all };
+      }
       case 'cmd:session.context': {
         const ctx = await this.require(id).engine?.context();
         if (ctx === null || ctx === undefined) throw new Refusal('CONTEXT_UNAVAILABLE', 'движок не отдал контекст (процесс не запущен?)');
@@ -498,6 +542,7 @@ export class SessionDriver implements EngineDriver {
     const projectId = str(f['projectId']);
     const harness = str(f['harness']);
     const effort = f['effort'];
+    if (harness !== undefined && harness !== 'claude') this.assertHarness(harness, profile);
     this.open({
       id,
       ...(name !== undefined ? { name } : {}),
@@ -510,8 +555,33 @@ export class SessionDriver implements EngineDriver {
       ...(f['ultracode'] === true ? { ultracode: true } : {}),
       ...(typeof f['compactWindow'] === 'number' ? { compactWindow: f['compactWindow'] } : {}),
       ...(harness !== undefined ? { harness } : {}),
+      // Codex-сессия несёт и provider (старый клиент уровня 1 узнаёт её так), и harness (новый) — как в бете
+      ...(harness === 'codex' ? { provider: 'codex' as const } : {}),
     });
     return { sessionId: id };
+  }
+
+  private harnessRegistry(): HarnessRegistryLike {
+    if (!this.o.harnesses) throw new Refusal('HARNESS_UNAVAILABLE', 'харнесы на этом сервере не настроены (нет реестра харнесов)');
+    return this.o.harnesses;
+  }
+
+  /** Судья session.new { harness } (как бета): незнакомый — UNKNOWN_HARNESS, не установленный или без рантайма у аккаунта — словами. */
+  private assertHarness(harness: string, profile: string | undefined): void {
+    const registry = this.o.harnesses;
+    if (!registry) throw new Refusal('HARNESS_UNAVAILABLE', 'харнесы на этом сервере не настроены (нет реестра харнесов)');
+    const h = registry.get(harness);
+    if (!h) throw new Refusal('UNKNOWN_HARNESS', `харнес «${harness}» серверу не известен`);
+    if (!h.installed) throw new Refusal('HARNESS_UNAVAILABLE', harnessInstallHint(harness));
+    if (this.runtimeOf(harness, profile) === undefined) {
+      throw new Refusal('HARNESS_UNAVAILABLE', harness === 'codex'
+        ? `у аккаунта ${profile ?? 'по умолчанию'} нет папки Codex (CODEX_HOME) — сессию codex не поднять`
+        : `у аккаунта ${profile ?? 'по умолчанию'} нет процесса агента «${h.name}»`);
+    }
+  }
+
+  private runtimeOf(harness: string, profile: string | undefined): HarnessRuntime | undefined {
+    return this.o.runtimes?.get(harness, profile);
   }
 
   private async settings(id: string, f: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -874,9 +944,19 @@ export class SessionDriver implements EngineDriver {
 
   private spawn(s: Live, resume: boolean): void {
     const id = s.seed.id;
-    const make = resume && s.seed.claudeSessionId !== undefined ? (this.o.resumeFactory ?? this.o.factory) : this.o.factory;
     s.pending.clear();
-    const engine = this.makeEngine(id, make({ ...s.seed }));
+    // харнес ≠ claude — рантайм на аккаунт (Э3-6): открытие нити асинхронное, всё это время сессия initializing; seed с
+    // claudeSessionId (родной id нити) — возобновление: thread/resume / session/load без потери истории. Рантайма у
+    // аккаунта нет — как раньше, фабрика Claude
+    const runtime = isClaude(s.seed) ? undefined : this.runtimeOf(harnessOf(s.seed), s.seed.profile);
+    let engine: SessionEngine;
+    if (runtime) {
+      const { harness: _h, ...spawn } = s.seed;
+      engine = this.makeEngine(id, { runtime, spawn });
+    } else {
+      const make = resume && s.seed.claudeSessionId !== undefined ? (this.o.resumeFactory ?? this.o.factory) : this.o.factory;
+      engine = this.makeEngine(id, { factory: make({ ...s.seed }) });
+    }
     s.engine = engine;
     void engine.start().catch(() => undefined);
   }
@@ -902,12 +982,12 @@ export class SessionDriver implements EngineDriver {
   }
 
   /** Движок, чьи события идут в поток сессии, пока он текущий (после respawn старый — немой). */
-  private makeEngine(id: string, factory: EngineQueryFactory): SessionEngine {
+  private makeEngine(id: string, how: { factory: EngineQueryFactory } | { runtime: HarnessRuntime; spawn: SpawnInfo & { claudeSessionId?: string } }): SessionEngine {
     let engine!: SessionEngine;
-    engine = new SessionEngine({
+    const common = {
       ...(this.o.permissionTimeoutMs !== undefined ? { permissionTimeoutMs: this.o.permissionTimeoutMs } : {}),
-      onThinking: (signature, text) => this.o.onThinking?.(id, signature, text),
-      onRateLimit: (info) => this.o.onRateLimit?.(id, this.sessions.get(id)?.seed.profile, info),
+      onThinking: (signature: string, text: string) => this.o.onThinking?.(id, signature, text),
+      onRateLimit: (info: unknown) => this.o.onRateLimit?.(id, this.sessions.get(id)?.seed.profile, info),
       // процесс поднялся: «запускается» → «готова», не дожидаясь system/init (его CLI шлёт только с первым ходом);
       // реплики, ждавшие запуска со смерти прошлого процесса, уходят агенту — ход начинается
       onReady: () => {
@@ -916,13 +996,15 @@ export class SessionDriver implements EngineDriver {
         if (this.stateOf(id) === 'initializing') this.setState(id, 'idle');
         if (this.stateOf(id) === 'idle' && this.flushQueue(id, s) > 0) this.setState(id, 'working');
       },
-      onEvent: (draft) => {
+      onEvent: (draft: EventDraft) => {
         const s = this.sessions.get(id);
         if (!s || s.engine !== engine) return; // хвост заменённого или уже удалённого движка
         this.dispatch(id, s, draft);
       },
-      factory,
-    });
+    };
+    engine = 'factory' in how
+      ? new SessionEngine({ ...common, factory: how.factory })
+      : new SessionEngine({ ...common, runtime: how.runtime, spawn: how.spawn });
     return engine;
   }
 
@@ -936,7 +1018,8 @@ export class SessionDriver implements EngineDriver {
     // схему кадра проверяет хаб до выдачи номера (отвергнутый кадр не оставляет дыры — инвариант 1)
     if (draft.type === 'event:stream.delta') this.host?.delta(id, draft.kind, draft.delta, draft.tool);
     else {
-      this.host?.event(id, draft as Record<string, unknown>);
+      // паспорт сессии харнеса: harness в кадре init — как в бете (клиент уровня 1 видит, кто крутит)
+      this.host?.event(id, draft.type === 'event:session.init' && !isClaude(s.seed) ? { ...draft, harness: harnessOf(s.seed) } as Record<string, unknown> : draft as Record<string, unknown>);
       // шаг хода прошёл: агент мог взять реплики из очереди — сверяемся с транскриптом (с задержкой)
       this.scheduleQueueCheck(id, s);
     }

@@ -800,3 +800,80 @@ describe('LiveSource: браузер (Э3-3)', () => {
     expect(f.notified()).toBe(0);
   });
 });
+
+// ─── Э3-6: харнесы codex / ACP ───
+describe('LiveSource: харнесы (Э3-6)', () => {
+  const harnessList = [
+    { id: 'claude', name: 'Claude Code', installed: true },
+    { id: 'codex', name: 'Codex', installed: true, version: '0.174.0', detail: 'до установщика — из PERIMETER_CODEX_BIN' },
+    { id: 'gemini', name: 'Gemini CLI', installed: false },
+    { id: 'acp:fake', name: 'Фейковый ACP', installed: true, detail: 'node fake.mjs --acp (harness.json)' },
+  ];
+  function harnessFake(o: { features?: string[]; ready?: { harnesses?: unknown } } = {}) {
+    const sent: ClientFrame[] = [];
+    const client = {
+      cmd: async (f: ClientFrame) => {
+        sent.push(f);
+        if (f['type'] === 'cmd:harness.probe') return { ok: true, data: { harnesses: harnessList } };
+        if (f['type'] === 'cmd:session.list') return { ok: true, data: { sessions: [] } };
+        if (f['type'] === 'cmd:session.new') return { ok: true, data: { sessionId: 'new-1' } };
+        return { ok: true };
+      },
+      subscribe: async () => ({ ok: true }), unsubscribe: async () => ({ ok: true }), lastSeq: () => 0,
+      features: o.features ?? ['ping', 'harness'],
+      ...(o.ready ? { harnesses: o.ready.harnesses } : {}),
+    };
+    return { client, sent, source: new LiveSource(client as unknown as ConstructorParameters<typeof LiveSource>[0], { env: 'here' }) };
+  }
+
+  it('start: сервер с возможностью harness — probe идёт вместе со списком; harnesses отдаёт probe (свежее) или ack; без возможности — probe не шлётся', async () => {
+    const f = harnessFake();
+    await f.source.start();
+    expect(f.sent.map((x) => x['type'])).toContain('cmd:harness.probe');
+    expect(f.source.harnesses.map((h) => h.id)).toEqual(['claude', 'codex', 'gemini', 'acp:fake']);
+    const old = harnessFake({ features: ['ping'], ready: { harnesses: [{ id: 'claude', name: 'Claude Code', installed: true }] } });
+    await old.source.start();
+    expect(old.sent.map((x) => x['type'])).not.toContain('cmd:harness.probe');
+    expect(old.source.harnesses.map((h) => h.id)).toEqual(['claude']);
+    const none = harnessFake({ features: ['ping'] });
+    expect(none.source.harnesses).toEqual([]);
+  });
+
+  it('сводка с harness → строка списка с пометкой (не Claude); новая сессия с harness — поле в кадре; без него — как раньше', async () => {
+    const f = harnessFake();
+    f.source.ingest({ type: 'event:session.created', session: summary('s-cx', { harness: 'codex', provider: 'codex' }) });
+    f.source.ingest({ type: 'event:session.created', session: summary('s-cl', {}) });
+    const rows = f.source.sessions;
+    expect(rows.find((r) => r.id === 's-cx')?.harness).toBe('codex');
+    expect(rows.find((r) => r.id === 's-cl')?.harness).toBeUndefined();
+    await f.source.create('привет', { harness: 'acp:fake', name: 'Своя' });
+    expect(f.sent.find((x) => x['type'] === 'cmd:session.new')).toMatchObject({ harness: 'acp:fake', name: 'Своя' });
+    expect(f.sent.find((x) => x['type'] === 'cmd:message.send')).toMatchObject({ sessionId: 'new-1', text: 'привет' });
+  });
+
+  it('карточка Codex с вариантами, правкой и вопросом: заголовок и варианты от харнеса; ответ — вариантом (decision) или ответами (answers); Claude — как раньше', async () => {
+    const f = harnessFake();
+    await f.source.open('s-1');
+    f.source.ingest({ type: 'event:permission.request', sessionId: 's-1', requestId: 'r-1', toolName: 'shell', input: { command: 'rm -rf dist', cwd: '/w' }, kind: 'command', title: 'Команда удаляет файлы', options: [{ id: 'accept', label: 'Разрешить' }, { id: 'acceptForSession', label: 'До конца сессии' }, { id: 'decline', label: 'Отклонить' }], ts: 5 });
+    const card = f.source.feed('s-1').at(-1) as Extract<ReturnType<typeof f.source.feed>[number], { kind: 'permission' }>;
+    expect(card).toMatchObject({ kind: 'permission', requestId: 'r-1', tag: 'shell', harnessKind: 'command', why: 'Команда удаляет файлы', command: 'rm -rf dist', options: [{ id: 'accept', label: 'Разрешить' }, { id: 'acceptForSession', label: 'До конца сессии' }, { id: 'decline', label: 'Отклонить' }] });
+    await f.source.respond('s-1', 'r-1', 'allow', 'acceptForSession');
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:permission.respond', sessionId: 's-1', requestId: 'r-1', behavior: 'allow', decision: 'acceptForSession' });
+    await f.source.respond('s-1', 'r-1', 'deny');
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:permission.respond', sessionId: 's-1', requestId: 'r-1', behavior: 'deny' });
+    f.source.ingest({ type: 'event:permission.request', sessionId: 's-1', requestId: 'r-2', toolName: 'apply_patch', input: { changes: 1 }, kind: 'file_change', title: 'Правка файлов', diffs: [{ path: 'src/app.ts', diff: '@@ -1 +1 @@\n-a\n+b' }], ts: 6 });
+    const patch = f.source.feed('s-1').at(-1) as { kind: string };
+    expect(patch).toMatchObject({ kind: 'permission', requestId: 'r-2', harnessKind: 'file_change', title: 'Разрешить правку?', diffs: [{ path: 'src/app.ts', diff: '@@ -1 +1 @@\n-a\n+b' }] });
+    f.source.ingest({ type: 'event:permission.request', sessionId: 's-1', requestId: 'r-3', toolName: 'requestUserInput', input: {}, kind: 'question', title: 'Файлы', questions: [{ id: 'q1', header: 'Файлы', question: 'Какие файлы включить?', options: [{ label: 'Только src' }, { label: 'Всё' }] }], timeoutMs: 60_000, ts: 7 });
+    const q = f.source.feed('s-1').at(-1) as { kind: string };
+    expect(q).toMatchObject({ kind: 'permission', requestId: 'r-3', harnessKind: 'question', title: 'Вопрос агента', questions: [{ id: 'q1', header: 'Файлы', question: 'Какие файлы включить?', options: [{ label: 'Только src' }, { label: 'Всё' }] }], timeoutMs: 60_000 });
+    await f.source.respond('s-1', 'r-3', 'allow', 'answered', { q1: 'Всё' });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:permission.respond', sessionId: 's-1', requestId: 'r-3', behavior: 'allow', decision: 'answered', answers: { q1: 'Всё' } });
+    // Claude: без kind/options — та же карточка, что до Э3-6
+    f.source.ingest({ type: 'event:permission.request', sessionId: 's-1', requestId: 'r-4', toolName: 'Bash', input: { command: 'ls' }, ts: 8 });
+    const claude = f.source.feed('s-1').at(-1) as unknown as Record<string, unknown>;
+    expect(claude).toMatchObject({ kind: 'permission', requestId: 'r-4', title: 'Разрешить команду?', command: 'ls' });
+    expect(claude).not.toHaveProperty('options');
+    expect(claude).not.toHaveProperty('harnessKind');
+  });
+});

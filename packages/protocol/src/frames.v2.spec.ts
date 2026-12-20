@@ -312,9 +312,10 @@ describe('v2: парсинг каждого кадра', () => {
     const f = parsed<{ options?: Array<{ id: string }>; kind?: string; title?: string; askedAt?: number }>(parseFrameV2(card));
     expect(f?.options?.map((o) => o.id)).toEqual(['accept', 'acceptForSession', 'decline']);
     expect(f).toMatchObject({ kind: 'command', title: 'npm test', askedAt: ts });
-    // уровень 1 видит тот же кадр, но без добавок — их вырезает его схема
+    // уровень 1 разбирает тот же кадр общей схемой: с Э3-6 добавки карточки (kind, options, diffs) — и в ней тоже
+    // (хост движков шлёт карточки codex / ACP по общему потоку; старое окно их не читает и не ломается)
     const old = v1.parseFrame(card);
-    expect(old.ok && !('unknownType' in old) && (old.frame as { options?: unknown }).options).toBeUndefined();
+    expect(old.ok && !('unknownType' in old) && (old.frame as { options?: Array<{ id: string }> }).options?.map((o) => o.id)).toEqual(['accept', 'acceptForSession', 'decline']);
     // агент подал на разрешение целый файл: сверх превью — SCHEMA, сервер обязан обрезать
     const fat = parseFrameV2({ ...card, input: { file: 'x'.repeat(FEED_PREVIEW_MAX_BYTES) } });
     expect(!fat.ok && fat.code === 'SCHEMA').toBe(true);

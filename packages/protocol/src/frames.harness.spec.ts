@@ -56,3 +56,36 @@ describe('harnesses в hello', () => {
     expect(CmdSchema.safeParse({ v: PROTOCOL_VERSION, ts, id: 'p', type: 'cmd:harness.probe' }).success).toBe(true);
   });
 });
+
+// Э3-6: харнесы codex / ACP в хосте движков — карточка с вариантами, ответ решением, возможность и коды
+import { ERROR_CODES_V2, eventPermissionRequestV2, helloAck, SERVER_FEATURES, helloAckDataSchema } from './frames.v2.js';
+
+describe('Э3-6: карточки харнесов и рукопожатие', () => {
+  it('карточка с добавками харнеса (kind, title, options, diffs, timeoutMs) разбирается формой v2 и запасной v1; без добавок — как раньше', () => {
+    const base = { v: PROTOCOL_VERSION, ts, seq: 3, sessionId: sid, type: 'event:permission.request', requestId: 'r1', toolName: 'shell', input: { command: 'rm -rf dist', cwd: '/w' } };
+    const card = { ...base, kind: 'command', title: 'Команда удаляет файлы', options: [{ id: 'accept', label: 'Разрешить' }, { id: 'acceptForSession', label: 'До конца сессии' }, { id: 'decline', label: 'Отклонить' }], diffs: [{ path: 'src/app.ts', diff: '@@ -1 +1 @@\n-a\n+b\n' }], timeoutMs: 60_000, askedAt: ts };
+    const v2 = eventPermissionRequestV2.safeParse(card);
+    expect(v2.success && v2.data.options?.map((o) => o.id)).toEqual(['accept', 'acceptForSession', 'decline']);
+    const v1 = EventSchema.safeParse(card);
+    expect(v1.success && v1.data.type === 'event:permission.request' && v1.data.kind === 'command' && v1.data.diffs?.[0]?.path).toBe('src/app.ts');
+    expect(EventSchema.safeParse(base).success).toBe(true);
+    expect(EventSchema.safeParse({ ...base, kind: 'teleport' }).success).toBe(false);
+  });
+
+  it('cmd:permission.respond с decision/answers (харнес) и без них (Claude) — обе формы валидны', () => {
+    expect(CmdSchema.safeParse({ v: PROTOCOL_VERSION, ts, id: 'a', sessionId: sid, type: 'cmd:permission.respond', requestId: 'r1', behavior: 'allow', decision: 'acceptForSession' }).success).toBe(true);
+    expect(CmdSchema.safeParse({ v: PROTOCOL_VERSION, ts, id: 'a', sessionId: sid, type: 'cmd:permission.respond', requestId: 'r1', behavior: 'allow', answers: { q1: 'Всё' } }).success).toBe(true);
+    expect(CmdSchema.safeParse({ v: PROTOCOL_VERSION, ts, id: 'a', sessionId: sid, type: 'cmd:permission.respond', requestId: 'r1', behavior: 'deny' }).success).toBe(true);
+    expect(CmdSchema.safeParse({ v: PROTOCOL_VERSION, ts, id: 'a', sessionId: sid, type: 'cmd:permission.respond', requestId: 'r1', behavior: 'allow', decision: '' }).success).toBe(false);
+  });
+
+  it('возможность harness — в SERVER_FEATURES; ack на hello может нести harnesses; коды UNKNOWN_HARNESS и HARNESS_UNAVAILABLE — в ERROR_CODES_V2', () => {
+    expect(SERVER_FEATURES).toContain('harness');
+    expect(ERROR_CODES_V2).toContain('UNKNOWN_HARNESS');
+    expect(ERROR_CODES_V2).toContain('HARNESS_UNAVAILABLE');
+    const ack = helloAck({ proto: 2, features: ['ping', 'harness'], harnesses: [claude, codex] });
+    expect(ack.harnesses?.map((h) => h.id)).toEqual(['claude', 'codex']);
+    expect(helloAckDataSchema.safeParse({ harnesses: [{ id: 'x' }] }).success).toBe(false);
+    expect(helloAck({ proto: 2, features: ['ping'] }).harnesses).toBeUndefined();
+  });
+});

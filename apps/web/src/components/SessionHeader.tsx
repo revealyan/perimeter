@@ -13,6 +13,7 @@ import { Icon } from './Icon';
 import { AnchoredMenu, MenuHead, MenuItem, MenuSep } from './Menu';
 import { TransferDialog } from './TransferDialog';
 import { TRANSFER_FEATURE } from '../lib/transfer';
+import { harnessLabel } from '../lib/liveUi';
 
 const MODES: Array<[Mode, string]> = [['normal', 'Normal'], ['auto', 'Авто'], ['accept', 'Принимать правки'], ['plan', 'План']];
 
@@ -48,6 +49,8 @@ export function SessionHeader() {
     <header className="mhead">
       <span className="ttl">{active?.name ?? 'Новая сессия'}</span>
       {project && <button type="button" className="pick">{project} <Icon n="d" s /></button>}
+      {/* харнес (Э3-6): сессия не на Claude — пометка в шапке (кто крутит) */}
+      {active?.harness && active.harness !== 'claude' && <span className="pick harness-tag" data-live="harness" data-harness={active.harness} title={`Сессию крутит ${harnessLabel(active.harness, c.source?.harnesses ?? [])} — модели, режимы и разрешения его`}><Icon n="bot" s />{harnessLabel(active.harness, c.source?.harnesses ?? [])}</span>}
       {active?.state === 'run' && <span className="st"><i className="dot"></i>работает</span>}
       {active?.state === 'wait' && <span className="st w"><i className="dot"></i>ждёт разрешения</span>}
       <span className="sp"></span>

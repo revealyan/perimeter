@@ -94,9 +94,60 @@ export function fileEdit(path: string, oldText: string, newText: string): EditIn
 export function editOf(tool: string, input: unknown): EditInfo | undefined {
   if (typeof input !== 'object' || input === null) return undefined;
   const i = input as Record<string, unknown>;
+  // Codex: apply_patch {changes: [{path, kind, diff}]} — готовый unified diff по файлам; берём первый файл
+  if (tool === 'apply_patch' && Array.isArray(i['changes'])) {
+    for (const c of i['changes']) {
+      const o = typeof c === 'object' && c !== null ? (c as Record<string, unknown>) : {};
+      if (typeof o['path'] === 'string' && typeof o['diff'] === 'string') return unifiedEdit(o['path'], o['diff']);
+    }
+    return undefined;
+  }
   const path = typeof i['file_path'] === 'string' ? i['file_path'] : typeof i['path'] === 'string' ? i['path'] : undefined;
   if (!path) return undefined;
   if (tool === 'Write' && typeof i['content'] === 'string') return fileEdit(path, '', i['content']);
   if (tool === 'Edit' && typeof i['old_string'] === 'string' && typeof i['new_string'] === 'string') return fileEdit(path, i['old_string'], i['new_string']);
+  // ACP-агенты (Э3-6): tool_call несёт content.diff {path, oldText, newText} — та же правка старого на новое
+  const d = i['diff'];
+  if (typeof d === 'object' && d !== null) {
+    const o = d as Record<string, unknown>;
+    const dpath = typeof o['path'] === 'string' ? o['path'] : path;
+    if (typeof o['oldText'] === 'string' && typeof o['newText'] === 'string') return fileEdit(dpath, o['oldText'], o['newText']);
+  }
   return undefined;
+}
+
+/**
+ * Unified diff (Codex apply_patch, карточки правок) → хунки той же формы, что structuredPatch SDK: заголовки
+ * `@@ -a,b +c,d @@` задают номера, строки — контекст (` `), удалённые (`-`), добавленные (`+`). Заголовков нет —
+ * весь диф одним хунком от первой строки; heavy → truncated без хунков.
+ */
+export function unifiedEdit(path: string, diff: string): EditInfo {
+  const hunks: Hunk[] = [];
+  let cur: Hunk | null = null;
+  const hunkRe = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+  let added = 0;
+  let removed = 0;
+  let counted = false; // у текущего хунка номера из заголовка — строки их не наращивают
+  for (const raw of diff.split('\n')) {
+    const m = hunkRe.exec(raw);
+    if (m) {
+      cur = { oldStart: Number(m[1]), oldLines: Number(m[2] ?? 1), newStart: Number(m[3]), newLines: Number(m[4] ?? 1), lines: [] };
+      counted = true;
+      hunks.push(cur);
+      continue;
+    }
+    if (raw.startsWith('--- ') || raw.startsWith('+++ ') || raw.startsWith('diff ') || raw.startsWith('index ') || raw === '') continue;
+    if (cur === null) { cur = { oldStart: 1, oldLines: 0, newStart: 1, newLines: 0, lines: [] }; hunks.push(cur); counted = false; }
+    const t = raw[0];
+    const text = raw.slice(1);
+    if (t === '+') { cur.lines.push({ t: 'add', text }); added++; if (!counted) cur.newLines++; }
+    else if (t === '-') { cur.lines.push({ t: 'del', text }); removed++; if (!counted) cur.oldLines++; }
+    else cur.lines.push({ t: 'ctx', text: raw.replace(/^ /, '') });
+  }
+  if (hunks.length === 0) return { path, hunks: [], added: 0, removed: 0 };
+  const fit = (hs: Hunk[]): boolean => frameBytes({ path, hunks: hs, added, removed }) <= FEED_EDIT_MAX_BYTES && hs.every((h) => h.lines.length <= MAX_HUNK_LINES);
+  let out = hunks.slice(0, MAX_HUNKS).map((h) => (h.lines.length > MAX_HUNK_LINES ? { ...h, lines: h.lines.slice(0, MAX_HUNK_LINES) } : h));
+  let truncated = hunks.length > MAX_HUNKS || hunks.some((h) => h.lines.length > MAX_HUNK_LINES);
+  while (out.length > 0 && !fit(out)) { out = out.slice(0, -1); truncated = true; }
+  return truncated ? { path, hunks: out, added, removed, truncated: true } : { path, hunks: out, added, removed };
 }

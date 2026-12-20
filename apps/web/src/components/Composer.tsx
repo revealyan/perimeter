@@ -3,7 +3,7 @@
 import { useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import type { Access, Effort, Env, Model } from '../data/types';
 import { byEnv } from '../lib/sessions';
-import { modelChoices } from '../lib/liveUi';
+import { harnessChoices, HARNESS_FEATURE, modelChoices } from '../lib/liveUi';
 import { cx } from '../lib/cx';
 import { useConsole } from '../app/Console';
 import { Icon } from './Icon';
@@ -40,7 +40,7 @@ function CtxPopover({ pct, onClose }: { pct: number; onClose: () => void }) {
 }
 
 function Picker({ id, icon, label, head, options, current, onPick, open, toggle, anchor }: {
-  id: string; icon: 'spark' | 'gauge' | 'shield'; label: string; head: string; options: Array<[string, string]>; current: string;
+  id: string; icon: 'spark' | 'gauge' | 'shield' | 'bot'; label: string; head: string; options: Array<[string, string]>; current: string;
   onPick: (k: string) => void; open: boolean; toggle: () => void; anchor: RefObject<HTMLButtonElement | null>;
 }) {
   return (
@@ -67,9 +67,12 @@ export function Composer({ mode }: { mode: 'session' | 'draft' }) {
   const envRef = useRef<HTMLButtonElement>(null);
   const envMenuRef = useRef<HTMLDivElement>(null);
   const modelRef = useRef<HTMLButtonElement>(null);
+  const harnessRef = useRef<HTMLButtonElement>(null);
   const effortRef = useRef<HTMLButtonElement>(null);
   const accessRef = useRef<HTMLButtonElement>(null);
-  useDismiss(envMenuRef, () => c.setPopover(null), envRef);
+  // меню среды закрывается кликом мимо своего поля; прочие поповеры (модель, харнес) закрывает их собственный AnchoredMenu —
+  // иначе mousedown по пункту чужого меню гасил бы его до click (Э3-6: выбор харнеса не срабатывал)
+  useDismiss(envMenuRef, () => { if (c.popover === 'env') c.setPopover(null); }, envRef);
   const env: Env = mode === 'session' ? c.active?.env ?? 'vps' : c.draft.env;
   const placeholder = mode === 'draft' ? 'Начать новую сессию…' : 'Написать агенту…';
   const envOpen = c.popover === 'env';
@@ -87,7 +90,7 @@ export function Composer({ mode }: { mode: 'session' | 'draft' }) {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
   };
   const close = () => c.setPopover(null);
-  const toggle = (id: 'env' | 'ctx' | 'model' | 'effort' | 'access') => c.setPopover(c.popover === id ? null : id);
+  const toggle = (id: 'env' | 'ctx' | 'model' | 'effort' | 'access' | 'harness') => c.setPopover(c.popover === id ? null : id);
 
   // живой режим: усилие, доступ, среду и вложения хаб не выбирает, контекста не отдаёт — подставные пикеры не показываем;
   // модель — настоящая, из аккаунта сервера (файл моделей: выбор для новой сессии), в сессии слева — её «аккаунт · модель».
@@ -111,6 +114,20 @@ export function Composer({ mode }: { mode: 'session' | 'draft' }) {
             {mode === 'draft' && choices.length > 0 && (
               <Picker id="model" icon="spark" label={c.livePick ? labelOf(c.livePick) : 'По умолчанию'} head="Модель и аккаунт новой сессии — из аккаунтов сервера" options={[['', 'По умолчанию'] as [string, string], ...choices.map((x): [string, string] => [x.key, x.label])]} current={c.livePick ?? ''}
                 open={c.popover === 'model'} toggle={() => toggle('model')} anchor={modelRef} onPick={(k) => { c.setLivePick(k || null); close(); }} />
+            )}
+            {/* харнес (Э3-6): Claude · codex · свои ACP-агенты — из harnesses сервера; есть только Claude — пикера нет */}
+            {mode === 'draft' && c.source !== null && c.source.features.includes(HARNESS_FEATURE) && harnessChoices(c.source.harnesses).some((h) => h.id !== 'claude') && (
+              <button ref={harnessRef} type="button" className={cx('pick', c.popover === 'harness' && 'accent')} data-pick="harness" data-harness={c.liveHarness ?? 'claude'} aria-haspopup="menu" aria-expanded={c.popover === 'harness'} aria-label="Харнес новой сессии" onClick={() => toggle('harness')}>
+                <Icon n="bot" />{harnessChoices(c.source.harnesses).find((h) => h.id === (c.liveHarness ?? 'claude'))?.label ?? 'Claude'} <Icon n="d" />
+              </button>
+            )}
+            {mode === 'draft' && c.source !== null && c.popover === 'harness' && harnessRef.current && (
+              <AnchoredMenu anchor={harnessRef.current} placement="top" width={300} onClose={() => toggle('harness')} aria-label="Харнес новой сессии">
+                <MenuHead>Кто крутит сессию — из харнесов сервера</MenuHead>
+                {harnessChoices(c.source.harnesses).map((h) => (
+                  <MenuItem key={h.id} icon="bot" hot={h.id === (c.liveHarness ?? 'claude')} right={h.installed ? (h.version ?? undefined) : 'не установлен'} onSelect={() => { if (h.installed) { c.setLiveHarness(h.id === 'claude' ? null : h.id); close(); } }}>{h.label}{h.installed ? '' : ' — не установлен'}</MenuItem>
+                ))}
+              </AnchoredMenu>
             )}
             <span className="sp"></span>
             {working && !value.trim()

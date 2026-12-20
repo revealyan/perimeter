@@ -12,12 +12,33 @@ import { dirName } from '../lib/panels';
 import { permissionTurn, turn, youItem, type Beat } from '../lib/scripted';
 import type { Change, LiveSource, PendingPermission } from '../data/live';
 
+/** Ответ на карточку харнеса (Э3-6): у карточки с вариантами — id выбранного (или первый разрешающий/отказной по allow/deny); у Claude — только behavior. */
+export function pickDecisionId(item: Pick<FeedPermission, 'options'>, answer: 'allow' | 'deny' | 'always' | string): { behavior: 'allow' | 'deny'; id?: string } {
+  const options = item.options ?? [];
+  const deny = (id: string): boolean => /^(decline|reject|cancel|deny)/i.test(id);
+  if (options.length === 0) return { behavior: answer === 'deny' ? 'deny' : 'allow' };
+  if (answer === 'deny') { const hit = options.find((o) => deny(o.id)); return { behavior: 'deny', id: hit?.id ?? 'decline' }; }
+  if (answer === 'allow' || answer === 'always') {
+    const hit = answer === 'always' ? options.find((o) => /ForSession|always/i.test(o.id)) ?? options.find((o) => !deny(o.id)) : options.find((o) => !deny(o.id));
+    return { behavior: 'allow', id: hit?.id ?? 'accept' };
+  }
+  const own = options.find((o) => o.id === answer);
+  return { behavior: own && !deny(own.id) ? 'allow' : 'deny', id: answer };
+}
+
+/** Отказ хаба на session.new { harness } — словами (код UNKNOWN_HARNESS / HARNESS_UNAVAILABLE уже в сообщении хоста). */
+export function harnessErrorText(e: unknown, harness: string | null): string {
+  const raw = String((e as Error)?.message ?? e);
+  const text = raw.replace(/^[A-Z_]+: /, '');
+  return harness ? `Сессия «${harness}» не завелась: ${text.slice(0, 200)}` : `Не отправилось: ${text.slice(0, 160)}`;
+}
+
 export interface SessionData {
   feed: FeedItem[];
   cards: Card[];
 }
 /** Открытый поповер: среда, контекст, пикеры композера, режим доступа в шапке */
-export type Popover = 'env' | 'ctx' | 'model' | 'effort' | 'access' | 'mode' | null;
+export type Popover = 'env' | 'ctx' | 'model' | 'effort' | 'access' | 'mode' | 'harness' | null;
 type Picks = { model: Model; effort: Effort; access: Access; mode: Mode };
 type Draft = { project: string; env: Env };
 
@@ -43,6 +64,8 @@ export interface State {
   livePick: string | null;
   /** живой режим: проект новой сессии (id из списка проектов хаба); null — без проекта (папку решает хаб или поле draftCwd) */
   liveProject: string | null;
+  /** живой режим (Э3-6): харнес новой сессии — id из harnesses сервера (codex, gemini, acp:<id>); null — Claude */
+  liveHarness: string | null;
   /** доска задач */
   tasks: TaskColumn[];
   /** предложение агента — черновик раздела базы знаний */
@@ -100,7 +123,7 @@ export interface Console extends State, Picks {
   send: (text: string) => void;
   /** завести новую сессию с репликой — в выбранном проекте и среде (композер «новая сессия», в том числе на телефоне) */
   startSession: (text: string) => void;
-  resolvePermission: (item: FeedPermission, answer: 'allow' | 'deny' | 'always') => void;
+  resolvePermission: (item: FeedPermission, answer: 'allow' | 'deny' | 'always' | string, answers?: Record<string, string>) => void;
   /** живой режим: удалить сессию на сервере (работающая не удалится — хаб откажет, покажу тост) */
   deleteSession: (sessionId: string) => void;
   /** живой режим: остановить ход (Esc, кнопка «Остановить») */
@@ -129,6 +152,8 @@ export interface Console extends State, Picks {
   setLivePick: (pick: string | null) => void;
   /** живой режим: проект новой сессии (id из списка хаба; null — без проекта) */
   setLiveProject: (projectId: string | null) => void;
+  /** живой режим (Э3-6): харнес новой сессии (id из harnesses сервера); null — Claude */
+  setLiveHarness: (harness: string | null) => void;
   /** задача ушла агенту: завелась сессия с вводной, агент в ней начинает ход */
   assignTask: (taskId: string, agent: string, color: 'a' | 'b' | 'c', intro: string) => void;
   resolveKbDraft: (r: 'accepted' | 'declined') => void;
@@ -222,6 +247,7 @@ function initialState(live: LiveSource | null): State {
     draftCwd: '',
     livePick: null,
     liveProject: null,
+    liveHarness: null,
     // цели переноса и метка этой среды — от приложения (адрес страницы); в подставном режиме целей нет
     targets: live ? parseTargets(q).targets : [],
     env: parseTargets(q).env ?? serverLabel(),
@@ -336,7 +362,9 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
       if (state.view.kind === 'new') {
         const pick = state.livePick ? parsePick(state.livePick) : {};
         const where = state.liveProject ? { projectId: state.liveProject } : state.draftCwd.trim() ? { cwd: state.draftCwd.trim() } : {};
-        void live.create(text, { name: titleFrom(text), ...where, ...pick }).then((r) => go({ kind: 'session', id: r.sessionId }), fail);
+        // харнес (Э3-6): Claude — без поля; иначе — выбранный (отказ хоста словами — тостом: «Codex не найден…»)
+        const harness = state.liveHarness !== null && state.liveHarness !== 'claude' ? { harness: state.liveHarness } : {};
+        void live.create(text, { name: titleFrom(text), ...where, ...pick, ...harness }).then((r) => go({ kind: 'session', id: r.sessionId }), (e: unknown) => fail(harnessErrorText(e, state.liveHarness)));
         return;
       }
       if (state.view.kind === 'session') void live.send(state.view.id, text).catch(fail);
@@ -348,7 +376,7 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
       patchFeed(state.view.id, (feed) => [...feed, youItem(text)]);
       runTurn(state.view.id, turn(text));
     }
-  }, [state.view, state.liveProject, state.draftCwd, state.livePick, patchFeed, runTurn, startSession, live, patch, go]);
+  }, [state.view, state.liveProject, state.draftCwd, state.livePick, state.liveHarness, patchFeed, runTurn, startSession, live, patch, go]);
 
   const deleteSession = useCallback((sessionId: string) => {
     if (!live) return;
@@ -358,11 +386,14 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     if (!live) return;
     void live.interrupt(sessionId).catch((e: unknown) => patch(() => ({ toast: { id: Date.now(), text: `Не остановилось: ${String((e as Error)?.message ?? e).replace(/^[A-Z_]+: /, '').slice(0, 120)}` } })));
   }, [live, patch]);
-  const resolvePermission = useCallback((item: FeedPermission, answer: 'allow' | 'deny' | 'always') => {
+  const resolvePermission = useCallback((item: FeedPermission, answer: 'allow' | 'deny' | 'always' | string, answers?: Record<string, string>) => {
     if (state.view.kind !== 'session') return;
-    // живой режим: ответ уходит хабу по id запроса, карточку снимет сам сервер (permission.result)
+    // живой режим: ответ уходит хабу по id запроса, карточку снимет сам сервер (permission.result); харнес (Э3-6) —
+    // вариантом карточки: явный id (кнопка из options) или allow/deny → первый разрешающий/отказной вариант агента
     if (live) {
-      void live.respond(state.view.id, (item as Partial<PendingPermission>).requestId ?? '', answer === 'deny' ? 'deny' : 'allow')
+      const pending = item as Partial<PendingPermission>;
+      const decision = pickDecisionId(item, answer);
+      void live.respond(state.view.id, pending?.requestId ?? '', decision.behavior, decision.id, answers)
         .catch((e: unknown) => patch(() => ({ toast: { id: Date.now(), text: `Ответ не ушёл: ${String((e as Error)?.message ?? e).slice(0, 160)}` } })));
       return;
     }
@@ -433,6 +464,7 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     setDraftCwd: (cwd) => patch(() => ({ draftCwd: cwd })),
     setLivePick: (pick) => patch(() => ({ livePick: pick })),
     setLiveProject: (projectId) => patch(() => ({ liveProject: projectId })),
+    setLiveHarness: (harness) => patch(() => ({ liveHarness: harness })),
   };
   // выбранная сессия и её данные — производные
   const openId = state.view.kind === 'session' ? state.view.id : null;

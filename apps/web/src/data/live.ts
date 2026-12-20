@@ -19,7 +19,7 @@
 // ленты каких сессий — чужой поток открытую ленту не трогает. История — страницами (cmd:feed.page) кверху по курсору
 // снапшота; обрезанное до превью — кусками cmd:feed.item (feedPart); очередь реплик — по статусу элемента user.
 import { deviceListDataSchema, devicePairDataSchema, rbInputSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type FeedItemOf, type ProjectInfoFrame, type QueuedMessageV2, type RbInput, type SessionSummaryV2 } from '@perimeter/protocol';
-import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, ProfileInfo, ServerInfo } from '../lib/client';
+import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, ProfileInfo, ServerInfo, HarnessInfo } from '../lib/client';
 import type { TransferSide } from '../lib/transfer';
 import type { DiffLine, Env, FeedItem as ConsoleItem, FeedPermission, FeedStep, FeedSteps, FeedText, SessionRow, SessionState as RowState } from './types';
 import { parseProject, parseProjects, parseStorage, type CreateData, type CreateQuery, type InspectData, type InspectQuery, type ScanData, type StorageInfo } from '../lib/projects';
@@ -29,7 +29,7 @@ import { paragraphsOf } from '../lib/markdown';
 import { diffOf, previewText, sec, stepResult, stepResultText, stepTarget, toolLabel } from '../lib/steps';
 import type { Token } from '../lib/markdown';
 
-type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'> & Partial<Pick<HubClient, 'state' | 'onState' | 'rights' | 'device' | 'features' | 'server' | 'models' | 'defaultModel' | 'profiles'>>;
+type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'> & Partial<Pick<HubClient, 'state' | 'onState' | 'rights' | 'device' | 'features' | 'server' | 'models' | 'defaultModel' | 'profiles' | 'harnesses'>>;
 
 /** Клон git может идти минутами — создание проекта ждёт дольше обычной команды (хаб даёт клону 10 минут). */
 export const PROJECT_CREATE_TIMEOUT_MS = 11 * 60_000;
@@ -249,6 +249,7 @@ function rowOf(s: SessionSummaryV2, env: Env): SessionRow {
     ...(s.profile !== undefined ? { profileId: s.profile } : {}),
     ...(s.permissionMode !== undefined ? { permissionMode: s.permissionMode } : {}),
     ...(s.effort !== undefined ? { effort: s.effort } : {}),
+    ...(s.harness !== undefined && s.harness !== 'claude' ? { harness: s.harness } : {}),
   };
 }
 
@@ -296,6 +297,8 @@ export class LiveSource {
   /** события браузера до подписки — отдаются первому onRb(rbId) */
   private readonly rbEarly = new Map<string, RbEvent[]>();
   private projectList: ProjectInfoFrame[] = [];
+  /** харнесы сервера после cmd:harness.probe (Э3-6); null — только из ack */
+  private harnessList: readonly HarnessInfo[] | null = null;
   private storage: StorageInfo | undefined;
   private notifyQueued = false;
   private loadedFlag = false;
@@ -353,6 +356,16 @@ export class LiveSource {
   get defaultModel(): string | undefined { return this.client.defaultModel; }
   /** Профили аккаунтов сервера (несколько аккаунтов): пусто — аккаунт один. */
   get profiles(): readonly ProfileInfo[] { return this.client.profiles ?? []; }
+  /** Харнесы сервера (Э3-6): из ack на hello или последнего probeHarnesses(); пусто — сервер их не отдал. */
+  get harnesses(): readonly HarnessInfo[] { return this.harnessList ?? this.client.harnesses ?? []; }
+  /** Спросить харнесы заново (cmd:harness.probe: версии бинарников на месте) — выбор в новой сессии; отказа — не ценой списка. */
+  async probeHarnesses(): Promise<readonly HarnessInfo[]> {
+    const r = await this.client.cmd({ type: 'cmd:harness.probe' });
+    const list = Array.isArray((r['data'] as { harnesses?: unknown } | undefined)?.harnesses) ? ((r['data'] as { harnesses: HarnessInfo[] }).harnesses) : [];
+    this.harnessList = list;
+    this.notify();
+    return list;
+  }
   /** Возможности сервера из ack на hello: `device.auth` — вход по ключу включён. */
   get features(): readonly string[] { return this.client.features ?? []; }
   /** Поколение соединения (растёт на каждом переподключении): подписки терминалов после обрыва — заново (attach). */
@@ -501,11 +514,15 @@ export class LiveSource {
   }
 
   private async load(): Promise<void> {
-    // проекты — не ценой списка сессий: отказ project.list (старый хаб, право) оставляет прошлый список проектов
-    const [sessions, projects] = await Promise.all([
+    // проекты — не ценой списка сессий: отказ project.list (старый хаб, право) оставляет прошлый список проектов;
+    // харнесы — только когда сервер объявил возможность (иначе старый хаб ответил бы UNSUPPORTED)
+    const [sessions, projects, harnesses] = await Promise.all([
       this.client.cmd({ type: 'cmd:session.list' }),
       this.client.cmd({ type: 'cmd:project.list' }).catch(() => null),
+      (this.client.features ?? []).includes('harness') ? this.client.cmd({ type: 'cmd:harness.probe' }).catch(() => null) : Promise.resolve(null),
     ]);
+    const hlist = harnesses ? ((harnesses as { data?: { harnesses?: unknown } }).data)?.harnesses : undefined;
+    if (Array.isArray(hlist)) this.harnessList = hlist as HarnessInfo[];
     // список — целиком с сервера: удалённые, пока связи не было, уходят
     const rows = new Map<string, SessionRow>();
     for (const s of (sessions['data'] as { sessions?: SessionSummaryV2[] } | undefined)?.sessions ?? []) rows.set(s.id, rowOf(s, this.env));
@@ -666,10 +683,25 @@ export class LiveSource {
         const toolName = String(f['toolName'] ?? '');
         const input = (f['input'] ?? {}) as Record<string, unknown>;
         const command = typeof input['command'] === 'string' ? input['command'] : typeof input['file_path'] === 'string' ? String(input['file_path']) : '';
+        const options = Array.isArray(f['options']) ? (f['options'] as unknown[]).map((o) => (typeof o === 'object' && o !== null ? o as Record<string, unknown> : {})).filter((o) => typeof o['id'] === 'string' && typeof o['label'] === 'string').map((o) => ({ id: String(o['id']), label: String(o['label']), ...(typeof o['description'] === 'string' ? { description: o['description'] } : {}) })) : undefined;
+        const diffs = Array.isArray(f['diffs']) ? (f['diffs'] as unknown[]).map((d) => (typeof d === 'object' && d !== null ? d as Record<string, unknown> : {})).filter((d) => typeof d['path'] === 'string' && typeof d['diff'] === 'string').map((d) => ({ path: String(d['path']), diff: String(d['diff']) })) : undefined;
+        const questions = Array.isArray(f['questions']) ? (f['questions'] as unknown[]).map((q) => (typeof q === 'object' && q !== null ? q as Record<string, unknown> : {})).filter((q) => typeof q['question'] === 'string').map((q) => ({
+          ...(typeof q['id'] === 'string' ? { id: String(q['id']) } : {}),
+          ...(typeof q['header'] === 'string' ? { header: String(q['header']) } : {}),
+          question: String(q['question']),
+          ...(Array.isArray(q['options']) ? { options: (q['options'] as unknown[]).map((o) => (typeof o === 'object' && o !== null ? o as Record<string, unknown> : {})).filter((o) => typeof o['label'] === 'string').map((o) => ({ label: String(o['label']), ...(typeof o['description'] === 'string' ? { description: o['description'] } : {}) })) } : {}),
+        })) : undefined;
+        // харнес (Э3-6): заголовок и варианты — от Codex / ACP-агента; у Claude — как раньше
+        const harnessKind = typeof f['kind'] === 'string' && f['kind'] !== 'tool' ? f['kind'] : undefined;
+        const header = typeof f['title'] === 'string' ? f['title'] : undefined;
         const card: PendingPermission = {
           kind: 'permission', requestId,
-          title: toolName === 'Edit' || toolName === 'Write' ? 'Разрешить правку?' : 'Разрешить команду?',
-          tag: toolName, when: '', command: command || JSON.stringify(input).slice(0, 200), why: '', at: typeof f['ts'] === 'number' ? f['ts'] : Date.now(),
+          title: questions ? 'Вопрос агента' : harnessKind === 'file_change' || toolName === 'Edit' || toolName === 'Write' ? 'Разрешить правку?' : harnessKind === 'network' ? 'Разрешить доступ в сеть?' : 'Разрешить команду?',
+          tag: toolName, when: '', command: command || JSON.stringify(input).slice(0, 200), why: header ?? '', at: typeof f['ts'] === 'number' ? f['ts'] : Date.now(),
+          ...(harnessKind !== undefined ? { harnessKind } : {}), ...(header !== undefined ? { header } : {}),
+          ...(options !== undefined && options.length > 0 ? { options } : {}),
+          ...(diffs !== undefined && diffs.length > 0 ? { diffs } : {}), ...(questions !== undefined && questions.length > 0 ? { questions } : {}),
+          ...(typeof f['timeoutMs'] === 'number' ? { timeoutMs: f['timeoutMs'] } : {}),
         };
         const map = this.cards.get(sessionId) ?? new Map<string, PendingPermission>();
         map.set(requestId, card);
@@ -881,8 +913,9 @@ export class LiveSource {
     const clientTag = `w${Date.now().toString(36)}-${(++this.sending).toString(36)}`;
     return this.client.cmd({ type: 'cmd:message.send', sessionId, text, clientTag });
   }
-  respond(sessionId: string, requestId: string, behavior: 'allow' | 'deny'): Promise<ClientFrame> {
-    return this.client.cmd({ type: 'cmd:permission.respond', sessionId, requestId, behavior });
+  /** Ответ на карточку: Claude — allow/deny; харнес (Э3-6) — вариантом карточки (decision) и/или ответами на вопросы (answers). */
+  respond(sessionId: string, requestId: string, behavior: 'allow' | 'deny', decision?: string, answers?: Record<string, string>): Promise<ClientFrame> {
+    return this.client.cmd({ type: 'cmd:permission.respond', sessionId, requestId, behavior, ...(decision !== undefined ? { decision } : {}), ...(answers !== undefined ? { answers } : {}) });
   }
   interrupt(sessionId: string): Promise<ClientFrame> { return this.client.cmd({ type: 'cmd:interrupt', sessionId }); }
   wake(sessionId: string): Promise<ClientFrame> { return this.client.cmd({ type: 'cmd:session.wake', sessionId }); }
@@ -891,10 +924,11 @@ export class LiveSource {
   stop(sessionId: string): Promise<ClientFrame> { return this.client.cmd({ type: 'cmd:session.stop', sessionId }); }
 
   /** Новая сессия: завести, открыть, первая реплика уходит ей. projectId — в проекте (хаб подставит папку и дефолты проекта). */
-  async create(text: string, o: { cwd?: string; model?: string; profile?: string; name?: string; permissionMode?: string; projectId?: string } = {}): Promise<{ sessionId: string }> {
+  async create(text: string, o: { cwd?: string; model?: string; profile?: string; name?: string; permissionMode?: string; projectId?: string; harness?: string } = {}): Promise<{ sessionId: string }> {
     const r = await this.client.cmd({
       type: 'cmd:session.new',
       ...(o.projectId !== undefined ? { projectId: o.projectId } : {}),
+      ...(o.harness !== undefined ? { harness: o.harness } : {}),
       ...(o.cwd !== undefined ? { cwd: o.cwd } : {}),
       ...(o.model !== undefined ? { model: o.model } : {}),
       ...(o.profile !== undefined ? { profile: o.profile } : {}),

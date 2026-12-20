@@ -1,4 +1,9 @@
 // Хост движков как отдельный процесс (срез 1, шаг 6): держит Claude Code, реестр сессий на диске, канал для хаба.
+// Харнесы codex / ACP (Э3-6): PERIMETER_CODEX_BIN, PERIMETER_GEMINI_BIN — бинари («node путь/к/поддельному.mjs» для стенда),
+// иначе codex — пакет @openai/codex-<os>-<arch> из зависимостей или codex из PATH, gemini — из PATH. Папка Codex аккаунта
+// (CODEX_HOME: config.toml, auth.json, нити) — <данные>/codex/<профиль> (без профиля — default), если профиль не задал
+// CODEX_HOME своим env. Свои ACP-агенты — <данные>/harness.json (PERIMETER_HARNESS_FILE): {version:1, agents:[{id,name,command,env}]}.
+// stderr процессов харнесов — в журнал с префиксом [codex] / [gemini] / [acp].
 // Запуск: npx tsx packages/engine-host/scripts/host-main.ts
 //   PERIMETER_DATA            папка данных (по умолчанию ~/.perimeter-v2)
 //   PERIMETER_HOST_PORT       порт канала для хаба (по умолчанию 8791; слушает только 127.0.0.1)
@@ -19,11 +24,12 @@
 // умолчанию 30 мин) — читает panels/rbrowser.ts. Профиль: PERIMETER_RB_PROFILE (постоянный: входы/куки переживают
 // закрытие; по умолчанию <данные>/rb-profile — профиль беты ~/.perimeter/rb-profile не трогается), «temp» — временный.
 // Установщик v2 ставит chromium и xvfb (status: packages_missing). Юнит DISPLAY не пишет: Xvfb поднимает сам хост.
+import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { ensureHostToken } from '@perimeter/engine';
+import { ensureHostToken, type HarnessRuntime, type HarnessRuntimes } from '@perimeter/engine';
 import { scanTakenMessages, sdkFactory, transcriptPath, type SdkSessionOptions, type TakenMessage } from '@perimeter/engine';
-import { FileSeedStore, ProfileEnvs, RemoteBrowserManager, TerminalManager, chromiumLauncher, findChromium, freeBytes, loginShellOf, sessionWeight, startEngineHost, sweepTmpProfiles, type SessionDriver, type SessionSeed } from '../src/index.js';
+import { AcpAgentFile, AcpRuntimes, CodexRuntimes, FileSeedStore, HarnessRegistry, ProfileEnvs, RemoteBrowserManager, TerminalManager, chromiumLauncher, findChromium, freeBytes, loginShellOf, sessionWeight, startEngineHost, sweepTmpProfiles, type SessionDriver, type SessionSeed } from '../src/index.js';
 
 const env = process.env;
 const dataDir = env['PERIMETER_DATA'] ?? join(homedir(), '.perimeter-v2');
@@ -61,6 +67,26 @@ const launch = (seed: SessionSeed, resume: boolean): SdkSessionOptions => ({
   ...(resume && seed.claudeSessionId !== undefined ? { resume: seed.claudeSessionId } : {}),
   env: envOf(seed),
 });
+
+/**
+ * Харнесы codex / ACP (Э3-6): реестр — claude/codex/gemini по переменным PERIMETER_*_BIN плюс свои агенты acp:<id> из
+ * harness.json (перечитывается по mtime — правка файла не требует рестарта); рантаймы — по одному процессу на аккаунт:
+ * Codex на CODEX_HOME аккаунта (<данные>/codex/<профиль>, папка создаётся), ACP-агенты — с окружением аккаунта.
+ */
+const agentsFile = new AcpAgentFile(env['PERIMETER_HARNESS_FILE'] ?? join(dataDir, 'harness.json'), (l) => console.log(l));
+const harnesses = new HarnessRegistry({ env, agents: () => agentsFile.load() });
+const harnessLog = (tag: string) => (line: string): void => console.log(`[${tag}] ${line}`);
+const codexHomeOf = (profile: string | undefined): string => {
+  const home = profiles.envFor(profile)?.['CODEX_HOME'] ?? join(dataDir, 'codex', profile ?? 'default');
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  return home;
+};
+const codexRuntimes = new CodexRuntimes({ codexHome: codexHomeOf, onStderr: harnessLog('codex') });
+const acpRuntimes = new AcpRuntimes({ env: (profile) => profiles.envFor(profile), onStderr: harnessLog('acp'), agents: () => agentsFile.load() });
+const runtimes: HarnessRuntimes = {
+  get: (harness, profile): HarnessRuntime | undefined => codexRuntimes.get(harness, profile) ?? acpRuntimes.get(harness, profile),
+  stop: async () => { await codexRuntimes.stop(); await acpRuntimes.stop(); },
+};
 
 /** Очередь реплик сверяется с транскриптом Claude Code (как в бете): файл — по папке сессии и её claudeSessionId. */
 let driverRef: SessionDriver | undefined;
@@ -105,6 +131,8 @@ const { host, driver, url } = await startEngineHost({
     terminals,
     // удалённый браузер (Э3-3): Chromium на машине хоста; возможность `rb` объявится, когда браузер найден (findChromium)
     rbrowser,
+    // харнесы codex / ACP (Э3-6): реестр (probe, судья session.new { harness }) и рантаймы на аккаунт
+    harnesses, runtimes,
   },
 });
 driverRef = driver;
@@ -112,6 +140,7 @@ const restored = driver.load();
 console.log(`[host] канал ${url} · данные ${dataDir} · сессий в реестре ${restored}`);
 const chromium = findChromium();
 console.log(chromium ? `[host] браузер: ${chromium} · профиль ${rbProfile === 'temp' ? 'временный' : rbProfile}` : '[host] браузер: Chromium не найден (поставьте chromium и xvfb или укажите PERIMETER_CHROMIUM) — удалённый браузер недоступен');
+console.log(`[host] харнесы: ${harnesses.list().map((h) => `${h.name}${h.installed ? '' : ' (не установлен)'}`).join(' · ')}; свои ACP-агенты — ${agentsFile.load().length} (${env['PERIMETER_HARNESS_FILE'] ?? join(dataDir, 'harness.json')})`);
 
 let stopping = false;
 const stop = async (signal: string) => {

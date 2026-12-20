@@ -134,16 +134,61 @@ function useWaitSeconds(at: number | undefined, fallback: string): string {
 
 function PermissionCard({ item, resolve }: { item: FeedPermission; resolve: FeedConsole['resolvePermission'] }) {
   const when = useWaitSeconds(item.at, item.when);
+  // харнес (Э3-6): варианты — от Codex / ACP-агента (Разрешить · До конца сессии · Отклонить), вопрос — выбором и своим ответом;
+  // у Claude — прежние три кнопки
+  const options = item.options ?? [];
+  const [other, setOther] = useState('');
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const question = item.questions?.[0];
+  const answerQuestion = (): void => {
+    const answers: Record<string, string> = {};
+    for (const q of item.questions ?? []) {
+      const k = q.id ?? q.question;
+      const own = q.id !== undefined && q.id === question?.id ? other.trim() : '';
+      answers[k] = own || picked[k] || '';
+    }
+    resolve(item, 'answered', answers);
+  };
   return (
-    <div className="perm" role="alertdialog" aria-label={item.title}>
+    <div className="perm" role="alertdialog" aria-label={item.title} data-harness={item.harnessKind ?? undefined}>
       <div className="ph"><Icon n="warn" />{item.title}<span className="tag">{item.tag}</span><span className="when">{when}</span></div>
-      <pre className="cmd"><b>$ </b>{item.command}</pre>
+      {item.diffs && item.diffs.length > 0 && (
+        <pre className="cmd perm-diff" data-live="perm-diff">{item.diffs.map((d) => `${d.path}\n${d.diff.length > 2400 ? `${d.diff.slice(0, 2400)}\n…` : d.diff}`).join('\n\n')}</pre>
+      )}
+      {!item.diffs && <pre className="cmd"><b>$ </b>{item.command}</pre>}
       <p className="why">{item.why}</p>
-      <div className="pa">
-        <Btn primary onClick={() => resolve(item, 'allow')}>Разрешить</Btn>
-        <Btn onClick={() => resolve(item, 'deny')}>Отклонить</Btn>
-        <Btn ghost onClick={() => resolve(item, 'always')}>Дальше не спрашивать</Btn>
-      </div>
+      {question && (
+        <div className="perm-q" data-live="perm-question">
+          {item.questions!.map((q) => (
+            <div key={q.id ?? q.question} className="perm-q-item">
+              {q.header && <div className="qh">{q.header}</div>}
+              <div className="qt">{q.question}</div>
+              <div className="qa">
+                {(q.options ?? []).map((o) => (
+                  <button key={o.label} type="button" className={cx('qopt', picked[q.id ?? q.question] === o.label && 'on')} onClick={() => setPicked((p) => ({ ...p, [q.id ?? q.question]: o.label }))} title={o.description}>{o.label}</button>
+                ))}
+              </div>
+            </div>
+          ))}
+          {question.id !== undefined && (
+            <label className="perm-other"><span className="dim">Свой ответ</span><input value={other} onChange={(e) => setOther(e.target.value)} placeholder="если ни один вариант не подходит" aria-label="Свой ответ" /></label>
+          )}
+          <div className="pa"><Btn primary onClick={answerQuestion}>Ответить</Btn></div>
+        </div>
+      )}
+      {!question && (options.length > 0 ? (
+        <div className="pa">
+          {options.map((o, i) => (
+            <Btn key={o.id} primary={i === 0} ghost={i > 1} title={o.description} onClick={() => resolve(item, o.id)}>{o.label}</Btn>
+          ))}
+        </div>
+      ) : (
+        <div className="pa">
+          <Btn primary onClick={() => resolve(item, 'allow')}>Разрешить</Btn>
+          <Btn onClick={() => resolve(item, 'deny')}>Отклонить</Btn>
+          <Btn ghost onClick={() => resolve(item, 'always')}>Дальше не спрашивать</Btn>
+        </div>
+      ))}
     </div>
   );
 }

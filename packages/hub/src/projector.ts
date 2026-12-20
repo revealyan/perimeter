@@ -57,8 +57,9 @@ export function toolKind(name: string): ToolKind | undefined {
   if (name.startsWith('mcp__')) return 'mcp';
   if (/^(AskUserQuestion|ask_user_question|question)$/i.test(name)) return 'question';
   if (/^(Task|Agent|delegate|spawn_agent|subagent)$/i.test(name)) return 'delegate';
-  if (/^(Bash|BashOutput|KillShell|PowerShell|Shell|execute_command|run_shell_command|shell_command|terminal)$/i.test(name)) return 'command';
-  if (/^(Edit|MultiEdit|Write|NotebookEdit|apply_patch|str_replace_based_edit_tool|create_file|edit_file|write_file|replace_in_file)$/i.test(name)) return 'file_change';
+  // shell — Codex (commandExecution), run_shell_command — Gemini; прочие имена чужих агентов попадут общим «tool»
+  if (/^(Bash|BashOutput|KillShell|PowerShell|Shell|shell|execute_command|run_shell_command|shell_command|terminal|local_shell)$/i.test(name)) return 'command';
+  if (/^(Edit|MultiEdit|Write|NotebookEdit|apply_patch|str_replace_based_edit_tool|create_file|edit_file|write_file|replace_in_file|replace)$/i.test(name)) return 'file_change';
   if (/^(WebFetch|WebSearch|web_fetch|web_search|fetch|search)$/i.test(name)) return 'network';
   return undefined;
 }
@@ -66,14 +67,20 @@ export function toolKind(name: string): ToolKind | undefined {
 /** Человекочитаемое: команда или путь файла; нет — имя инструмента. */
 export function cardTitle(name: string, input: unknown): string {
   const i = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {};
-  const raw = typeof i['command'] === 'string' ? i['command'] : typeof i['file_path'] === 'string' ? i['file_path'] : typeof i['path'] === 'string' ? i['path'] : undefined;
+  // правка Codex apply_patch: путь — в первом изменении (changes[].path)
+  const change = Array.isArray(i['changes']) ? (i['changes'][0] as Record<string, unknown> | undefined) : undefined;
+  const raw = typeof i['command'] === 'string' ? i['command']
+    : typeof i['file_path'] === 'string' ? i['file_path']
+    : typeof i['path'] === 'string' ? i['path']
+    : typeof change?.['path'] === 'string' ? change['path'] : undefined;
   if (raw === undefined || raw === '') return name.slice(0, 400);
   const first = (raw.split('\n')[0] ?? raw).trim();
   return first.length > 120 ? `${first.slice(0, 120)}…` : first;
 }
 const titleOf = (name: string, input: unknown): string | undefined => {
   const i = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {};
-  return typeof i['command'] === 'string' || typeof i['file_path'] === 'string' || typeof i['path'] === 'string' ? cardTitle(name, input) : undefined;
+  const change = Array.isArray(i['changes']) ? (i['changes'][0] as Record<string, unknown> | undefined) : undefined;
+  return typeof i['command'] === 'string' || typeof i['file_path'] === 'string' || typeof i['path'] === 'string' || typeof change?.['path'] === 'string' ? cardTitle(name, input) : undefined;
 };
 
 /**
@@ -185,7 +192,8 @@ export class Projector {
       case 'event:permission.result': {
         const toolName = this.requestTools.get(e.requestId);
         this.requestTools.delete(e.requestId);
-        return this.put({ id: hint?.id ?? `b${e.seq}`, v: hint?.v ?? 1, seq: e.seq, ts: e.ts, kind: 'permission', data: { behavior: e.behavior, ...(toolName ? { toolName } : {}), ...(e.reason ? clip(e.reason) : {}) } }, { signal: true });
+        // reason — строкой (clip даёт {text, truncated?}: до Э3-6 в элемент попадал объект, и элемент не проходил схему)
+        return this.put({ id: hint?.id ?? `b${e.seq}`, v: hint?.v ?? 1, seq: e.seq, ts: e.ts, kind: 'permission', data: { behavior: e.behavior, ...(toolName ? { toolName } : {}), ...(e.reason ? { reason: clip(e.reason).text } : {}) } }, { signal: true });
       }
       case 'event:subagent.start':
         this.subagents.set(e.parentToolUseId, hint?.id ?? `b${e.seq}`);

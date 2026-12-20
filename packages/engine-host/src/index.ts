@@ -1,7 +1,7 @@
 // Хост движков: движки сессий — здесь, сеть и журнал — в @perimeter/hub. Канал — protocol/host-link.ts.
 export { EngineHost, type EngineHostOptions, type EngineDriver, type HostSession, type CommandResult } from './host.js';
 export { SessionOutbox, type OutboxOptions } from './outbox.js';
-export { SessionDriver, startEngineHost, PANELS_FEATURE, RB_FEATURE, type SessionDriverOptions, type SessionSeed, type EngineQueryFactory, type ImportSpec } from './driver.js';
+export { SessionDriver, startEngineHost, PANELS_FEATURE, RB_FEATURE, HARNESS_FEATURE, harnessInstallHint, type SessionDriverOptions, type SessionSeed, type EngineQueryFactory, type ImportSpec, type HarnessRegistryLike } from './driver.js';
 export { FileSeedStore, normalizeSeed, type SeedStore } from './registry.js';
 export { pickForEviction, evictUntilFree, type WarmthOptions, type WarmthCandidate } from './warmth.js';
 export { rssOfPid, pidOfSession, sessionWeight, freeBytes } from './weight.js';
@@ -14,3 +14,5 @@ export { PanelService, PanelError, ClientSink, PANEL_CMD_TYPES, machineStats, fr
 export { TerminalManager, loadNodePty, resolveShell, loginShellOf, killTree, LineDiscipline, TextRing, spawnProcAuto, type TermSubscriber, type TermInfo, type TerminalManagerOptions, type TermMode, type TermBackendPref } from './panels/terminal.js';
 // удалённый браузер (этап 3, Э3-3) — копия беты: Chromium на машине хоста (Xvfb / headless), CDP-ретрансляция, кадры JPEG
 export { RemoteBrowserManager, chromiumLauncher, findChromium, sweepTmpProfiles, displayMode, normalizeUrl, type RbSubscriber, type RbInfo, type RemoteBrowserOptions, type BrowserLauncher, type LaunchedBrowser } from './panels/rbrowser.js';
+// харнесы codex / ACP (этап 3, Э3-6) — копия беты + свои ACP-агенты из <данные>/harness.json; движок на рантайме выбирает SessionDriver по seed.harness
+export { HarnessRegistry, CodexRuntimes, AcpRuntimes, AcpAgentFile, resolveCodexBin, resolveGeminiBin, splitCmd, capsOf, harnessName, type AcpAgentSpec } from './harness/index.js';

@@ -284,6 +284,8 @@ const questionOption = z.object({
   preview: z.string().optional(),
 });
 const question = z.object({
+  /** id вопроса у харнеса (Codex requestUserInput): с ним уходят ответы cmd:permission.respond.answers; у Claude нет */
+  id: z.string().min(1).max(80).optional(),
   question: z.string(),
   header: z.string(),
   options: z.array(questionOption).min(1),
@@ -612,6 +614,10 @@ export const cmdPermissionRespond = cmdBase.extend({
   updatedInput: z.unknown().optional(),
   /** «всегда разрешать»: правило, добавляемое к сессии (SDK updatedPermissions) */
   updatedPermissions: z.unknown().optional(),
+  /** харнес (Э3-6): id выбранного варианта из options карточки; с ним behavior — только для ленты (allow — вариант разрешающий) */
+  decision: z.string().min(1).max(80).optional(),
+  /** харнес: ответы на вопросы карточки (requestUserInput Codex): id вопроса → текст */
+  answers: z.record(z.string(), z.string()).optional(),
 });
 
 export const cmdSessionRename = cmdBase.extend({
@@ -957,12 +963,23 @@ export const eventMessageUser = eventBase.extend({
   isError: z.boolean().optional(),
 });
 
+/** Вариант ответа на карточку от харнеса (Codex: accept / acceptForSession / decline; ACP: allow_once…): id уходит обратно в cmd:permission.respond.decision. */
+export const permissionOptionSchema = z.object({ id: z.string().min(1).max(80), label: z.string().min(1).max(200), description: z.string().max(400).optional() });
+/** Добавки карточки харнесов (docs/design/harness.md §7; Э3-6): чем спросил Codex / ACP-агент — вариантами, а не «разрешить / отклонить». */
+export const permissionKindSchema = z.enum(['tool', 'command', 'file_change', 'network', 'mcp', 'question', 'delegate']);
+/** Правка в карточке: путь и готовый диф (unified) — окно режет на хунки само или показывает как есть. */
+export const permissionDiffSchema = z.object({ path: z.string().min(1).max(1024), diff: z.string().max(256 * 1024) });
 export const eventPermissionRequest = eventBase.extend({
   type: z.literal('event:permission.request'),
   requestId: z.string().min(1),
   toolName: z.string(),
   input: z.unknown(),
   questions: z.array(question).optional(), // AskUserQuestion
+  kind: permissionKindSchema.optional(),          // харнес (Э3-6): чем спросил
+  title: z.string().max(400).optional(),          // заголовок от харнеса (Codex: reason)
+  options: z.array(permissionOptionSchema).max(20).optional(), // варианты ответа харнеса; нет — «разрешить / отклонить»
+  diffs: z.array(permissionDiffSchema).max(50).optional(),     // правки к одобрению (fileChange Codex, content.diff ACP)
+  timeoutMs: z.number().int().nonnegative().optional(),        // сколько агент ждёт ответа (Codex autoResolutionMs)
 });
 
 export const eventPermissionResult = eventBase.extend({

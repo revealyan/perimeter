@@ -402,3 +402,16 @@ html[data-wall="flat"] .win{background:var(--wall)}
 .perr{margin:0 0 8px;padding:8px 10px;border-radius:10px;border:1px solid rgba(255,69,58,.35);background:rgba(255,69,58,.08);font-size:13.5px;color:var(--fg2);line-height:1.4}
 .pcompact{margin:0 0 8px}
 .pme .qtag{margin:4px 0 0}
+
+/* ─── Харнесы (Э3-6): выбор в новой сессии, пометка в шапке, карточки с вариантами Codex / ACP ─── */
+.harness-tag{cursor:default;font-size:13px;color:var(--dim)}
+.perm .perm-diff{white-space:pre;overflow:auto;max-height:260px;text-overflow:clip}
+.perm .perm-q{display:flex;flex-direction:column;gap:10px;margin:0 0 12px}
+.perm .perm-q-item .qh{font-size:13px;color:var(--dim)}
+.perm .perm-q-item .qt{font-size:14.5px;margin:2px 0 8px}
+.perm .perm-q-item .qa{display:flex;flex-wrap:wrap;gap:8px}
+.perm .qopt{padding:7px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--fg);font:inherit;font-size:13.5px;cursor:pointer}
+.perm .qopt.on{border-color:var(--accent);color:var(--accent)}
+.perm .perm-other{display:flex;flex-direction:column;gap:4px;font-size:13px}
+.perm .perm-other input{padding:8px 11px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--fg);font:inherit}
+.pcbar select.live-harness{max-width:38%}

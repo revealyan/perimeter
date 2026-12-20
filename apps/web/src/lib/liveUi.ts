@@ -1,7 +1,7 @@
 // Живой режим (данные хаба, не подставные): что показывать честно, чего в хабе ещё нет.
 import { SECTIONS, type SectionId } from '../data/mock';
 import type { AccessState } from '../data/live';
-import type { ModelInfo, ProfileInfo } from '../lib/client';
+import type { HarnessInfo, ModelInfo, ProfileInfo } from '../lib/client';
 
 /** Разделы настроек с настоящими данными (остальные пока подставные — в живом режиме скрыты). */
 export const LIVE_SECTIONS: readonly SectionId[] = ['general', 'appearance', 'access', 'projects'];
@@ -81,4 +81,19 @@ export function modelChoices(o: { models?: readonly ModelInfo[]; defaultModel?: 
     for (const m of list) push(p.name, m, m.id === p.model, ` · ${p.displayName ?? p.name}`);
   }
   return out;
+}
+
+// ─── Харнесы (Э3-6): выбор для новой сессии и пометки в строках ───
+/** Возможность сервера: харнесы codex / ACP в хосте движков (cmd:harness.probe, cmd:session.new { harness }). */
+export const HARNESS_FEATURE = 'harness';
+
+/** Что предложить для новой сессии: установленные харнесы сервера в его порядке (Claude первым); не установленные — тоже, с пометкой (выбрать нельзя). */
+export function harnessChoices(harnesses: readonly HarnessInfo[]): Array<{ id: string; label: string; installed: boolean; version?: string; detail?: string }> {
+  return harnesses.map((h) => ({ id: h.id, label: h.name, installed: h.installed, ...(h.version ? { version: h.version } : {}), ...(h.detail ? { detail: h.detail } : {}) }));
+}
+
+/** Имя харнеса по id для подписей: Claude — пусто (пометки нет), незнакомый — как есть. */
+export function harnessLabel(id: string | null | undefined, harnesses: readonly HarnessInfo[]): string {
+  if (!id || id === 'claude') return '';
+  return harnesses.find((h) => h.id === id)?.name ?? (id.startsWith('acp:') ? id.slice(4) : id);
 }
