@@ -36,6 +36,8 @@ export function normalizeSeed(raw: unknown): SessionSeed | null {
   const effort = str(r['effort']);
   const movedTo = str(r['movedTo']);
   const movedFrom = str(r['movedFrom']);
+  const parentSessionId = str(r['parentSessionId']);
+  const agentOf = str(r['agentOf']);
   return {
     id,
     cwd,
@@ -46,6 +48,11 @@ export function normalizeSeed(raw: unknown): SessionSeed | null {
     ...(profile !== undefined ? { profile } : {}),
     ...(projectId !== undefined ? { projectId } : {}),
     ...(effort !== undefined ? { effort: effort as EffortLevel } : {}),
+    // воркер делегирования (ЭП-1): родитель и инструмент, которым порождён, — переживают рестарт хоста, иначе после
+    // рестарта он стал бы «родителем» и получил инструмент делегирования (глубина перестала бы быть 1)
+    ...(parentSessionId !== undefined && UUID.test(parentSessionId) ? { parentSessionId } : {}),
+    ...(agentOf !== undefined ? { agentOf } : {}),
+    ...(r['editable'] === true ? { editable: true } : {}),
     // перенос между серверами: пометки «переехала → …» (архив) и «приехала из …» переживают рестарт хоста
     ...(r['archived'] === true ? { archived: true } : {}),
     ...(movedTo !== undefined ? { movedTo } : {}),

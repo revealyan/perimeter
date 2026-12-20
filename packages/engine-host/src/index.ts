@@ -1,11 +1,18 @@
 // Хост движков: движки сессий — здесь, сеть и журнал — в @perimeter/hub. Канал — protocol/host-link.ts.
 export { EngineHost, type EngineHostOptions, type EngineDriver, type HostSession, type CommandResult } from './host.js';
 export { SessionOutbox, type OutboxOptions } from './outbox.js';
-export { SessionDriver, startEngineHost, PANELS_FEATURE, RB_FEATURE, HARNESS_FEATURE, harnessInstallHint, type SessionDriverOptions, type SessionSeed, type EngineQueryFactory, type ImportSpec, type HarnessRegistryLike } from './driver.js';
+export { SessionDriver, startEngineHost, PANELS_FEATURE, RB_FEATURE, HARNESS_FEATURE, harnessInstallHint, type SessionDriverOptions, type SessionSeed, type EngineQueryFactory, type ImportSpec, type HarnessRegistryLike, type LaunchExtras, type DelegateOptions, type ProfileSource } from './driver.js';
 export { FileSeedStore, normalizeSeed, type SeedStore } from './registry.js';
 export { pickForEviction, evictUntilFree, type WarmthOptions, type WarmthCandidate } from './warmth.js';
 export { rssOfPid, pidOfSession, sessionWeight, freeBytes } from './weight.js';
-export { ProfileEnvs, parseEnvFile } from './profiles.js';
+export { ProfileEnvs, parseEnvFile, parseProfiles, type ProfileView, type DelegateProfiles } from './profiles.js';
+// делегирование (этап 3.5, ЭП-1) — копия механики беты (supervisor/src/delegate.ts), адаптированная к драйверу: инструмент
+// delegate_to_agent родителю, воркер — сессия с parentSessionId/agentOf, worktree в git / read-only вне git, итог — родителю
+export {
+  DelegatePrefsStore, delegateRun, delegateValidate, delegateTool, createDelegateServerConfig, makeWorktree, worktreeChanges, waitChildResult, matchAccount, toolDescription,
+  delegateArgsSchema, DELEGATE_TOOL, DELEGATE_SERVER, DELEGATE_ENV, DELEGATE_MODES, DELEGATE_WAIT_MS, DELEGATE_WATCH_MS,
+  type DelegateDeps, type DelegateHost, type DelegateCaller, type DelegateArgs, type ChildOutcome, type WorktreeInfo,
+} from './delegate.js';
 export { Refusal } from './refusal.js';
 export { Transfers, sha256File, type TransfersOptions } from './transfer.js';
 export { realGit, gitTail, GIT_INFO_TIMEOUT_MS, type GitRunner, type GitResult } from './git.js';

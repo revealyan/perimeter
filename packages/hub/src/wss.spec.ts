@@ -223,6 +223,36 @@ describe('транспорт хаба: рукопожатие и уровни', 
     expect(await p.cmd({ type: 'cmd:ping' })).toMatchObject({ ok: true });
   });
 
+  it('воркер делегирования (ЭП-1): parentSessionId/agentOf — в hello и session.created уровня 1 (вложенная строка сайдбара старого окна) и в created/list уровня 2: зеркало слов хоста не режет', async () => {
+    const st = await stand();
+    const parent = st.registry.add({ name: 'главная' });
+    const old = await peer(st);
+    await old.hello();
+    const p = await peer(st);
+    await p.hello({ proto: 2 });
+    // хост завёл воркера: запись m → session.created обоим уровням
+    const workerId = st.registry.add({ name: 'ремонт', agentOf: 'delegate_to_agent', parentSessionId: parent });
+    const worker = st.registry.summary(workerId)!;
+    st.server.hub.sessionChanged({ ...worker, queue: [] }, undefined);
+    await old.until((f) => f['type'] === 'event:session.created' && (f['session'] as { id: string }).id === worker.id, 'created уровня 1');
+    await p.until((f) => f['type'] === 'event:session.created' && (f['session'] as { id: string }).id === worker.id, 'created уровня 2');
+    for (const peer2 of [old, p]) {
+      const made = peer2.of('event:session.created').find((f) => (f['session'] as { id: string }).id === worker.id)!['session'] as Record<string, unknown>;
+      expect(made).toMatchObject({ id: worker.id, name: 'ремонт', parentSessionId: parent, agentOf: 'delegate_to_agent' });
+    }
+    const list = (await p.cmd({ type: 'cmd:session.list' }))['data'] as { sessions: Array<Record<string, unknown>> };
+    expect(list.sessions.find((s) => s['id'] === worker.id)).toMatchObject({ parentSessionId: parent, agentOf: 'delegate_to_agent' });
+    // опоздавший клиент уровня 1 — воркер в hello с теми же полями
+    const late = await peer(st);
+    await late.hello();
+    expect((late.frames[0]!['sessions'] as Array<Record<string, unknown>>).find((s) => s['id'] === worker.id)).toMatchObject({ parentSessionId: parent, agentOf: 'delegate_to_agent' });
+    // изменение сведений воркера (имя) — updated уровня 2 с теми же полями
+    st.server.hub.sessionChanged({ ...worker, name: 'ревизор', queue: [] }, { ...worker, queue: [] });
+    await p.until((f) => f['type'] === 'event:session.updated' && (f['session'] as { id: string }).id === worker.id, 'updated уровня 2');
+    const renamed = p.of('event:session.updated').find((f) => (f['session'] as { id: string }).id === workerId)!['session'] as Record<string, unknown>;
+    expect(renamed).toMatchObject({ name: 'ревизор', parentSessionId: parent, agentOf: 'delegate_to_agent' });
+  });
+
   it('модели аккаунта сервера: с файлом — в ack на hello (models, defaultModel) и возможность models; без файла — ничего этого нет', async () => {
     const st = await stand({ models: { models: [{ id: 'glm-5.4', label: 'GLM-5.4' }, { id: 'glm-4.6' }], defaultModel: 'glm-5.4' } });
     const p = await peer(st);
@@ -759,6 +789,7 @@ describe('доступ, лимиты, ошибки', () => {
     expect(p.closeInfo).toBeNull();
     expect(await p.cmd({ type: 'cmd:ping' })).toMatchObject({ ok: true });
   });
+
 });
 
 describe('очередь на проводе', () => {

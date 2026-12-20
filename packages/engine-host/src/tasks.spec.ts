@@ -49,6 +49,19 @@ describe('claudeLaunch: как host-main поднимает Claude Code сесс
     expect(Object.keys(launch({ id: 's2', cwd: '/proj' }, false)).sort()).toEqual(['allowedTools', 'cwd', 'env']);
   });
 
+  it('делегирование (ЭП-1): третий аргумент launch — mcpServers родителю и readonly воркеру без ветки попадают в Options фабрики; без extra — полей нет', () => {
+    const launch = claudeLaunch(deps);
+    const server = { type: 'sdk' as const, name: 'perimeter', instance: {} };
+    const parent = launch({ id: 's1', cwd: '/proj' }, false, { mcpServers: { perimeter: server as never } });
+    expect(parent.mcpServers).toEqual({ perimeter: server });
+    expect('readonly' in parent).toBe(false);
+    const worker = launch({ id: 's2', cwd: '/proj', parentSessionId: 's1', claudeSessionId: 'n' }, true, { readonly: true });
+    expect(worker).toMatchObject({ readonly: true, resume: 'n' });
+    expect('mcpServers' in worker).toBe(false);
+    expect(launch({ id: 's3', cwd: '/proj' }, false, {})).toEqual({ cwd: '/proj', env: { ACCOUNT: 'a', PROFILE: 'base' }, allowedTools: [...TASK_TOOLS] });
+    expect(launch({ id: 's4', cwd: '/proj' }, false, undefined)).toEqual({ cwd: '/proj', env: { ACCOUNT: 'a', PROFILE: 'base' }, allowedTools: [...TASK_TOOLS] });
+  });
+
   it('PERIMETER_TASKS=0 в окружении хоста — Claude-сессии без инструментов задач (новые и возрождённые)', () => {
     const launch = claudeLaunch({ ...deps, env: { PERIMETER_TASKS: '0' } });
     expect(launch({ id: 's1', cwd: '/proj' }, false)).toEqual({ cwd: '/proj', env: { ACCOUNT: 'a', PROFILE: 'base' } });

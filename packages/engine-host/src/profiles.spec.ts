@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { parseEnvFile, ProfileEnvs } from './profiles.js';
+import { parseEnvFile, parseProfiles, ProfileEnvs } from './profiles.js';
 
 const dirs: string[] = [];
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'pm-profiles-')); dirs.push(d); return d; };
@@ -35,5 +35,32 @@ describe('ProfileEnvs', () => {
     expect(p.envFor('two')).toEqual({ A: '1' });
     // без реестра — профилей нет
     expect(new ProfileEnvs({}).envFor('zai')).toBeUndefined();
+  });
+
+  it('записи профилей (ЭП-1): displayName, модель и тумблер delegate: false читаются из реестра, перечитываются без рестарта; делегирование по умолчанию включено всем', () => {
+    expect(parseProfiles({ profiles: [{ name: 'yan', displayName: 'Ян ', model: '' }, { name: 'zai', displayName: 'z.ai · GLM', model: 'glm-5.3[1m]', delegate: false }, { name: 'yan', displayName: 'дубль' }, { name: 'Bad Name' }, { name: 'x', delegate: 'no' }, null] })).toEqual([
+      { name: 'yan', displayName: 'Ян' },
+      { name: 'zai', displayName: 'z.ai · GLM', model: 'glm-5.3[1m]', delegate: false },
+      { name: 'x' },
+    ]);
+    expect(parseProfiles({ profiles: 'мимо' })).toEqual([]);
+    expect(parseProfiles(null)).toEqual([]);
+    const dir = tmp();
+    const data = join(dir, 'data');
+    mkdirSync(join(data, 'profiles'), { recursive: true });
+    writeFileSync(join(data, 'profiles.json'), JSON.stringify({ profiles: [{ name: 'yan' }, { name: 'kodex', delegate: false }] }));
+    const p = new ProfileEnvs({ registryFile: join(data, 'profiles.json'), dir: join(data, 'profiles') });
+    expect(p.views()).toEqual([{ name: 'yan' }, { name: 'kodex', delegate: false }]);
+    expect(p.list()).toEqual(['yan', 'kodex']);
+    expect(p.delegateAllowed('yan')).toBe(true);
+    expect(p.delegateAllowed('kodex')).toBe(false);
+    expect(p.delegateAllowed('nope')).toBe(true);
+    expect(p.delegateAllowed(undefined)).toBe(true); // аккаунт службы — без записи в реестре
+    // выключили yan руками, kodex включили — без рестарта
+    writeFileSync(join(data, 'profiles.json'), JSON.stringify({ profiles: [{ name: 'yan', delegate: false }, { name: 'kodex', delegate: true }] }));
+    expect(p.delegateAllowed('yan')).toBe(false);
+    expect(p.delegateAllowed('kodex')).toBe(true);
+    expect(p.envFor('kodex')).toBeUndefined(); // env по-прежнему отдельным файлом
+    expect(new ProfileEnvs({}).views()).toEqual([]);
   });
 });

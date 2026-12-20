@@ -13,8 +13,13 @@ import { resolveClaudeCli } from './claude-cli.js';
 import { outputTokensEnv } from './outputTokens.js';
 import { defaultLaunchSettingsDir, writeLaunchSettings } from './launchSettings.js';
 export { OUTPUT_TOKENS_VAR, outputTokensEnv } from './outputTokens.js';
-/** Имя встроенного MCP-сервера делегирования: ему фабрика выставляет режим разрешений явно (см. delegate.ts supervisor'а). */
+/** Имя встроенного MCP-сервера делегирования: ему фабрика выставляет режим разрешений явно (см. delegate.ts supervisor'а и engine-host). */
 export const DELEGATE_SERVER = 'perimeter';
+/**
+ * In-process MCP-сервер SDK (инструмент делегирования): единственная зависимость от SDK живёт здесь (АДР 002) —
+ * supervisor беты и хост v2 берут фабрику и типы отсюда, а не из пакета SDK напрямую.
+ */
+export { createSdkMcpServer, type McpServerConfig, type McpSdkServerConfigWithInstance, type SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 
 /** Наш ответ на карточку → контракт canUseTool SDK (общий для холодного пути и пула). */
 export function toSdkPermission(r: PermissionResult): SdkPermissionResult {

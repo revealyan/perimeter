@@ -7,8 +7,10 @@
 // профили — только env, флага нет — не вводим.
 // Как поднять Claude Code сессии (claudeLaunch) — здесь же, а не в скрипте host-main.ts: так подставная фабрика теста
 // и стенда проходит тот же путь, что настоящий хост, и видит allowedTools у Claude-сессии.
+// Делегирование (этап 3.5, ЭП-1): третий аргумент launch — LaunchExtras драйвера (driver.ts): родителю — MCP-сервер
+// инструмента delegate_to_agent (Options.mcpServers только этого query), воркеру без worktree — readonly.
 import type { SdkSessionOptions } from '@perimeter/engine';
-import type { SessionSeed } from './driver.js';
+import type { LaunchExtras, SessionSeed } from './driver.js';
 
 export const TASK_TOOLS = ['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'] as const;
 export const TASKS_ENV = 'PERIMETER_TASKS';
@@ -28,10 +30,12 @@ export interface ClaudeLaunchDeps {
 /**
  * Как поднять Claude Code сессии: параметры сессии (папка, модель, режим, усилие, окно), resume — по claudeSessionId,
  * окружение аккаунта и инструменты списка задач. resume=false у seed с claudeSessionId — новая сессия в той же папке.
+ * extra (ЭП-1) — от драйвера: mcpServers (инструмент делегирования родителю) и readonly (воркер без worktree);
+ * подставная фабрика без него поднимает ту же сессию без делегирования.
  */
-export function claudeLaunch(deps: ClaudeLaunchDeps): (seed: SessionSeed, resume: boolean) => SdkSessionOptions {
+export function claudeLaunch(deps: ClaudeLaunchDeps): (seed: SessionSeed, resume: boolean, extra?: LaunchExtras) => SdkSessionOptions {
   const env = deps.env ?? process.env;
-  return (seed, resume): SdkSessionOptions => ({
+  return (seed, resume, extra): SdkSessionOptions => ({
     cwd: seed.cwd,
     ...(seed.model !== undefined ? { model: seed.model } : {}),
     ...(seed.permissionMode !== undefined ? { permissionMode: seed.permissionMode as SdkSessionOptions['permissionMode'] } : {}),
@@ -40,5 +44,7 @@ export function claudeLaunch(deps: ClaudeLaunchDeps): (seed: SessionSeed, resume
     ...(resume && seed.claudeSessionId !== undefined ? { resume: seed.claudeSessionId } : {}),
     env: deps.envOf(seed),
     ...taskTools(env),
+    ...(extra?.mcpServers !== undefined ? { mcpServers: extra.mcpServers } : {}),
+    ...(extra?.readonly === true ? { readonly: true } : {}),
   });
 }

@@ -24,6 +24,9 @@ describe('FileSeedStore', () => {
     expect(normalizeSeed({ id: id1, cwd: '/p', name: 'Имя', model: 'm', effort: 'high', ultracode: true, compactWindow: 400_000, claudeSessionId: 'c-1', junk: 1, profile: 5 })).toEqual({
       id: id1, cwd: '/p', name: 'Имя', claudeSessionId: 'c-1', model: 'm', effort: 'high', ultracode: true, compactWindow: 400_000,
     });
+    // воркер делегирования (ЭП-1): родитель, инструмент и право править переживают рестарт; родитель не uuid — отброшен
+    expect(normalizeSeed({ id: id1, cwd: '/p', parentSessionId: id2, agentOf: 'delegate_to_agent', editable: true })).toEqual({ id: id1, cwd: '/p', parentSessionId: id2, agentOf: 'delegate_to_agent', editable: true });
+    expect(normalizeSeed({ id: id1, cwd: '/p', parentSessionId: 'мимо', editable: 'yes' })).toEqual({ id: id1, cwd: '/p' });
     expect(normalizeSeed({ id: 'не-uuid', cwd: '/p' })).toBeNull();
     expect(normalizeSeed({ id: id1 })).toBeNull();
     expect(normalizeSeed(null)).toBeNull();

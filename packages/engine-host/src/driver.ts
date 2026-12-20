@@ -22,17 +22,25 @@
 // state/exit записью host.panel (кадр по подтверждению — reliable: медленному клиенту хаб его не пропускает); браузер —
 // свойство машины, сессия не нужна; без подписчиков гасится по простою (политика беты), остановка хоста — все.
 // Возможность `rb` хост объявляет, только когда браузер найден (findChromium при подключении хаба).
+//
+// Делегирование (этап 3.5, ЭП-1; delegate.ts — копия механики беты): сессия-родитель получает in-process MCP-инструмент
+// delegate_to_agent (LaunchExtras.mcpServers — второй аргумент фабрики Claude: только этому query, только сессии без
+// родителя и аккаунту без delegate: false; PERIMETER_DELEGATE=0 — всем). Воркер — сессия SessionSeed с parentSessionId/
+// agentOf (переживает рестарт: registry.ts) и editable (в git-проекте — свой worktree, правит свободно; без него —
+// read-only: LaunchExtras.readonly). Итог воркера — родителю репликой internal (send с internal: в ленте свёрнута).
+// cmd:delegate.settings / .set — маршруты хоста (delegate.json в данных), ответ — формы беты, обоим уровням.
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  canTransition, retargetTranscript, retargetTranscriptFile, SessionEngine, takenHas, transcriptPath,
-  type EngineHooks, type EngineOptions, type EventDraft, type HarnessRuntime, type HarnessRuntimes, type PermissionAnswer, type SpawnInfo, type TakenMessage,
+  canTransition, retargetTranscript, retargetTranscriptFile, DELEGATE_SERVER, SessionEngine, takenHas, transcriptPath,
+  type EngineHooks, type EngineOptions, type EventDraft, type HarnessRuntime, type HarnessRuntimes, type PermissionAnswer, type SdkSessionOptions, type SpawnInfo, type TakenMessage,
 } from '@perimeter/engine';
-import type { HarnessInfo } from '@perimeter/protocol';
-import { FEED_QUEUE_TEXT_MAX, TRANSFER_CHUNK_MAX, type EffortLevel, type ExportMeta, type HostPanelEvent, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
+import type { DelegateSettings, HarnessInfo } from '@perimeter/protocol';
+import { delegateSettingsSchema, FEED_QUEUE_TEXT_MAX, TRANSFER_CHUNK_MAX, type EffortLevel, type ExportMeta, type HostPanelEvent, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
+import { createDelegateServerConfig, delegateTool, DELEGATE_ENV, DELEGATE_MODES, DelegatePrefsStore, type DelegateDeps, type DelegateHost, type DelegateProfiles } from './delegate.js';
 import { EngineHost, type CommandContext, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
 import { findChromium, PanelError, PanelService, type ClientSink, type PanelCmd, type RemoteBrowserManager, type TerminalManager } from './panels/index.js';
 import { Refusal } from './refusal.js';
@@ -55,16 +63,49 @@ export interface SessionSeed extends SpawnInfo {
   movedTo?: string;
   /** сессия приехала из другой среды (метка среды-источника — плашка в ленте) */
   movedFrom?: string;
+  /** сессия-воркер: id родительской сессии (сквозной сабагент, ЭП-1); нет — обычная сессия. В сводке — вложенная строка сайдбара */
+  parentSessionId?: string;
+  /** чем порождена (имя инструмента делегирования); справочно для UI */
+  agentOf?: string;
+  /** воркеру разрешено менять файлы (своя копия-ветка worktree); нет — read-only в общей папке */
+  editable?: boolean;
 }
 
 /** Фабрика запроса движка: вход-очередь и хуки → QueryLike (адаптер Claude — @perimeter/engine, sdkFactory). */
 export type EngineQueryFactory = Extract<EngineOptions, { factory: unknown }>['factory'];
 
+/**
+ * Что фабрика Claude получает сверх seed (ЭП-1): родителю — встроенный MCP-сервер делегирования (Options.mcpServers
+ * только этого query), воркеру без worktree — read-only. Кодекс/ACP и воркер с веткой — пусто.
+ */
+export interface LaunchExtras {
+  mcpServers?: SdkSessionOptions['mcpServers'];
+  readonly?: boolean;
+}
+
+/** Делегирование в драйвере: включено по умолчанию для всех аккаунтов (бета: по умолчанию выключено). */
+export interface DelegateOptions {
+  /** настройки сабагентов: delegate.json в данных хоста; нет — в памяти, «как у родителя» */
+  prefs?: DelegatePrefsStore;
+  /** окружение хоста: PERIMETER_DELEGATE=0 выключает инструмент для всех (по умолчанию — процесс) */
+  env?: Record<string, string | undefined>;
+  /** ждать первый ход воркера в инструменте (итог — в tool_result, дольше — «задача ещё идёт»); иначе — сразу «запущен», итог — сообщением (как в бете с v0.3.21) */
+  waitFirstTurn?: boolean;
+  waitMs?: number;
+  watchMs?: number;
+  /** версия MCP-сервера делегирования */
+  version?: string;
+}
+
+/** Реестр профилей хоста: импорту нужны имена; делегированию — записи и тумблер delegate (ProfileEnvs умеет и то, и другое). */
+export type ProfileSource = { list(): string[] } & Partial<DelegateProfiles>;
+
 export interface SessionDriverOptions {
-  /** поднять новую сессию: кто запускает Claude Code и с каким окружением — владелец хоста (аккаунты, модели) */
-  factory: (seed: SessionSeed) => EngineQueryFactory;
+  /** поднять новую сессию: кто запускает Claude Code и с каким окружением — владелец хоста (аккаунты, модели);
+   *  extra — инструменты и режим делегирования (LaunchExtras: mcpServers родителю, readonly воркеру) */
+  factory: (seed: SessionSeed, extra?: LaunchExtras) => EngineQueryFactory;
   /** возрождение остывшей: по умолчанию та же фабрика — seed уже с claudeSessionId, resume решает она */
-  resumeFactory?: (seed: SessionSeed) => EngineQueryFactory;
+  resumeFactory?: (seed: SessionSeed, extra?: LaunchExtras) => EngineQueryFactory;
   /** таймаут карточки разрешения, мс (нет — без таймаута) */
   permissionTimeoutMs?: number;
   /** простой спокойной сессии до остановки процесса, мс (нет/0 — не гасить); сообщение поднимет снова */
@@ -89,10 +130,14 @@ export interface SessionDriverOptions {
    */
   transfersDir?: string;
   transferTtlMs?: number;
-  /** git для правок источника (HEAD, патч, новые файлы) и цели (проверка и применение патча); по умолчанию настоящий */
+  /** git для правок источника (HEAD, патч, новые файлы) и цели (проверка и применение патча); по умолчанию настоящий.
+   *  Он же — worktree воркеров делегирования */
   git?: GitRunner;
-  /** профили аккаунтов хоста (ProfileEnvs): импорт сверяет с ними профиль цели; нет — аккаунт один, любое имя — UNKNOWN_PROFILE */
-  profiles?: { list(): string[] };
+  /** профили аккаунтов хоста (ProfileEnvs): импорт сверяет с ними профиль цели; нет — аккаунт один, любое имя — UNKNOWN_PROFILE.
+   *  Делегирование берёт отсюда записи (описание инструмента) и тумблер delegate: false */
+  profiles?: ProfileSource;
+  /** делегирование сабагентов (ЭП-1): настройки, режим ожидания, окружение; нет — включено, настройки «как у родителя» в памяти */
+  delegate?: DelegateOptions;
   /** папка Claude Code (<CLAUDE_CONFIG_DIR>) аккаунта сессии: экспорт читает транскрипт оттуда, импорт пишет туда (по умолчанию — env процесса, иначе ~/.claude) */
   claudeConfigDir?: (profile: string | undefined) => string;
   /**
@@ -223,6 +268,9 @@ function summaryOf(seed: SessionSeed, state: SessionState): SessionSummaryWithQu
     ...(seed.archived === true ? { archived: true } : {}),
     ...(seed.movedTo !== undefined ? { movedTo: seed.movedTo } : {}),
     ...(seed.movedFrom !== undefined ? { movedFrom: seed.movedFrom } : {}),
+    // воркер делегирования: в сводке хаба — вложенная строка сайдбара (уровень 1 — как в бете), пульт уровня 2 — по parentSessionId
+    ...(seed.parentSessionId !== undefined ? { parentSessionId: seed.parentSessionId } : {}),
+    ...(seed.agentOf !== undefined ? { agentOf: seed.agentOf } : {}),
   };
 }
 
@@ -233,6 +281,21 @@ export class SessionDriver implements EngineDriver {
   private readonly transfers: Transfers;
   /** панели: файлы, git, порты, нагрузка, терминал, браузер — корень путей cwd сессии из её seed (null — сессии нет) */
   private readonly panels: PanelService;
+  /** наблюдатели кадров сессии (делегирование ждёт ход воркера): sessionId → подписки */
+  private readonly observers = new Map<string, Set<(draft: EventDraft) => void>>();
+  /** реестр профилей, если он умеет записи и тумблер (ProfileEnvs); иначе — делегирование без списка аккаунтов */
+  private readonly profileSource: DelegateProfiles | undefined;
+  /** делегирование включено (PERIMETER_DELEGATE ≠ 0) */
+  private readonly delegateOn: boolean;
+  /** настройки сабагентов: из опций или в памяти («как у родителя») */
+  private readonly delegatePrefs: DelegatePrefsStore;
+  /** что механике делегирования нужно от драйвера (delegate.ts · DelegateHost) */
+  private readonly delegateHost: DelegateHost = {
+    seedOf: (id) => this.sessions.get(id)?.seed,
+    startWorker: (seed, prompt) => { this.open(seed); this.send(seed.id, prompt, undefined, {}); },
+    send: (id, text, o) => { this.send(id, text, undefined, { internal: o.internal === true }); },
+    watch: (id, fn) => this.watch(id, fn),
+  };
 
   constructor(private readonly o: SessionDriverOptions) {
     this.transfers = new Transfers({
@@ -246,6 +309,70 @@ export class SessionDriver implements EngineDriver {
       ...(o.terminals ? { terminals: o.terminals } : {}),
       ...(o.rbrowser ? { rbrowser: o.rbrowser } : {}),
     });
+    const p = o.profiles;
+    this.profileSource = p && typeof p.views === 'function' && typeof p.delegateAllowed === 'function' ? (p as DelegateProfiles) : undefined;
+    this.delegateOn = (o.delegate?.env ?? process.env)[DELEGATE_ENV] !== '0';
+    this.delegatePrefs = o.delegate?.prefs ?? new DelegatePrefsStore();
+  }
+
+  /** Зависимости механики делегирования для инструмента конкретного родителя (callerId знает фабрика — модели не доверяем). */
+  private delegateDeps(): DelegateDeps {
+    return {
+      host: this.delegateHost,
+      ...(this.profileSource !== undefined ? { profiles: this.profileSource } : {}),
+      prefs: this.delegatePrefs,
+      ...(this.o.git !== undefined ? { git: this.o.git } : {}),
+      ...(this.o.delegate?.waitFirstTurn !== undefined ? { waitFirstTurn: this.o.delegate.waitFirstTurn } : {}),
+      ...(this.o.delegate?.waitMs !== undefined ? { waitMs: this.o.delegate.waitMs } : {}),
+      ...(this.o.delegate?.watchMs !== undefined ? { watchMs: this.o.delegate.watchMs } : {}),
+      ...(this.o.delegate?.version !== undefined ? { version: this.o.delegate.version } : {}),
+    };
+  }
+
+  /** Делегирование разрешено сессии: включено в хосте, Claude-харнес, не воркер (глубина 1) и аккаунт без delegate: false. */
+  private delegateAllowedFor(seed: SessionSeed): boolean {
+    return this.delegateOn && isClaude(seed) && seed.parentSessionId === undefined && (this.profileSource?.delegateAllowed(seed.profile) ?? true);
+  }
+
+  /** Настроено ли делегирование у этого драйвера (хост Main пишет строку журнала). */
+  get delegateEnabled(): boolean { return this.delegateOn; }
+
+  /**
+   * Инструмент делегирования сессии-родителя — тот, что драйвер передаёт фабрике в LaunchExtras.mcpServers (тот же
+   * обработчик, что вызвал бы Claude Code): тестам и стенду звать напрямую; сессии нет или инструмент ей не положен
+   * (выключен, воркер, кодекс/ACP) — undefined.
+   */
+  delegateToolOf(sessionId: string) {
+    const seed = this.sessions.get(sessionId)?.seed;
+    return seed !== undefined && this.delegateAllowedFor(seed) ? delegateTool(this.delegateDeps(), { callerId: sessionId }) : undefined;
+  }
+
+  /**
+   * Что фабрика получает сверх seed (ЭП-1): родителю с разрешённым делегированием — MCP-сервер инструмента, воркеру без
+   * worktree — read-only. Создаётся на каждый процесс сессии: обработчик знает callerId, а режим серверу выставляет
+   * фабрика SDK (setMcpPermissionModeOverride).
+   */
+  private launchExtras(seed: SessionSeed): LaunchExtras {
+    if (!isClaude(seed)) return {}; // кодекс/ACP — делегирования нет (как в бете)
+    if (seed.parentSessionId !== undefined) return seed.editable === true ? {} : { readonly: true };
+    if (!this.delegateAllowedFor(seed)) return {};
+    return { mcpServers: { [DELEGATE_SERVER]: createDelegateServerConfig(this.delegateDeps(), { callerId: seed.id }) } };
+  }
+
+  /** Наблюдать кадры сессии (движка и состояния) до отписки; сессии нет — подписка всё равно живёт (воркер вот-вот откроется). */
+  watch(sessionId: string, fn: (draft: EventDraft) => void): () => void {
+    let set = this.observers.get(sessionId);
+    if (!set) { set = new Set(); this.observers.set(sessionId, set); }
+    set.add(fn);
+    const mine = set;
+    return () => { mine.delete(fn); if (mine.size === 0 && this.observers.get(sessionId) === mine) this.observers.delete(sessionId); };
+  }
+
+  /** Кадр сессии — наблюдателям (ждущий ход воркера не должен рвать поток сессии своей ошибкой). */
+  private notify(sessionId: string, draft: EventDraft): void {
+    const set = this.observers.get(sessionId);
+    if (!set) return;
+    for (const fn of [...set]) { try { fn(draft); } catch { /* наблюдатель — фон */ } }
   }
 
   /**
@@ -348,6 +475,7 @@ export class SessionDriver implements EngineDriver {
   async stop(): Promise<void> {
     this.warmthOn = false;
     if (this.warmthTimer !== null) { clearTimeout(this.warmthTimer); this.warmthTimer = null; }
+    this.observers.clear();
     for (const s of this.sessions.values()) {
       if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
       await s.engine?.stop().catch(() => undefined);
@@ -393,6 +521,9 @@ export class SessionDriver implements EngineDriver {
         return undefined;
       }
       case 'cmd:session.settings': return this.settings(id, f);
+      // сабагенты (ЭП-1): настройки delegate.json — маршруты хоста, форма ответа беты (wss.ts) обоим уровням
+      case 'cmd:delegate.settings': return this.delegateSettings(f);
+      case 'cmd:delegate.settings.set': return this.delegateSettings(f);
       // харнесы (Э3-6): способности и версии бинарников — на месте (--version), harness задан — только он
       case 'cmd:harness.probe': {
         const registry = this.harnessRegistry();
@@ -453,6 +584,9 @@ export class SessionDriver implements EngineDriver {
         await s.engine?.stop().catch(() => undefined);
         // терминалы сессии гасим, как у session.stop
         this.panels.terminals.closeSession(id);
+        // ждущие хода воркера (делегирование) узнают об удалении; воркеры удалённого родителя остаются — как в бете
+        this.notify(id, { type: 'event:session.state', state: 'dead' });
+        this.observers.delete(id);
         this.host?.remove(id);
         this.sessions.delete(id);
         this.persist();
@@ -543,6 +677,9 @@ export class SessionDriver implements EngineDriver {
     const harness = str(f['harness']);
     const effort = f['effort'];
     if (harness !== undefined && harness !== 'claude') this.assertHarness(harness, profile);
+    // дочерняя сессия-воркер (UI не шлёт: нужно тестам и демо-стенду, как в бете): родитель — только существующая сессия
+    const parentSessionId = str(f['parentSessionId']);
+    if (parentSessionId !== undefined && !this.sessions.has(parentSessionId)) throw new Refusal('SESSION_NOT_FOUND', `нет сессии ${parentSessionId}`);
     this.open({
       id,
       ...(name !== undefined ? { name } : {}),
@@ -557,6 +694,8 @@ export class SessionDriver implements EngineDriver {
       ...(harness !== undefined ? { harness } : {}),
       // Codex-сессия несёт и provider (старый клиент уровня 1 узнаёт её так), и harness (новый) — как в бете
       ...(harness === 'codex' ? { provider: 'codex' as const } : {}),
+      ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+      ...(str(f['agentOf']) !== undefined ? { agentOf: str(f['agentOf']) } : {}),
     });
     return { sessionId: id };
   }
@@ -610,6 +749,26 @@ export class SessionDriver implements EngineDriver {
     this.persist();
     this.publishSeed(id);
     return {};
+  }
+
+  /**
+   * Настройки сабагентов (ЭП-1; форма и коды — бета, wss.ts): чтение — текущие; set — переданные поля (null — «как у
+   * родителя»), режим — только из известного списка (его же предлагает селектор в настройках), иначе BAD_MODE.
+   * Новые воркеры берут настройки сразу: инструмент читает их при вызове. Ответ — формы беты обоим уровням.
+   */
+  private delegateSettings(f: Record<string, unknown>): DelegateSettings {
+    if (f['type'] === 'cmd:delegate.settings.set') {
+      const mode = f['mode'];
+      if (mode !== undefined && mode !== null && (typeof mode !== 'string' || !(DELEGATE_MODES as readonly string[]).includes(mode))) {
+        throw new Refusal('BAD_MODE', `режим «${String(mode)}» неизвестен; доступны: ${DELEGATE_MODES.join(', ')}`);
+      }
+      const next = this.delegatePrefs.set({
+        ...(f['account'] !== undefined ? { account: typeof f['account'] === 'string' ? f['account'] : null } : {}),
+        ...(mode !== undefined ? { mode: typeof mode === 'string' ? mode : null } : {}),
+      });
+      this.o.log?.(`[delegate] настройки сабагентов: аккаунт ${next.account ?? 'как у родителя'}, режим ${next.mode ?? 'как у родителя'}`);
+    }
+    return delegateSettingsSchema.parse(this.delegatePrefs.get());
   }
 
   // ─── перенос сессий между серверами ───────────────────────────────────────
@@ -955,7 +1114,8 @@ export class SessionDriver implements EngineDriver {
       engine = this.makeEngine(id, { runtime, spawn });
     } else {
       const make = resume && s.seed.claudeSessionId !== undefined ? (this.o.resumeFactory ?? this.o.factory) : this.o.factory;
-      engine = this.makeEngine(id, { factory: make({ ...s.seed }) });
+      // делегирование (ЭП-1): родителю — MCP-сервер инструмента, воркеру без ветки — read-only; фабрика применяет сама
+      engine = this.makeEngine(id, { factory: make({ ...s.seed }, this.launchExtras(s.seed)) });
     }
     s.engine = engine;
     void engine.start().catch(() => undefined);
@@ -1022,6 +1182,8 @@ export class SessionDriver implements EngineDriver {
       this.host?.event(id, draft.type === 'event:session.init' && !isClaude(s.seed) ? { ...draft, harness: harnessOf(s.seed) } as Record<string, unknown> : draft as Record<string, unknown>);
       // шаг хода прошёл: агент мог взять реплики из очереди — сверяемся с транскриптом (с задержкой)
       this.scheduleQueueCheck(id, s);
+      // наблюдатели сессии (делегирование ждёт ход воркера) — после хоста; печать их не интересует
+      this.notify(id, draft);
     }
   }
 
@@ -1096,7 +1258,11 @@ export class SessionDriver implements EngineDriver {
     s.touchedAt = Date.now();
     if (to === 'idle') this.armIdle(id, s);
     else if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
-    if (from !== to) this.host.event(id, { type: 'event:session.state', state: to, ...(next !== null ? { needs: next } : {}) });
+    if (from !== to) {
+      const frame: EventDraft = { type: 'event:session.state', state: to, ...(next !== null ? { needs: next } : {}) };
+      this.host.event(id, { ...frame });
+      this.notify(id, frame); // наблюдатели (делегирование): dead воркера до хода — неудача
+    }
     this.host.meta(id, { state: to, needs: next });
   }
 
@@ -1104,7 +1270,9 @@ export class SessionDriver implements EngineDriver {
   private forceState(id: string, to: SessionState): void {
     const cur = this.host?.session(id)?.summary;
     if (!cur || cur.state === to) return;
-    this.host?.event(id, { type: 'event:session.state', state: to, ...(cur.needs ? { needs: cur.needs } : {}) });
+    const frame: EventDraft = { type: 'event:session.state', state: to, ...(cur.needs ? { needs: cur.needs } : {}) };
+    this.host?.event(id, { ...frame });
+    this.notify(id, frame);
     this.host?.meta(id, { state: to, needs: cur.needs ?? null });
   }
 

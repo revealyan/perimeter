@@ -30,11 +30,47 @@ export interface ProfileEnvsOptions {
   log?: (line: string) => void;
 }
 
-export class ProfileEnvs {
+/** Запись профиля реестра (data/profiles.json), как её видит хост: имя, человекочитаемое имя, модель, тумблер делегирования. */
+export interface ProfileView {
+  name: string;
+  displayName?: string;
+  model?: string;
+  /** делегирование сабагентов аккаунту: по умолчанию включено (ЭП-1); false — выключено */
+  delegate?: boolean;
+}
+
+/** Что делегирование (delegate.ts) нужно от реестра аккаунтов: записи и тумблер. */
+export interface DelegateProfiles {
+  /** записи профилей (для описания инструмента — модели видно, кому можно делегировать) */
+  views(): ProfileView[];
+  /** делегирование разрешено аккаунту: по умолчанию да; у записи профиля delegate: false — нет. undefined — аккаунт службы */
+  delegateAllowed(name: string | undefined): boolean;
+}
+
+const NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined);
+
+/** Записи реестра: имена — по правилу NAME, дубль имени — пропуск; displayName/model — непустые строки, delegate — только явный false. */
+export function parseProfiles(raw: unknown): ProfileView[] {
+  if (typeof raw !== 'object' || raw === null || !Array.isArray((raw as { profiles?: unknown }).profiles)) return [];
+  const out: ProfileView[] = [];
+  for (const p of (raw as { profiles: unknown[] }).profiles) {
+    if (typeof p !== 'object' || p === null) continue;
+    const r = p as Record<string, unknown>;
+    const name = str(r['name']);
+    if (!name || !NAME.test(name) || out.some((x) => x.name === name)) continue;
+    const displayName = str(r['displayName']);
+    const model = str(r['model']);
+    out.push({ name, ...(displayName !== undefined ? { displayName } : {}), ...(model !== undefined ? { model } : {}), ...(r['delegate'] === false ? { delegate: false } : {}) });
+  }
+  return out;
+}
+
+export class ProfileEnvs implements DelegateProfiles {
   private readonly dir: string;
   private readonly log: (line: string) => void;
   private registryStamp = '';
-  private names: string[] = [];
+  private entries: ProfileView[] = [];
   private readonly stamps = new Map<string, string>();
   private readonly cache = new Map<string, Record<string, string> | null>();
   constructor(private readonly o: ProfileEnvsOptions) {
@@ -46,22 +82,28 @@ export class ProfileEnvs {
     try { const st = statSync(path); return `${st.mtimeMs}:${st.size}:${st.ino}`; } catch { return ''; }
   }
 
-  /** Имена профилей из реестра (перечитывается, когда файл изменился). */
-  list(): string[] {
+  /** Записи профилей из реестра (перечитывается, когда файл изменился): имя, displayName, модель, тумблер delegate. */
+  views(): ProfileView[] {
     const path = this.o.registryFile;
     if (!path) return [];
     const st = this.stamp(path);
     if (st !== this.registryStamp) {
       this.registryStamp = st;
-      this.names = [];
+      this.entries = [];
       if (st !== '') {
-        try {
-          const reg = JSON.parse(readFileSync(path, 'utf8')) as { profiles?: Array<{ name?: unknown }> };
-          this.names = [...new Set((Array.isArray(reg.profiles) ? reg.profiles : []).map((p) => (p && typeof p.name === 'string' ? p.name : '')).filter((n): n is string => /^[a-z0-9][a-z0-9_-]{0,39}$/.test(n)))];
-        } catch (e) { this.log(`[host] реестр профилей не читается: ${(e as Error).message}`); }
+        try { this.entries = parseProfiles(JSON.parse(readFileSync(path, 'utf8'))); }
+        catch (e) { this.log(`[host] реестр профилей не читается: ${(e as Error).message}`); }
       }
     }
-    return this.names;
+    return this.entries;
+  }
+
+  /** Имена профилей из реестра (перечитывается, когда файл изменился). */
+  list(): string[] { return this.views().map((p) => p.name); }
+
+  /** Делегирование сабагентов аккаунту: по умолчанию включено; выключено только явным delegate: false в записи профиля. */
+  delegateAllowed(name: string | undefined): boolean {
+    return name === undefined || this.views().find((p) => p.name === name)?.delegate !== false;
   }
   /** Окружение профиля: реестр знает имя и файл на месте; иначе undefined. */
   envFor(name: string | undefined): Record<string, string> | undefined {

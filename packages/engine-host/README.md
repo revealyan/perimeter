@@ -108,9 +108,10 @@ driver.restore([{ id, cwd, claudeSessionId }]);                // известн
 **Задачи сессии** (этап 3, Э3-7b; `tasks.ts`): Claude-сессии поднимаются с `TaskCreate` / `TaskUpdate` / `TaskList` /
 `TaskGet` в `allowedTools` — копия правила беты (`supervisor/src/session/tasks.ts`, `supervisor.ts · toolOptions`): в режиме
 SDK Claude Code даёт эти инструменты только старым моделям, явное перечисление включает любой и не спрашивает разрешения.
-`host-main.ts` собирает опции запуска функцией `claudeLaunch({ envOf, env })` (`launch(seed, resume)` → `sdkFactory`), а не
+`host-main.ts` собирает опции запуска функцией `claudeLaunch({ envOf, env })` (`launch(seed, resume, extra)` → `sdkFactory`), а не
 в скрипте — подставная фабрика теста (`tasks.spec.ts`: драйвер, хост и хаб на сокетах) и стенда проходит тот же путь и видит
-`allowedTools` у новой и возрождённой по resume сессии; `PERIMETER_TASKS=0` в окружении хоста — без них. Харнесы codex / ACP
+`allowedTools` у новой и возрождённой по resume сессии; `PERIMETER_TASKS=0` в окружении хоста — без них. Третий аргумент —
+`LaunchExtras` драйвера (субагенты, см. ниже): `mcpServers` родителю, `readonly` воркеру без ветки. Харнесы codex / ACP
 не затронуты (их сессии идут через рантайм, фабрика Claude не нужна). Нативные `Task`/`Agent` не прячутся: в бете их прячет
 настройка `nativeAgents`, в v2 профили — только env, флага нет.
 
@@ -346,6 +347,59 @@ CDP: оборона `BAD_REQUEST`, `RB_LIMIT`, отписка до ответа 
   хаб, поддельные app-server и ACP-агент: паспорт до хода, обзор, карточка → решение, interrupt, stop/wake/resume, смерть
   процесса, probe, уровень 1, UNKNOWN_HARNESS / HARNESS_UNAVAILABLE, gemini, acp:fake из harness.json, рантаймы по
   «харнес × профиль»), `scripts/e2e-harness.ts` (двумя процессами, 10 проверок), хаб — `projector-harness.spec.ts`.
+
+## Субагенты — делегирование (`delegate.ts`, этап 3.5 ЭП-1)
+
+Копия механики беты (`packages/supervisor/src/delegate.ts`) в драйвере хоста — паритет с ежедневной работой владельца на бете.
+Сессия-родитель (Claude, без родителя, аккаунт без `delegate: false`) поднимается со встроенным in-process MCP-сервером
+`perimeter` и инструментом `delegate_to_agent` (`Options.mcpServers` только этого query; к `.claude.json` аккаунта не пишется;
+`createSdkMcpServer` — единственная зависимость от SDK, реэкспорт из `@perimeter/engine`). Обработчик знает id родителя
+из фабрики (модели не доверяем), вызывает `delegateRun`:
+
+- **Аккаунт и режим воркера** — как в бете (10.12): аргумент `account` (имя профиля `data/profiles.json`, или `displayName`, или
+  начало имени) → иначе настройка сабагентов → иначе «как у родителя» (профиль и режим родителя; «Авто» у родителя — «Авто»
+  у воркера). Настройки — `<данные>/delegate.json` рядом с `profiles.json` (`PERIMETER_DELEGATE_FILE`), `cmd:delegate.settings`
+  / `cmd:delegate.settings.set` — маршруты хоста (исполняет `SessionDriver`, ответ и коды — формы беты: `{ account, mode }`,
+  `BAD_MODE`), идут и уровню 1 (возможность `delegate-settings` в ack hello). Реестр профилей — `ProfileEnvs.views()`
+  (`displayName`, `model`, `delegate`) и `delegateAllowed(name)`; файл перечитывается по mtime.
+- **Воркер** — обычная сессия `SessionSeed` с `parentSessionId`, `agentOf: 'delegate_to_agent'` и `editable` (переживают
+  рестарт хоста: `normalizeSeed` их хранит; иначе после рестарта воркер стал бы родителем и получил инструмент). В git-репозитории —
+  свой worktree `makeWorktree` (`<корень>/.perimeter/wt/<id8>`, ветка `perimeter/w-<id8>`, папка скрыта из статуса родителя
+  через `.git/info/exclude` — путь склеивается с корнем репозитория, git отдаёт его относительным), правит свободно; вне git —
+  read-only в общей папке (`LaunchExtras.readonly` → `SdkSessionOptions.readonly`: write-инструменты отклоняются обёрткой
+  `wrapReadonly`, режим `default` — команды с спроса). Воркер заведённого через `cmd:session.new { parentSessionId, agentOf }`
+  хаб видит сразу: `session.created` (оба уровня) с `parentSessionId`/`agentOf` — старому окну уровня 1 нужна вложенная строка
+  сайдбара (`Sidebar.tsx`, `envSections.ts` читают эти поля сводки), пульту уровня 2 — связь карточки с воркером. Удаление
+  родителя воркеров не трогает (как в бете).
+- **Итог** — родителю: по умолчанию инструмент возвращается сразу («запущен», родитель не ждёт — фон, как в бете с v0.3.21),
+  итог первого хода воркера приезжает репликой `internal` (запись `u` с `internal: true` → элемент `user` с `internal` —
+  «реплика делегирования, не человека: в ленте свёрнута», в очередь не встаёт, в поиск не попадает). `PERIMETER_DELEGATE_WAIT=1` —
+  срез 1 беты: инструмент ждёт первый ход до `PERIMETER_DELEGATE_WAIT_MS` (30 мин) и возвращает текст + статистику (+ сводку
+  правок ветки) в `tool_result`, дольше — «Задача ещё идёт» (не ошибка: родитель не ретраит), поздний итог — той же репликой.
+  Фоновый предел наблюдения — `PERIMETER_DELEGATE_WATCH_MS` (2 ч), дольше — «работает дольше обычного». Воркера не убиваем.
+- **Глубина 1**: воркеру MCP-сервер не ставится (`delegateToolOf` → undefined, `DELEGATE_DEPTH` от его имени), кодекс / ACP
+  не затронуты. Карточка «Разрешить делегирование» (`always_ask`, kind `mcp`) — как в бете, в «Авто» — через классификатор
+  (`setMcpPermissionModeOverride` в `sdk.ts`).
+- **Доступ** (отличие от беты): по умолчанию включено для всех аккаунтов; выключение — запись профиля `"delegate": false` в
+  `data/profiles.json` (инструмент не ставится ни одной сессии аккаунта, в описании инструмента его не предлагают) или
+  `PERIMETER_DELEGATE=0` в окружении хоста — всем. Чего нет из беты: предупреждения о серверах (MCP) родителя, которых нет у
+  воркера на другом аккаунте (`mcpNamesOf` — в v2 нет общего user-scope `.claude.json`, серверы — окружение профиля).
+- **Драйвер**: `factory(seed, extra)` / `resumeFactory(seed, extra)` — второй аргумент `LaunchExtras` (`mcpServers`, `readonly`);
+  `SessionDriver.watch(id, fn)` — наблюдатели кадров (делегирование ждёт ход воркера; `event:error ENGINE_*`, `session.state dead`,
+  удаление воркера — неудача), `delegateToolOf(sessionId)` — обработчик инструмента для тестов и стенда (тот же, что получает
+  Claude Code). `delegate.settings` нового воркера берутся при вызове.
+- **Проверки**: `delegate.spec.ts` (24 — копия спеки беты, адаптированная: проверки, фон и waitFirstTurn, аккаунт и режим,
+  хранилище, worktree на фейке и на настоящем git, описание и разбор аккаунта, `wrapReadonly`), `delegate-driver.spec.ts` (7 —
+  настоящие сокеты, настоящий хаб, подставная фабрика: обработчик напрямую → `session.created` с `agentOf` обоим уровням, итог
+  родителю в ленту и агенту, read-only вне git, worktree в git-репозитории с правками и сводкой, таймаут «ещё идёт», глубина 1,
+  `delegate.settings` get/set на уровнях 2 и 1, `delegate: false` / `PERIMETER_DELEGATE=0` / без реестра, рестарт хоста),
+  `registry.spec.ts`, `profiles.spec.ts`, `tasks.spec.ts`, `hub/src/wss.spec.ts` (зеркало полей), `protocol/frames.v2.spec.ts`.
+- **Живая проверка** (`scripts/e2e-delegate.ts`: `host-main.ts` и `hub-main.ts` двумя процессами, настоящий Claude Code, шлюз
+  подставной отдаёт `tool_use`): `delegate.settings` через хаб и файл; в паспорте родителя сервер `perimeter connected`, модель
+  вызвала `mcp__perimeter__delegate_to_agent` → карточка → allow → `session.created` с `parentSessionId`/`agentOf` → tool_result
+  «запущен» → воркер (настоящий CLI, без сервера делегирования) ответил → внутренняя реплика в ленте родителя, родитель сделал
+  с ней ход; профиль с `delegate: false` — сервера в паспорте нет; hello уровня 1 с воркером; SIGTERM — воркер в `sessions.json`
+  (11 проверок).
 
 ## Теплота по памяти (`warmth.ts`, `weight.ts`)
 

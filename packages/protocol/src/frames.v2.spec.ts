@@ -270,6 +270,21 @@ describe('v2: парсинг каждого кадра', () => {
     expect(!bad.ok && bad.code === 'SCHEMA').toBe(true);
   });
 
+  it('воркер делегирования (ЭП-1): parentSessionId и agentOf в сводке — формой v2 (created/updated) и запасной v1 (старое окно); родитель не uuid — SCHEMA', () => {
+    const parentId = '22222222-2222-4222-8222-222222222222';
+    const worker = { ...summary, name: 'ремонт', parentSessionId: parentId, agentOf: 'delegate_to_agent', queue: [] };
+    const created = parsed<{ session: { parentSessionId: string; agentOf: string } }>(parseFrameV2(env({ seq: 0, type: 'event:session.created', session: worker })));
+    expect(created?.session).toMatchObject({ parentSessionId: parentId, agentOf: 'delegate_to_agent' });
+    const updated = parsed<{ session: { parentSessionId: string; agentOf: string } }>(parseFrameV2(env({ seq: 0, type: 'event:session.updated', session: worker })));
+    expect(updated?.session).toMatchObject({ parentSessionId: parentId, agentOf: 'delegate_to_agent' });
+    // уровень 1: та же сводка идёт по схеме v1 — поля в ней уже были (бета)
+    const old = v1.parseFrame(env({ seq: 0, type: 'event:session.created', session: worker }));
+    expect(old.ok).toBe(true);
+    expect(old.ok && !('unknownType' in old) ? (old.frame as { session: { parentSessionId?: string } }).session.parentSessionId : undefined).toBe(parentId);
+    const bad = parseFrameV2(env({ seq: 0, type: 'event:session.created', session: { ...worker, parentSessionId: 'не-uuid' } }));
+    expect(!bad.ok && bad.code === 'SCHEMA').toBe(true);
+  });
+
   it('приёмка: очередь — превью и не больше 50 реплик, кадр на пределе влезает; форма уровня 1 от старого сервера — запасным парсером', () => {
     const q = (i: number, len = 10, extra: Record<string, unknown> = {}) => ({ id: `q${i}`, text: 'т'.repeat(len), ts, sent: false, images: 1, ...extra });
     const frameOf = (queue: unknown[]) => env({ sessionId: sid, seq: 5, type: 'event:session.queue', queue });

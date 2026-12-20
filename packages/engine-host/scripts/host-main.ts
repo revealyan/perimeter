@@ -12,10 +12,16 @@
 //   PERIMETER_WARM_IDLE_MS    N: после какого простоя сессию можно погасить при нехватке памяти (по умолчанию 600000)
 //   PERIMETER_WARM_MIN_FREE_MB гасить, пока свободно меньше этого (по умолчанию 300)
 //   PERIMETER_WARM_HEAVY_MB   M: легче этого — не кандидат, когда вес известен (по умолчанию 0 — вес не смотрим)
-//   PERIMETER_PROFILES_FILE    реестр профилей аккаунта (data/profiles.json); PERIMETER_PROFILES_DIR — их env (data/profiles)
+//   PERIMETER_PROFILES_FILE    реестр профилей аккаунта (по умолчанию data/profiles.json); PERIMETER_PROFILES_DIR — их env (data/profiles)
 //   PERIMETER_TRANSFERS_DIR    файлы ручек переноса сессий (по умолчанию data/transfers; 0700, очищаются на старте и при SIGTERM)
 //   PERIMETER_PROJECTS_ROOT    корень хранилища проектов — где cmd:sys.stats мерит диск без сессии (тот же, что у хаба; по умолчанию ~/projects)
 //   PERIMETER_TASKS            0 — Claude-сессии без списка задач (TaskCreate/TaskUpdate/TaskList/TaskGet в allowedTools, Э3-7b; по умолчанию включено)
+//   PERIMETER_DELEGATE         0 — сабагенты выключены: инструмент delegate_to_agent не ставится ни одной сессии (ЭП-1; по умолчанию включено
+//                              для всех аккаунтов; точечно — запись delegate: false в data/profiles.json). Настройки — data/delegate.json
+//                              (аккаунт и режим воркера по умолчанию; cmd:delegate.settings / .set — как в бете; PERIMETER_DELEGATE_FILE — другой путь)
+//   PERIMETER_DELEGATE_WAIT    1 — инструмент ждёт первый ход воркера и возвращает итог в tool_result (до PERIMETER_DELEGATE_WAIT_MS, по
+//                              умолчанию 30 мин; дольше — «задача ещё идёт»); по умолчанию — сразу «запущен», итог сообщением (бета с v0.3.21);
+//   PERIMETER_DELEGATE_WATCH_MS  фоновый предел наблюдения за воркером (по умолчанию 2 ч) — дольше сообщение «работает дольше обычного»
 // Аккаунт — окружение самого процесса (как у службы беты); профиль сессии подменяет его своим env (z.ai и т. п.).
 // Терминал (Э3-2): снаряд — оболочка пользователя службы; у службы нет login-окружения, поэтому SHELL берётся из
 // /etc/passwd по uid (нет $SHELL в окружении юнита), PATH — службы из юнита.
@@ -30,7 +36,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ensureHostToken, type HarnessRuntime, type HarnessRuntimes } from '@perimeter/engine';
 import { scanTakenMessages, sdkFactory, transcriptPath, type TakenMessage } from '@perimeter/engine';
-import { AcpAgentFile, AcpRuntimes, claudeLaunch, CodexRuntimes, FileSeedStore, HarnessRegistry, ProfileEnvs, RemoteBrowserManager, TerminalManager, chromiumLauncher, findChromium, freeBytes, loginShellOf, sessionWeight, startEngineHost, sweepTmpProfiles, type SessionDriver, type SessionSeed } from '../src/index.js';
+import { AcpAgentFile, AcpRuntimes, claudeLaunch, CodexRuntimes, DelegatePrefsStore, FileSeedStore, HarnessRegistry, ProfileEnvs, RemoteBrowserManager, TerminalManager, chromiumLauncher, findChromium, freeBytes, loginShellOf, sessionWeight, startEngineHost, sweepTmpProfiles, type SessionDriver, type SessionSeed } from '../src/index.js';
 
 const env = process.env;
 const dataDir = env['PERIMETER_DATA'] ?? join(homedir(), '.perimeter-v2');
@@ -38,7 +44,9 @@ const port = Number(env['PERIMETER_HOST_PORT'] ?? 8791);
 const token = ensureHostToken(env['PERIMETER_HOST_TOKEN_FILE'] ?? join(dataDir, 'host-token'));
 const accountEnv: Record<string, string> = {};
 for (const [k, v] of Object.entries(env)) if (v !== undefined) accountEnv[k] = v;
-const profiles = new ProfileEnvs({ registryFile: env['PERIMETER_PROFILES_FILE'], dir: env['PERIMETER_PROFILES_DIR'], log: (l) => console.log(l) });
+// реестр профилей — как у хаба: PERIMETER_PROFILES_FILE, иначе <данные>/profiles.json (без него делегирование не увидит
+// ни списка аккаунтов, ни тумблера delegate: false — все аккаунты считались бы разрешёнными)
+const profiles = new ProfileEnvs({ registryFile: env['PERIMETER_PROFILES_FILE'] ?? join(dataDir, 'profiles.json'), dir: env['PERIMETER_PROFILES_DIR'] ?? join(dataDir, 'profiles'), log: (l) => console.log(l) });
 const envOf = (seed: SessionSeed): Record<string, string> => ({ ...accountEnv, ...profiles.envFor(seed.profile) });
 /** Папка Claude Code аккаунта сессии (транскрипты): профиль подменяет её своим env, иначе — окружение процесса, иначе ~/.claude. */
 const claudeConfigDir = (profile: string | undefined): string => profiles.envFor(profile)?.['CLAUDE_CONFIG_DIR'] ?? env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude');
@@ -58,7 +66,8 @@ const swept = sweepTmpProfiles();
 if (swept > 0) console.log(`[rb] убрано временных профилей браузера прошлых запусков: ${swept}`);
 const rbrowser = new RemoteBrowserManager({ launcher: chromiumLauncher(undefined, rbProfile === 'temp' ? {} : { profileDir: rbProfile }) });
 
-/** Как поднять Claude Code сессии: параметры сессии + окружение процесса (аккаунт) + инструменты списка задач (Э3-7b: PERIMETER_TASKS=0 — без них); resume — по claudeSessionId. */
+/** Как поднять Claude Code сессии: параметры сессии + окружение процесса (аккаунт) + инструменты списка задач (Э3-7b: PERIMETER_TASKS=0 — без них); resume — по claudeSessionId;
+ *  третий аргумент — от драйвера (ЭП-1): инструмент делегирования родителю (mcpServers), read-only воркеру без worktree. */
 const launch = claudeLaunch({ envOf, env });
 
 /**
@@ -95,11 +104,14 @@ const queueTakenProbe = (sessionId: string, fromTs: number, full = false): Taken
   return r.items;
 };
 
+/** Настройки сабагентов (ЭП-1): delegate.json в данных хоста (рядом с profiles.json) — аккаунт и режим воркера по умолчанию; нет файла — «как у родителя». */
+const delegatePrefs = new DelegatePrefsStore(env['PERIMETER_DELEGATE_FILE'] ?? join(dataDir, 'delegate.json'), (l) => console.log(l));
+
 const { host, driver, url } = await startEngineHost({
   port, token, version: env['PERIMETER_VERSION'] ?? 'v2-dev',
   driver: {
-    factory: (seed) => sdkFactory(launch(seed, false)),
-    resumeFactory: (seed) => sdkFactory(launch(seed, true)),
+    factory: (seed, extra) => sdkFactory(launch(seed, false, extra)),
+    resumeFactory: (seed, extra) => sdkFactory(launch(seed, true, extra)),
     idleTimeoutMs: Number(env['PERIMETER_IDLE_MS'] ?? 0),
     // теплота по памяти (принцип 6): занятые не гасим, спокойных — LRU, тяжелее M, простоявших не меньше N
     warmth: {
@@ -126,11 +138,21 @@ const { host, driver, url } = await startEngineHost({
     rbrowser,
     // харнесы codex / ACP (Э3-6): реестр (probe, судья session.new { harness }) и рантаймы на аккаунт
     harnesses, runtimes,
+    // сабагенты (ЭП-1): настройки — delegate.json, тумблер — PERIMETER_DELEGATE=0 (окружение процесса), инструмент — сразу
+    // («запущен», итог — сообщением родителю, как в бете с v0.3.21); PERIMETER_DELEGATE_WAIT=1 — инструмент ждёт первый ход
+    delegate: {
+      prefs: delegatePrefs, env, version: env['PERIMETER_VERSION'] ?? 'v2-dev',
+      ...(env['PERIMETER_DELEGATE_WAIT'] === '1' ? { waitFirstTurn: true } : {}),
+      ...(env['PERIMETER_DELEGATE_WAIT_MS'] !== undefined ? { waitMs: Number(env['PERIMETER_DELEGATE_WAIT_MS']) } : {}),
+      ...(env['PERIMETER_DELEGATE_WATCH_MS'] !== undefined ? { watchMs: Number(env['PERIMETER_DELEGATE_WATCH_MS']) } : {}),
+    },
   },
 });
 driverRef = driver;
 const restored = driver.load();
 console.log(`[host] канал ${url} · данные ${dataDir} · сессий в реестре ${restored}`);
+const dp = delegatePrefs.get();
+console.log(`[host] сабагенты: ${driver.delegateEnabled ? 'включены' : 'выключены (PERIMETER_DELEGATE=0)'} · аккаунт ${dp.account ?? 'как у родителя'} · режим ${dp.mode ?? 'как у родителя'} (${env['PERIMETER_DELEGATE_FILE'] ?? join(dataDir, 'delegate.json')})`);
 const chromium = findChromium();
 console.log(chromium ? `[host] браузер: ${chromium} · профиль ${rbProfile === 'temp' ? 'временный' : rbProfile}` : '[host] браузер: Chromium не найден (поставьте chromium и xvfb или укажите PERIMETER_CHROMIUM) — удалённый браузер недоступен');
 console.log(`[host] харнесы: ${harnesses.list().map((h) => `${h.name}${h.installed ? '' : ' (не установлен)'}`).join(' · ')}; свои ACP-агенты — ${agentsFile.load().length} (${env['PERIMETER_HARNESS_FILE'] ?? join(dataDir, 'harness.json')})`);
