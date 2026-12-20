@@ -1,11 +1,19 @@
 // Лента сессии: сообщения человека, «размышление», карточка шагов с диффом, ответ агента, карточка разрешения,
-// строка «переехала из VPS». Новая запись — лента вниз.
-import { useEffect, useRef, useState } from 'react';
-import type { DiffLine, FeedItem, FeedPermission, FeedSteps } from '../data/types';
+// строка «переехала из VPS»; на живых данных — ещё очередь реплик, сжатие контекста, «остановлено», ошибки словами,
+// служебное (Verbose) и картинки на весь экран. Новая запись — лента вниз, но только пока человек внизу.
+// Не тормозит (scope-v1.md §2.4): лента режется на фрагменты по 50 записей (memo по содержимому, content-visibility),
+// строка — memo по записи (записи неизменяемые, меняется одна — перерисовалась одна), печать — каретка в меняющемся
+// блоке, подсветка и разбор — с кэшем (lib/highlight.ts, lib/markdown.tsx).
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import type { DiffLine, FeedItem, FeedLevel, FeedPermission, FeedSteps, FeedStep, FeedText } from '../data/types';
 import { cx } from '../lib/cx';
-import { useConsole } from '../app/Console';
+import { useConsole, useFeed } from '../app/Console';
 import { Icon } from './Icon';
 import { Rich } from './Rich';
+import { Markdown } from '../lib/markdown';
+import { diffOpen, stepsShown, thinkOpen, thinkTitle, visibleIn } from '../lib/feedMode';
+import type { LiveSource } from '../data/live';
 import { Btn } from './primitives';
 
 /** Дифф: строка = номера в двух колонках, знак, код с подсветкой. */
@@ -24,23 +32,89 @@ export function DiffBlock({ lines }: { lines: DiffLine[] }) {
   );
 }
 
-function Res({ res }: { res: FeedSteps['steps'][number]['res'] }) {
+function Res({ res }: { res: FeedStep['res'] }) {
   return <>{res.map(([t, c], i) => (c ? <b key={i} className={c}>{t}</b> : t))}</>;
 }
 
-function StepsCard({ item }: { item: FeedSteps }) {
+type Img = { src: string; alt: string };
+
+/** Обёртка текста записи: живой markdown — Markdown (картинки — в лайтбокс), подставный — Rich из макета. */
+function TextOf({ item, onImage }: { item: FeedText; onImage: (img: Img) => void }) {
+  const last = item.paragraphs.length - 1;
+  if (item.md !== undefined && item.kind !== 'you') return <Markdown text={item.md} typing={item.typing} onImage={(src, alt) => onImage({ src, alt })} />;
+  if (item.md !== undefined && item.kind === 'you') {
+    return <>{item.paragraphs.map((p, k) => <p key={k}><Rich parts={p} /></p>)}</>;
+  }
   return (
-    <div className="gcard steps">
-      <div className="sh">
+    <>
+      {item.paragraphs.map((p, k) => (
+        <p key={k}><Rich parts={p} />{item.typing && k === last && <span className="caret"></span>}</p>
+      ))}
+    </>
+  );
+}
+
+/** «Целиком» — обрезанное до превью содержимое (текст блока, результат инструмента) по cmd:feed.item. */
+function useFull(source: LiveSource | null, sessionId: string | null, itemId: string | undefined, part: 'text' | 'result' | 'output' | 'input' | 'diff') {
+  const [full, setFull] = useState<{ key: string; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const key = `${sessionId}:${itemId}:${part}`;
+  const show = (): void => {
+    if (!source || sessionId === null || itemId === undefined || full) return;
+    setBusy(true);
+    void source.feedPart(sessionId, itemId, part).then((text) => setFull({ key, text }), () => setFull({ key, text: '' })).finally(() => setBusy(false));
+  };
+  return { full: full?.key === key ? full.text : undefined, busy, show, onClick: show };
+}
+
+function FullButton({ onClick, busy, label = 'Показать целиком' }: { onClick: () => void; busy: boolean; label?: string }) {
+  return <button type="button" className="lnkbtn" onClick={onClick} disabled={busy}>{busy ? 'читаю…' : label}</button>;
+}
+
+/** Картинка результата (Read картинки, data URL): превью — кликом на весь экран. */
+function ResultImage({ src, onImage }: { src: string; onImage: (img: Img) => void }) {
+  return <img className="mdimg result-img" src={src} alt="результат" onClick={() => onImage({ src, alt: 'результат' })} />;
+}
+
+function StepRow({ s, open, toggle, sid, source, onImage }: { s: FeedStep; open: boolean; toggle: () => void; sid: string | null; source: LiveSource | null; onImage: (img: Img) => void }) {
+  const full = useFull(source, sid, s.itemId, s.full?.includes('output') ? 'output' : 'result');
+  const isImg = s.result !== undefined && /^data:image\//.test(s.result);
+  return (
+    <div className={cx('stepw', open && 'open', s.status === 'error' && 'is-error', s.status === 'running' && 'is-running')}>
+      <div className="step" role="button" tabIndex={0} aria-expanded={open} data-step={s.status} onClick={toggle} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } }}>
+        <span className="t">{s.tool}</span><span className="o" title={s.target}>{s.target}</span><span className="res"><Res res={s.res} /></span>
+      </div>
+      {open && (s.diff || s.result || s.output || s.full?.length) && (
+        <div className="stepb">
+          {s.diff && <DiffBlock lines={s.diff} />}
+          {!s.diff && isImg && s.result && <ResultImage src={s.result} onImage={onImage} />}
+          {!s.diff && !isImg && (full.full ?? s.output ?? s.result) !== undefined && <pre className="step-pre">{full.full ?? s.output ?? s.result}</pre>}
+          {s.full?.some((p) => p === 'result' || p === 'output') && !full.full && <FullButton {...full} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StepsCard({ item, level, sid, source, onImage }: { item: FeedSteps; level: FeedLevel; sid: string | null; source: LiveSource | null; onImage: (img: Img) => void }) {
+  const [open, setOpen] = useState(false);
+  const [openSteps, setOpenSteps] = useState<Record<number, boolean>>({});
+  // подставная запись (кадр макета) — как на кадре: правка раскрыта; живая — свёрнута, кроме Verbose
+  const mock = item.id === undefined;
+  const shown = open || mock ? item.steps.length : stepsShown(level, item.steps.length);
+  const isDiffOpen = (s: FeedStep): boolean => (mock || diffOpen(level)) && s.diff !== undefined;
+  return (
+    <div className={cx('gcard steps', open && !mock && 'open')} data-live="steps" data-feed-id={item.id} data-count={item.steps.length}>
+      <div className="sh" role="button" tabIndex={0} aria-expanded={open || mock} onClick={() => setOpen(mock ? true : (v) => !v)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen((v) => !v); } }}>
         <Icon n="d" /><b>{item.title}</b><span className="dim">{item.meta}</span>
         <span className="r">{item.added > 0 && <><b className="add">+{item.added}</b> <b className="del">−{item.removed}</b></>}</span>
       </div>
-      {item.steps.map((s, i) => (
-        <div key={i}>
-          <div className="step"><span>{s.tool}</span><span className="o">{s.target}</span><span className="res"><Res res={s.res} /></span></div>
-          {s.diff && <DiffBlock lines={s.diff} />}
-        </div>
+      {item.steps.slice(0, shown).map((s, i) => (
+        <StepRow key={i} s={s} open={openSteps[i] ?? isDiffOpen(s)} toggle={() => setOpenSteps((m) => ({ ...m, [i]: !(m[i] ?? isDiffOpen(s)) }))} sid={sid} source={source} onImage={onImage} />
       ))}
+      {!open && item.steps.length > shown && (
+        <div className="moresteps" role="button" tabIndex={0} onClick={() => setOpen(true)} onKeyDown={(e) => { if (e.key === 'Enter') setOpen(true); }}>ещё {item.steps.length - shown} · развернуть</div>
+      )}
     </div>
   );
 }
@@ -58,8 +132,7 @@ function useWaitSeconds(at: number | undefined, fallback: string): string {
   return `ждёт ${s} с`;
 }
 
-function PermissionCard({ item }: { item: FeedPermission }) {
-  const c = useConsole();
+function PermissionCard({ item, resolve }: { item: FeedPermission; resolve: FeedConsole['resolvePermission'] }) {
   const when = useWaitSeconds(item.at, item.when);
   return (
     <div className="perm" role="alertdialog" aria-label={item.title}>
@@ -67,9 +140,9 @@ function PermissionCard({ item }: { item: FeedPermission }) {
       <pre className="cmd"><b>$ </b>{item.command}</pre>
       <p className="why">{item.why}</p>
       <div className="pa">
-        <Btn primary onClick={() => c.resolvePermission(item, 'allow')}>Разрешить</Btn>
-        <Btn onClick={() => c.resolvePermission(item, 'deny')}>Отклонить</Btn>
-        <Btn ghost onClick={() => c.resolvePermission(item, 'always')}>Дальше не спрашивать</Btn>
+        <Btn primary onClick={() => resolve(item, 'allow')}>Разрешить</Btn>
+        <Btn onClick={() => resolve(item, 'deny')}>Отклонить</Btn>
+        <Btn ghost onClick={() => resolve(item, 'always')}>Дальше не спрашивать</Btn>
       </div>
     </div>
   );
@@ -97,44 +170,214 @@ export function MovedLine({ item }: { item: Extract<FeedItem, { kind: 'moved' }>
   );
 }
 
-export function Feed() {
-  const c = useConsole();
-  const ref = useRef<HTMLDivElement>(null);
-  const items = c.current?.feed ?? [];
-  // ключи — по экземпляру записи: после снятия карточки остальные не «переезжают» в чужие ключи
+type FeedConsole = ReturnType<typeof useConsole>;
+interface RowCtx { sid: string | null; source: LiveSource | null; resolve: FeedConsole['resolvePermission']; canWrite: boolean; onImage: (img: Img) => void }
+
+function YouRow({ item, level, ctx }: { item: Extract<FeedItem, { kind: 'you' }>; level: FeedLevel; ctx: RowCtx }) {
+  const full = useFull(ctx.source, ctx.sid, item.id, 'text');
+  return (
+    <div className="you" data-feed-id={item.id} data-status={item.status}>
+      <TextOf item={item} onImage={ctx.onImage} />
+      {full.full !== undefined && item.md !== undefined && <Markdown text={full.full} onImage={(src, alt) => ctx.onImage({ src, alt })} />}
+      {(item.images ?? 0) > 0 && <span className="qtag imgs" title="Картинки в реплике — счётчиком от сервера; сами картинки хаб пока не отдаёт"><Icon n="img" s />{item.images} {item.images === 1 ? 'картинка' : (item.images ?? 0) < 5 ? 'картинки' : 'картинок'}</span>}
+      {item.status === 'queued' && (
+        <span className={cx('qtag queued', item.queueSent !== false && 'sent')} data-live="queued" title={item.queueSent === false ? 'Реплика ждёт запуска сессии' : 'Отправлено во время хода — агент прочитает на следующем шаге, без отдельного хода'}>
+          в очереди{item.queueId && item.queueSent === false && ctx.canWrite && <button type="button" className="lnkbtn" aria-label="Убрать из очереди" onClick={() => ctx.source && ctx.sid && item.queueId && void ctx.source.unqueue(ctx.sid, item.queueId).catch(() => undefined)}>убрать</button>}
+        </span>
+      )}
+      {item.status === 'sent' && level === 'verbose' && <span className="qtag taken">взята агентом</span>}
+      {item.truncated && full.full === undefined && <FullButton {...full} />}
+    </div>
+  );
+}
+
+function ThinkRow({ item, level }: { item: Extract<FeedItem, { kind: 'think' }>; level: FeedLevel }) {
+  const [open, setOpen] = useState<boolean>(() => thinkOpen(level));
+  const expanded = open || thinkOpen(level);
+  if (expanded) {
+    return <div className="think open" data-feed-id={item.id} aria-expanded="true"><Icon n="spark" /><div className="tbody">{item.md !== undefined ? <Markdown text={item.md} typing={item.typing} /> : <Rich parts={item.paragraphs[0] ?? []} />}</div></div>;
+  }
+  return (
+    <div className="think" role="button" tabIndex={0} aria-expanded="false" data-feed-id={item.id} title="Развернуть размышление" onClick={() => setOpen(true)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen(true); } }}>
+      <Icon n="spark" /><span>{thinkTitle(item.durationMs, item.typing)}</span>
+    </div>
+  );
+}
+
+function CompactRow({ item, onImage }: { item: Extract<FeedItem, { kind: 'compact' }>; onImage: (img: Img) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={cx('compact', item.failed && 'bad')} role="note" aria-label={item.title} data-feed-id={item.id}>
+      <div className="cline">
+        <span className="rule" aria-hidden />
+        <span className="lbl"><Icon n="dash" />{item.title}</span>
+        {item.meta !== '' && <span className="meta">{item.meta}</span>}
+        {item.error && <span className="err">{item.error}</span>}
+        <span className="rule" aria-hidden />
+      </div>
+      {item.summary !== undefined && (
+        <>
+          <button type="button" className="ctoggle" onClick={() => setOpen((v) => !v)} aria-expanded={open}><Icon n={open ? 'd' : 'r'} s /> что осталось в памяти</button>
+          {open && <div className="csum"><Markdown text={item.summary} onImage={(src, alt) => onImage({ src, alt })} /></div>}
+        </>
+      )}
+    </div>
+  );
+}
+
+const StopRow = ({ item }: { item: Extract<FeedItem, { kind: 'stop' }> }) => <div className="quiet" data-feed-id={item.id}>остановлено</div>;
+const ErrorRow = ({ item }: { item: Extract<FeedItem, { kind: 'error' }> }) => <div className="errline" role="alert" data-feed-id={item.id}><Icon n="warn" s /><span>{item.text}</span>{item.code && <span className="dim">{item.code}</span>}</div>;
+const NoticeRow = ({ item }: { item: Extract<FeedItem, { kind: 'notice' }> }) => <div className="notice" data-feed-id={item.id}>{item.text}</div>;
+
+const FeedRow = memo(function FeedRow({ item, level, ctx }: { item: FeedItem; level: FeedLevel; ctx: RowCtx }): ReactNode {
+  switch (item.kind) {
+    case 'steps': return <StepsCard item={item} level={level} sid={ctx.sid} source={ctx.source} onImage={ctx.onImage} />;
+    case 'permission': return <PermissionCard item={item} resolve={ctx.resolve} />;
+    case 'handoff': return <HandoffLine item={item} />;
+    case 'moved': return <MovedLine item={item} />;
+    // подставная запись (кадр макета) — строка как есть
+    case 'think': return item.id === undefined ? <div className="think"><Icon n="spark" /><Rich parts={item.paragraphs[0] ?? []} /></div> : <ThinkRow item={item} level={level} />;
+    case 'you': return <YouRow item={item} level={level} ctx={ctx} />;
+    case 'compact': return <CompactRow item={item} onImage={ctx.onImage} />;
+    case 'stop': return <StopRow item={item} />;
+    case 'error': return <ErrorRow item={item} />;
+    case 'notice': return <NoticeRow item={item} />;
+    default: return <div className={item.kind} data-feed-id={item.id}><TextOf item={item} onImage={ctx.onImage} /></div>;
+  }
+}, (a, b) => a.item === b.item && a.level === b.level && a.ctx === b.ctx);
+
+const CHUNK = 50;
+// containment (content-visibility) — только живой ленте: в подставной он меняет сглаживание текста, а с кадрами
+// макета подставная лента сверяется пиксель в пиксель
+const FeedChunk = memo(function FeedChunk({ items, level, ctx, contain }: { items: FeedItem[]; level: FeedLevel; ctx: RowCtx; contain: boolean }) {
+  return <div className={cx('fchunk', contain && 'cv')}>{items.map((item, i) => (visibleIn(item, level) ? <FeedRow key={'id' in item && item.id !== undefined ? item.id : `k${i}`} item={item} level={level} ctx={ctx} /> : null))}</div>;
+}, (a, b) => a.level === b.level && a.ctx === b.ctx && a.contain === b.contain && a.items.length === b.items.length && a.items.every((x, i) => x === b.items[i]));
+
+/** Ключ записи: живая — id элемента хаба, подставная — по экземпляру (WeakMap). */
+function keyOf(item: FeedItem, ids: WeakMap<object, number>, seq: { n: number }): string {
+  if ('id' in item && item.id !== undefined) return item.id;
+  let k = ids.get(item);
+  if (k === undefined) { k = ++seq.n; ids.set(item, k); }
+  return `k${k}`;
+}
+
+/** Куски по 50 записей; ключ куска — ключ его первой записи: старые страницы вставляются в начало, куски ниже сохраняют ключи и состояние. */
+function useChunks(items: FeedItem[]): Array<{ key: string; items: FeedItem[] }> {
   const ids = useRef(new WeakMap<object, number>());
-  const seq = useRef(0);
-  const keyOf = (item: FeedItem): number => { let k = ids.current.get(item); if (k === undefined) { k = ++seq.current; ids.current.set(item, k); } return k; };
-  // новая запись — лента вниз; сообщение всегда видно над композером. Шрифты догружаются позже и лента растёт —
-  // низ уезжает из виду (10.12: на телефоне при холодной загрузке обрезалась карточка разрешения), поэтому ещё раз
+  const seq = useRef({ n: 0 });
+  return useMemo(() => {
+    const out: Array<{ key: string; items: FeedItem[] }> = [];
+    for (let i = 0; i < items.length; i += CHUNK) { const slice = items.slice(i, i + CHUNK); out.push({ key: keyOf(slice[0]!, ids.current, seq.current), items: slice }); }
+    return out;
+  }, [items]);
+}
+
+/** Прилип к низу: пока человек внизу — новая запись ведёт ленту вниз; ушёл вверх — не дёргает. */
+function useStickyBottom(ref: React.RefObject<HTMLDivElement | null>, signal: unknown) {
+  const stick = useRef(true);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const down = (): void => { el.scrollTop = el.scrollHeight; };
-    down();
+    const onScroll = (): void => { stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56; };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, [ref]);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !stick.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [ref, signal]);
+  // шрифты догружаются позже и лента растёт — низ уезжает из виду (10.12: на телефоне обрезалась карточка разрешения)
+  useEffect(() => {
     let alive = true;
-    document.fonts.ready.then(() => { if (alive) down(); });
+    document.fonts.ready.then(() => { const el = ref.current; if (alive && el && stick.current) el.scrollTop = el.scrollHeight; });
     return () => { alive = false; };
-  }, [items]);
+  }, [ref]);
+}
+
+/**
+ * Более старая страница истории: кнопка вверху ленты и автозагрузка, когда кнопка подъезжает к краю; пока кнопка
+ * остаётся в кадре и страница принесла записи — грузится следующая (иначе прокрутка кверху останавливается на первой).
+ */
+function OlderRow({ onLoad }: { onLoad: () => Promise<number> | number | void }) {
+  const [busy, setBusy] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const busyRef = useRef(false);
+  const inView = useRef(false);
+  const again = useRef(false);
+  const fire = (): void => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    Promise.resolve(loadRef.current())
+      .then((added) => { again.current = added !== 0 && added !== undefined; })
+      .finally(() => setTimeout(() => { busyRef.current = false; setBusy(false); if (again.current && inView.current) fire(); }, 100));
+  };
+  const loadRef = useRef(onLoad);
+  loadRef.current = onLoad;
+  useEffect(() => {
+    const el = ref.current;
+    const root = el?.closest('.feed') as HTMLElement | null;
+    if (!el || !root) return;
+    const io = new IntersectionObserver((es) => { for (const e of es) { inView.current = e.isIntersecting; if (e.isIntersecting) fire(); } }, { root, rootMargin: '0px 0px 600px 0px' });
+    io.observe(el);
+    return () => io.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   return (
-    <div className="feed" ref={ref}>
-      <div className="fcol">
-        {items.map((item, i) => {
-          if (item.kind === 'steps') return <StepsCard key={keyOf(item)} item={item} />;
-          if (item.kind === 'permission') return <PermissionCard key={keyOf(item)} item={item} />;
-          if (item.kind === 'handoff') return <HandoffLine key={keyOf(item)} item={item} />;
-          if (item.kind === 'moved') return <MovedLine key={keyOf(item)} item={item} />;
-          if (item.kind === 'think') return <div key={keyOf(item)} className="think"><Icon n="spark" /><Rich parts={item.paragraphs[0] ?? []} /></div>;
-          const last = item.paragraphs.length - 1;
-          return (
-            <div key={keyOf(item)} className={item.kind}>
-              {item.paragraphs.map((p, k) => (
-                <p key={k}><Rich parts={p} />{item.typing && k === last && <span className="caret"></span>}</p>
-              ))}
-            </div>
-          );
-        })}
+    <div className="older" ref={ref}>
+      <button type="button" className="lnkbtn" aria-label="Загрузить раньше" onClick={fire}>{busy ? 'читаю…' : 'Раньше'}</button>
+    </div>
+  );
+}
+
+/** Картинка на весь экран: клик по картинке в ленте; колесо — масштаб, двойной клик — вписать/2×, Esc или клик мимо — закрыть. */
+function Lightbox({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
+  const [scale, setScale] = useState(1);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => { if (e.key !== 'Escape') return; e.stopPropagation(); e.preventDefault(); onClose(); };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+  const zoom = (next: number): void => setScale(Math.min(8, Math.max(0.2, Math.round(next * 100) / 100)));
+  // портал в body: лента режет overflow, на весь экран — поверх окна
+  return createPortal(
+    <div className="lightbox" role="dialog" aria-label="Картинка" onClick={onClose} onWheel={(e) => { e.preventDefault(); zoom(scale * (e.deltaY < 0 ? 1.15 : 0.87)); }}>
+      <img src={src} alt={alt} style={{ transform: `scale(${scale})` }} onClick={(e) => e.stopPropagation()} onDoubleClick={() => zoom(scale === 1 ? 2 : 1)} draggable={false} />
+      <div className="lightbox-bar" onClick={(e) => e.stopPropagation()}>
+        <button type="button" className="btn sm" onClick={() => zoom(1)} disabled={scale === 1}>вписать</button>
+        <span className="dim pct">{Math.round(scale * 100)}%</span>
+        <span className="dim">колесо — масштаб · Esc — закрыть</span>
+        <button type="button" className="btn sm icon-only" onClick={onClose} aria-label="Закрыть"><Icon n="x" s /></button>
       </div>
+    </div>,
+    document.body,
+  );
+}
+
+export function Feed() {
+  const c = useConsole();
+  const sid = c.view.kind === 'session' ? c.view.id : null;
+  const items = useFeed(sid);
+  const ref = useRef<HTMLDivElement>(null);
+  const level = c.prefs.feedLevel;
+  const [img, setImg] = useState<Img | null>(null);
+  const chunks = useChunks(items);
+  const last = items.at(-1);
+  const signal = `${items.length}:${last ? ('id' in last && last.id ? last.id : '') : ''}:${last?.kind ?? ''}:${(last as { typing?: boolean } | undefined)?.typing === true}`;
+  useStickyBottom(ref, signal);
+  const onImage = useCallback((x: Img) => setImg(x), []);
+  const ctx = useMemo<RowCtx>(() => ({ sid, source: c.source, resolve: c.resolvePermission, canWrite: c.source?.can('write') ?? false, onImage }), [sid, c.source, c.resolvePermission, onImage]);
+  const moved = c.live && c.active?.movedFrom !== undefined ? c.active.movedFrom : undefined;
+  return (
+    <div className="feed" ref={ref} data-feed-level={level} data-feed-count={items.length}>
+      {c.live && c.source && sid !== null && c.source.hasOlder(sid) && <OlderRow onLoad={() => c.source!.loadOlder(sid)} />}
+      <div className="fcol">
+        {moved !== undefined && <MovedLine item={{ kind: 'moved', from: moved }} />}
+        {c.live && items.length === 0 && <div className="emptyfeed" data-live="feed-empty">Напиши агенту — лента пустая</div>}
+        {chunks.map((chunk) => <FeedChunk key={chunk.key} items={chunk.items} level={level} ctx={ctx} contain={c.live} />)}
+      </div>
+      {img && <Lightbox src={img.src} alt={img.alt} onClose={() => setImg(null)} />}
     </div>
   );
 }

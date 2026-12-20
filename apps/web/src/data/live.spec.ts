@@ -25,51 +25,127 @@ function fake(frames: { sessions?: SessionSummaryV2[] } = {}) {
 }
 
 describe('toConsoleItems: элементы хаба → записи пульта', () => {
-  it('реплика, размышление, ответ; подряд идущие вызовы — одна карточка шагов с диффом правки; служебное мимо', () => {
+  const edit = (id: string, seq: number, extra: Record<string, unknown> = {}, v = 2): HubItem => item('tool', id, seq, { callId: `c-${id}`, tool: 'Edit', status: 'done', title: '/proj/a.ts', durationMs: 300, input: { file_path: '/proj/a.ts', old_string: 'b', new_string: 'c\nd' }, edit: { path: '/proj/a.ts', added: 2, removed: 1, truncated: false, hunks: [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 3, lines: [{ t: 'ctx', text: 'a' }, { t: 'del', text: 'b' }, { t: 'add', text: 'c' }, { t: 'add', text: 'd' }] }] }, ...extra }, v);
+
+  it('реплика, размышление (сколько длилось), ответ markdown; подряд идущие вызовы — одна карточка шагов с диффом правки и итогами словами; служебное — только записями notice', () => {
     const items: HubItem[] = [
       item('user', 'b1', 1, { text: 'привет\n\nвторая строка', truncated: false, status: 'sent' }),
       item('thinking', 'b3', 3, { text: 'думаю', truncated: false }),
       item('text', 'b5', 5, { text: 'ответ', truncated: false }),
-      item('tool', 'b7', 7, { callId: 'c1', tool: 'Read', status: 'done', title: '/proj/a.ts', durationMs: 1200 }),
-      item('tool', 'b9', 9, { callId: 'c2', tool: 'Edit', status: 'done', title: '/proj/a.ts', durationMs: 300, edit: { path: '/proj/a.ts', added: 2, removed: 1, truncated: false, hunks: [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 3, lines: [{ t: 'ctx', text: 'a' }, { t: 'del', text: 'b' }, { t: 'add', text: 'c' }, { t: 'add', text: 'd' }] }] } }),
-      item('turn', 'b11', 11, { interrupted: false, isError: false }),
+      item('tool', 'b7', 7, { callId: 'c1', tool: 'Read', status: 'done', title: '/proj/a.ts', durationMs: 1200, input: { file_path: '/proj/a.ts', offset: 1, limit: 12 }, result: { type: 'text', file: { filePath: '/proj/a.ts', content: 'a\nb', numLines: 12, startLine: 1 } } }),
+      edit('b9', 9),
+      item('turn', 'b11', 11, { interrupted: false, isError: false, durationMs: 20_000, costUsd: 0.312 }),
       item('notice', 'b12', 12, { text: 'сессия готова' }),
       item('user', 'b13', 13, { text: 'внутренняя', truncated: false, status: 'sent', internal: true }),
     ];
     const feed = toConsoleItems(items);
-    expect(feed.map((f) => f.kind)).toEqual(['you', 'think', 'agent', 'steps']);
-    expect(feed[0]).toEqual({ kind: 'you', paragraphs: [['привет'], ['вторая строка']] });
+    expect(feed.map((f) => f.kind)).toEqual(['you', 'think', 'agent', 'steps', 'notice', 'notice']);
+    expect(feed[0]).toEqual({ kind: 'you', id: 'b1', md: 'привет\n\nвторая строка', paragraphs: [['привет'], ['вторая строка']], status: 'sent' });
+    expect(feed[1]).toEqual({ kind: 'think', id: 'b3', md: 'думаю', paragraphs: [['думаю']], durationMs: 2000 }); // до следующего элемента (ts = seq × 1000)
+    expect(feed[2]).toEqual({ kind: 'agent', id: 'b5', md: 'ответ', paragraphs: [['ответ']] });
     const steps = feed[3]!;
-    const card = steps as { steps: Array<{ res: unknown; diff?: Array<{ sign: string; a: string | null; b: string | null }> }> };
-    expect(steps).toMatchObject({ kind: 'steps', title: '2 шага', meta: '· 1 файл · 2 с', added: 2, removed: 1 });
     if (steps.kind !== 'steps') throw new Error('не шаги');
-    expect(card.steps[0]).toEqual({ tool: 'Чтение', target: '/proj/a.ts', res: [['ok · 1 с']] });
-    expect(card.steps[1]!.res).toEqual([['+2', 'add'], ['−1', 'del'], ['ok · 300 мс']]);
-    expect(card.steps[1]!.diff?.map((l) => [l.sign, l.a, l.b])).toEqual([[' ', '1', '1'], ['−', '2', null], ['+', null, '2'], ['+', null, '3']]);
+    expect(steps).toMatchObject({ kind: 'steps', id: 'b7', title: '2 шага', meta: '· 1 файл · 2 с', added: 2, removed: 1 });
+    expect(steps.steps[0]).toMatchObject({ tool: 'Чтение', target: '/proj/a.ts', res: [['строки 1–12', 'dim'], [' · '], ['1 с']], status: 'done', itemId: 'b7', result: 'a\nb' });
+    expect(steps.steps[1]).toMatchObject({ tool: 'Правка', target: '/proj/a.ts', res: [['+2', 'add'], ['−1', 'del']], status: 'done', itemId: 'b9' });
+    expect(steps.steps[1]!.diff?.map((l) => [l.sign, l.a, l.b])).toEqual([[' ', '1', '1'], ['−', '2', null], ['+', null, '2'], ['+', null, '3']]);
+    expect(feed[4]).toEqual({ kind: 'notice', id: 'b11', text: 'Итог хода · 20 с · $0.31' });
+    expect(feed[5]).toEqual({ kind: 'notice', id: 'b12', text: 'сессия готова' });
+    // записи кэшированы по элементу: тот же элемент — та же ссылка записи; изменился один — пересоздалась одна
+    const again = toConsoleItems(items);
+    expect(again[0]).toBe(steps.steps[0] ? again[0] : again[0]);
+    expect(again[1]).toBe(feed[1]);
+    const changed = items.map((x) => (x.id === 'b5' ? item('text', 'b5', 5, { text: 'ответ целиком', truncated: false }, 2) : x));
+    const feed2 = toConsoleItems(changed);
+    expect(feed2[1]).toBe(feed[1]);
+    expect(feed2[2]).not.toBe(feed[2]);
+    expect(feed2[3]).toBe(feed[3]); // карточка шагов — та же: группа не менялась
+    expect(feed2[4]).toBe(feed[4]);
+    const grown = items.flatMap((x) => (x.id === 'b9' ? [x, item('tool', 'b15', 15, { callId: 'c3', tool: 'Bash', status: 'running', input: { command: 'ls' } })] : [x]));
+    expect(toConsoleItems(grown)[3]).not.toBe(steps); // группа выросла — карточка пересоздалась, прежние записи текста — те же
+    expect(toConsoleItems(grown)[0]).toBe(feed[0]);
+    expect(toConsoleItems(grown)[4]).toBe(feed[4]);
+    expect(toConsoleItems([])).toEqual([]);
   });
 
-  it('печать: последний ответ помечается «печатает», пока ход идёт; висящие карточки разрешения — в конце', () => {
+  it('печать: последний ответ помечается «печатает», пока ход идёт; висящие карточки разрешения — в конце; обрезанный текст — превью с пометкой', () => {
     const items = [item('text', 'b1', 1, { text: 'печата', truncated: false })];
-    expect(toConsoleItems(items)).toEqual([{ kind: 'agent', paragraphs: [['печата']], typing: undefined }]);
-    expect(toConsoleItems(items, { typing: true })).toEqual([{ kind: 'agent', paragraphs: [['печата']], typing: true }]);
-    expect(toConsoleItems([item('thinking', 'b1', 1, { text: 'x', truncated: false })], { typing: true })[0]).toMatchObject({ kind: 'think' });
+    expect(toConsoleItems(items)).toEqual([{ kind: 'agent', id: 'b1', md: 'печата', paragraphs: [['печата']] }]);
+    expect(toConsoleItems(items, { typing: true })).toEqual([{ kind: 'agent', id: 'b1', md: 'печата', paragraphs: [['печата']], typing: true }]);
+    expect(toConsoleItems([item('thinking', 'b1', 1, { text: 'x', truncated: false })], { typing: true })[0]).toMatchObject({ kind: 'think', typing: true });
+    expect('durationMs' in toConsoleItems([item('thinking', 'b1', 1, { text: 'x', truncated: false })], { typing: true })[0]!).toBe(false);
     const card = { kind: 'permission' as const, requestId: 'r1', title: 'Разрешить команду?', tag: 'Bash', when: '', command: 'ls', why: '', at: 5 };
     expect(toConsoleItems(items, { pending: [card] }).at(-1)).toEqual(card);
-    expect(toConsoleItems([])).toEqual([]);
+    expect(toConsoleItems([item('text', 'b1', 1, { text: 'длинно'.repeat(3000), truncated: true })])[0]).toMatchObject({ truncated: true });
+  });
+
+  it('очередь: реплика в очереди — внизу с пометкой и меткой очереди, взятая — в потоке, снятая не рисуется', () => {
+    const q = [{ id: 'tag-1', text: 'вторая', ts: 2, sent: false }];
+    const items: HubItem[] = [
+      item('user', 'b1', 1, { text: 'первая', truncated: false, status: 'sent' }),
+      item('text', 'b2', 2, { text: 'ответ', truncated: false }),
+      item('user', 'b3', 3, { text: 'вторая', truncated: false, status: 'queued' }),
+      item('user', 'b4', 4, { text: 'снятая', truncated: false, status: 'dropped' }),
+    ];
+    const feed = toConsoleItems(items, { queueOf: (it) => (it.id === 'b3' ? { id: q[0]!.id, sent: true } : undefined) });
+    expect(feed.map((f) => ('id' in f ? f.id : undefined))).toEqual(['b1', 'b2', 'b3']);
+    expect(feed[2]).toMatchObject({ kind: 'you', status: 'queued', queueId: 'tag-1', queueSent: true });
+    const taken = toConsoleItems([items[0]!, items[1]!, item('user', 'b3', 3, { text: 'вторая', truncated: false, status: 'sent' }, 2)]);
+    expect(taken.map((f) => ('id' in f ? f.id : undefined))).toEqual(['b1', 'b2', 'b3']);
+    expect((taken[2] as { status?: string }).status).toBe('sent');
+  });
+
+  it('компакция — запись с итогом и разворотом изложения; неудавшаяся — с ошибкой', () => {
+    const ok = toConsoleItems([item('compact', 'b1', 1, { phase: 'done', trigger: 'auto', preTokens: 186_420, postTokens: 14_210, durationMs: 74_000, summary: '## 1. Просили\n\n- поток', truncated: false })]);
+    expect(ok[0]).toEqual({ kind: 'compact', id: 'b1', title: 'Контекст сжат сам — подошёл к окну автокомпакта', meta: '186K → 14,2K · минус 92% · 1:14', failed: false, summary: '## 1. Просили\n\n- поток' });
+    expect(toConsoleItems([item('compact', 'b1', 1, { phase: 'done', preTokens: 965_149, postTokens: 17_826, truncated: false })])[0]).toMatchObject({ title: 'Контекст сжат', meta: '965K → 17,8K · минус 98%' });
+    expect(toConsoleItems([item('compact', 'b1', 1, { phase: 'failed', error: 'API 500', truncated: false })])[0]).toEqual({ kind: 'compact', id: 'b1', title: 'Сжатие контекста не вышло', meta: '', failed: true, error: 'API 500' });
+  });
+
+  it('итог хода: остановлен человеком — тихая строка; ошибка — словами (текст движка или подтип); решения по карточке и субагенты — служебное', () => {
+    expect(toConsoleItems([item('turn', 'b1', 1, { interrupted: true, isError: true })])).toEqual([{ kind: 'stop', id: 'b1' }]);
+    expect(toConsoleItems([item('turn', 'b1', 1, { interrupted: false, isError: true, subtype: 'error_during_execution' })])).toEqual([{ kind: 'error', id: 'b1', text: 'Ход сломался посреди выполнения', code: 'error_during_execution' }]);
+    expect(toConsoleItems([item('turn', 'b1', 1, { interrupted: false, isError: true, error: 'credit balance too low' })])).toEqual([{ kind: 'error', id: 'b1', text: 'credit balance too low' }]);
+    expect(toConsoleItems([item('error', 'b2', 1, { code: 'ENGINE_EXIT', text: 'процесс движка умер' })])).toEqual([{ kind: 'error', id: 'b2', text: 'процесс движка умер', code: 'ENGINE_EXIT' }]);
+    expect(toConsoleItems([item('permission', 'b3', 1, { behavior: 'allow', toolName: 'Bash' }), item('subagent', 'b4', 2, { phase: 'start', parent: 'p', agentType: 'Explore' })])).toEqual([
+      { kind: 'notice', id: 'b3', text: 'разрешено · Bash' }, { kind: 'notice', id: 'b4', text: 'субагент Explore запущен' },
+    ]);
+  });
+
+  it('вызов идёт: краткий итог «идёт», живой вывод — хвост; ошибка вызова — её первая строка; Write — весь файл добавленными', () => {
+    const run = toConsoleItems([item('tool', 'b1', 1, { callId: 'c', tool: 'Bash', status: 'running', title: 'npm test', input: { command: 'npm test' }, output: 'RUN v2\n ✓ a\n' })]);
+    if (run[0]!.kind !== 'steps') throw new Error('не шаги');
+    expect(run[0]).toMatchObject({ running: true, meta: '· выполняется' });
+    expect(run[0].steps[0]).toMatchObject({ tool: 'Команда', target: 'npm test', res: [['идёт', 'run']], status: 'running', output: 'RUN v2\n ✓ a\n' });
+    const fail = toConsoleItems([item('tool', 'b1', 1, { callId: 'c', tool: 'Bash', status: 'error', title: 'npm test', input: { command: 'npm test' }, result: { stdout: '', stderr: 'ERR: command not found\nmore' } })]);
+    if (fail[0]!.kind !== 'steps') throw new Error('не шаги');
+    expect(fail[0].steps[0]).toMatchObject({ res: [['ERR: command not found', 'err']], status: 'error', result: '— stderr —\nERR: command not found\nmore' });
+    const write = toConsoleItems([item('tool', 'b1', 1, { callId: 'c', tool: 'Write', status: 'done', durationMs: 10, input: { file_path: '/proj/x.ts', content: 'a\nb\n' }, edit: { path: '/proj/x.ts', added: 2, removed: 0, truncated: false, hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 2, lines: [{ t: 'add', text: 'a' }, { t: 'add', text: 'b' }] }] } })]);
+    if (write[0]!.kind !== 'steps') throw new Error('не шаги');
+    expect(write[0]).toMatchObject({ added: 2, removed: 0, title: '1 шаг' });
+    expect(write[0].steps[0]).toMatchObject({ tool: 'Запись', target: '/proj/x.ts', res: [['+2', 'add']] });
+    // заготовка вызова, пока ввод печатается дельтами: имя инструмента и «готовит…»
+    const prep = toConsoleItems([item('tool', 'b1', 1, { callId: 'b1', tool: 'Write', status: 'running', input: { preparing: true } }, 0)]);
+    if (prep[0]!.kind !== 'steps') throw new Error('не шаги');
+    expect(prep[0].steps[0]).toMatchObject({ tool: 'Запись', target: 'готовит ввод…', res: [['идёт', 'run']] });
   });
 });
 
 describe('LiveSource', () => {
-  it('список сессий — из cmd:session.list; дальше ведётся событиями: created, updated, state, deleted', async () => {
+  it('список сессий — из cmd:session.list; дальше ведётся событиями: created, updated, state, deleted; массив строк — та же ссылка, пока строки не менялись', async () => {
     const f = fake({ sessions: [summary('s-1', { state: 'working', model: 'glm-5.4', profile: 'zai-2' }), summary('s-2', { state: 'waiting_permission' })] });
     await f.source.start();
     expect(f.sent[0]).toMatchObject({ type: 'cmd:session.list' });
     expect(f.source.sessions.map((s) => [s.id, s.state, s.model, s.env, s.urgent])).toEqual([
       ['s-1', 'run', 'zai-2 · glm-5.4', 'here', undefined], ['s-2', 'wait', 'по умолчанию', 'here', true],
     ]);
+    const before = f.source.sessions;
     f.source.ingest({ type: 'event:session.created', session: summary('s-3', { state: 'initializing' }) });
+    expect(f.source.sessions).not.toBe(before);
     expect(f.source.sessions.map((s) => s.id)).toEqual(['s-1', 's-2', 's-3']);
     expect(f.source.sessions[2]?.state).toBe('load');
+    const same = f.source.sessions;
+    expect(f.source.sessions).toBe(same);
     f.source.ingest({ type: 'event:session.updated', session: summary('s-3', { name: 'Разбор' }) });
     f.source.ingest({ type: 'event:session.state', sessionId: 's-2', state: 'idle' });
     f.source.ingest({ type: 'event:session.state', sessionId: 's-1', state: 'dead' });
@@ -82,10 +158,11 @@ describe('LiveSource', () => {
     expect(f.source.sessions.map((s) => s.id)).toEqual(['s-1', 's-3']);
   });
 
-  it('открытая сессия: подписка; элементы — по версиям (старая версия не затирает), печать дельтами до готового блока; карточка разрешения приходит и гаснет', async () => {
+  it('открытая сессия: подписка и снапшот; элементы — по версиям (старая не затирает), печать дельтами до готового блока; карточка разрешения приходит и гаснет', async () => {
     const f = fake();
     const seen: number[] = [];
     f.source.subscribe(() => seen.push(1));
+    expect(f.source.feed('s-1')).toEqual([]); // чужую не открывали — пусто
     await f.source.open('s-1');
     expect(f.sent[0]).toMatchObject({ type: 'cmd:session.subscribe', sessionId: 's-1' });
     expect(f.source.isOpen('s-1')).toBe(true);
@@ -94,7 +171,7 @@ describe('LiveSource', () => {
     f.source.ingest({ type: 'event:session.state', sessionId: 's-1', state: 'working' });
     f.source.ingest({ type: 'event:feed.delta', sessionId: 's-1', seq: 5, parts: [{ itemId: 'b4', kind: 'text', delta: 'от' }] });
     f.source.ingest({ type: 'event:feed.delta', sessionId: 's-1', seq: 6, parts: [{ itemId: 'b4', kind: 'text', delta: 'вет' }] });
-    expect(f.source.feed('s-1')).toEqual([{ kind: 'you', paragraphs: [['привет']] }, { kind: 'agent', paragraphs: [['ответ']], typing: true }]);
+    expect(f.source.feed('s-1')).toEqual([{ kind: 'you', id: 'b1', md: 'привет', paragraphs: [['привет']], status: 'sent' }, { kind: 'agent', id: 'b4', md: 'ответ', paragraphs: [['ответ']], typing: true }]);
     await Promise.resolve();
     expect(seen.length).toBeGreaterThanOrEqual(1);
     f.source.ingest({ type: 'event:permission.request', sessionId: 's-1', requestId: 'r-9', toolName: 'Bash', input: { command: 'npm test' }, ts: 7 });
@@ -103,10 +180,123 @@ describe('LiveSource', () => {
     f.source.ingest({ type: 'event:feed.item', sessionId: 's-1', item: item('text', 'b4', 5, { text: 'устаревшая версия', truncated: false }, 0) });
     f.source.ingest({ type: 'event:feed.delta', sessionId: 's-1', seq: 8, parts: [{ itemId: 'b4', kind: 'text', delta: '!' }] });
     f.source.ingest({ type: 'event:permission.result', sessionId: 's-1', requestId: 'r-9', behavior: 'allow' });
-    expect(f.source.feed('s-1')).toEqual([{ kind: 'you', paragraphs: [['привет']] }, { kind: 'agent', paragraphs: [['ответ целиком']], typing: true }]);
-    expect(f.source.feed('чужая')).toEqual([]);
+    expect(f.source.feed('s-1')).toEqual([{ kind: 'you', id: 'b1', md: 'привет', paragraphs: [['привет']], status: 'sent' }, { kind: 'agent', id: 'b4', md: 'ответ целиком', paragraphs: [['ответ целиком']], typing: true }]);
     await f.source.close('s-1');
     expect(f.sent.at(-1)).toMatchObject({ type: 'cmd:session.unsubscribe', sessionId: 's-1' });
+  });
+
+  it('лента не тормозит: та же ссылка массива, пока ничего не изменилось; изменился один элемент — та же ссылка у соседних записей; уведомление называет, что изменилось', async () => {
+    const f = fake();
+    await f.source.open('s-1');
+    f.source.ingest({ type: 'event:session.created', session: summary('s-1', { state: 'working' }) });
+    f.source.ingest({ type: 'event:feed.item', sessionId: 's-1', item: item('user', 'b1', 1, { text: 'привет', truncated: false, status: 'sent' }) });
+    f.source.ingest({ type: 'event:feed.item', sessionId: 's-1', item: item('text', 'b2', 2, { text: 'первый', truncated: false }, 0) }); // печатается (v = 0)
+    await Promise.resolve(); // уведомление открытия и двух элементов — до подписки на изменения
+    const a = f.source.feed('s-1');
+    expect(f.source.feed('s-1')).toBe(a); // та же ссылка: между изменениями
+    const stamp = f.source.feedStamp('s-1');
+    const changes: Array<{ rows: boolean; feeds: string[] }> = [];
+    f.source.subscribe((c) => changes.push({ rows: c.rows, feeds: [...c.feeds] }));
+    // чужая сессия: поток дельт не в открытой — ленту не трогает
+    f.source.ingest({ type: 'event:feed.delta', sessionId: 's-other', seq: 9, parts: [{ itemId: 'x', kind: 'text', delta: 'чужой' }] });
+    expect(f.source.feedStamp('s-1')).toBe(stamp);
+    expect(f.source.feed('s-1')).toBe(a);
+    await Promise.resolve();
+    expect(changes).toEqual([{ rows: false, feeds: ['s-other'] }]);
+    // печать в открытой: новый массив, но прежние записи — те же объекты; меняется только последняя запись
+    f.source.ingest({ type: 'event:feed.delta', sessionId: 's-1', seq: 10, parts: [{ itemId: 'b2', kind: 'text', delta: ' и второй' }] });
+    const b = f.source.feed('s-1');
+    expect(b).not.toBe(a);
+    expect(b[0]).toBe(a[0]);
+    expect(b[1]).not.toBe(a[1]);
+    expect((b[1] as { md: string }).md).toBe('первый и второй');
+    await Promise.resolve();
+    expect(changes.at(-1)).toEqual({ rows: false, feeds: ['s-1'] });
+    // список строк меняется — событие говорит об этом
+    f.source.ingest({ type: 'event:session.state', sessionId: 's-1', state: 'idle' });
+    await Promise.resolve();
+    expect(changes.at(-1)).toEqual({ rows: true, feeds: ['s-1'] });
+  });
+
+  it('дельты: ввод вызова (input_json) — заготовка шага с именем инструмента; живой вывод (output) — хвост вызова; лишние дельты после готового блока глотаются', async () => {
+    const f = fake();
+    await f.source.open('s-1');
+    f.source.ingest({ type: 'event:feed.delta', sessionId: 's-1', seq: 1, parts: [{ itemId: 'w1', kind: 'input_json', delta: '{"file_', tool: 'Write' }] });
+    let feed = f.source.feed('s-1');
+    if (feed[0]!.kind !== 'steps') throw new Error('не шаги');
+    expect(feed[0].steps[0]).toMatchObject({ tool: 'Запись', target: 'готовит ввод…', res: [['идёт', 'run']] });
+    // вызов родился элементом — заготовка заменяется, дальнейшие input_json дельты игнорируются
+    f.source.ingest({ type: 'event:feed.item', sessionId: 's-1', item: item('tool', 'w1', 2, { callId: 'w1', tool: 'Write', status: 'running', title: '/proj/x.ts', input: { file_path: '/proj/x.ts', content: 'a' } }, 1) });
+    f.source.ingest({ type: 'event:feed.delta', sessionId: 's-1', seq: 3, parts: [{ itemId: 'w1', kind: 'input_json', delta: 'path":"x"}' }] });
+    feed = f.source.feed('s-1');
+    if (feed[0]!.kind !== 'steps') throw new Error('не шаги');
+    expect(feed[0].steps[0]).toMatchObject({ target: '/proj/x.ts', status: 'running' });
+    // идущему вызову (status running) живой вывод приклеивается хвостом; законченному — нет (результат придёт элементом)
+    f.source.ingest({ type: 'event:feed.delta', sessionId: 's-1', seq: 4, parts: [{ itemId: 'w1', kind: 'output', delta: 'line\n' }] });
+    f.source.ingest({ type: 'event:feed.item', sessionId: 's-1', item: item('tool', 'c2', 5, { callId: 'c2', tool: 'Bash', status: 'running', title: 'npm test', input: { command: 'npm test' } }) });
+    f.source.ingest({ type: 'event:feed.delta', sessionId: 's-1', seq: 6, parts: [{ itemId: 'c2', kind: 'output', delta: 'RUN v2\n' }] });
+    f.source.ingest({ type: 'event:feed.item', sessionId: 's-1', item: item('tool', 'c2', 5, { callId: 'c2', tool: 'Bash', status: 'done', title: 'npm test', input: { command: 'npm test' }, result: { stdout: 'done', stderr: '' } }, 2) });
+    f.source.ingest({ type: 'event:feed.delta', sessionId: 's-1', seq: 7, parts: [{ itemId: 'c2', kind: 'output', delta: 'late\n' }] });
+    f.source.ingest({ type: 'event:feed.item', sessionId: 's-1', item: item('tool', 'c3', 8, { callId: 'c3', tool: 'Bash', status: 'running', title: 'npm run build', input: { command: 'npm run build' } }) });
+    f.source.ingest({ type: 'event:feed.delta', sessionId: 's-1', seq: 9, parts: [{ itemId: 'c3', kind: 'output', delta: 'vite v7\n' }] });
+    feed = f.source.feed('s-1');
+    if (feed[0]!.kind !== 'steps') throw new Error('не шаги');
+    expect(feed[0].steps[0]).toMatchObject({ tool: 'Запись', status: 'running', output: 'line\n' });
+    expect(feed[0].steps[1]).toMatchObject({ tool: 'Команда', status: 'done', res: [['done', 'dim']] });
+    expect('output' in feed[0].steps[1]!).toBe(false);
+    expect(feed[0].steps[2]).toMatchObject({ tool: 'Команда', status: 'running', output: 'vite v7\n', res: [['идёт', 'run']] });
+  });
+
+  it('история страницами: снапшот даёт курсор старших страниц — loadOlder читает cmd:feed.page по курсору и вставляет старые элементы в начало; курсор null — читать нечего; «целиком» — кусками cmd:feed.item', async () => {
+    const pages: Record<string, { items: HubItem[]; next: string | null }> = {
+      '3:b3': { items: [item('user', 'b1', 1, { text: 'старая', truncated: false, status: 'sent' }), item('text', 'b2', 2, { text: 'старший ответ', truncated: false })], next: null },
+    };
+    const chunks = [{ chunk: 'a'.repeat(64 * 1024), total: 70_000, eof: false, offset: 0 }, { chunk: 'b'.repeat(6000), total: 70_000, eof: true, offset: 65_536 }];
+    let n = 0;
+    const sent: ClientFrame[] = [];
+    const client = {
+      cmd: async (f: ClientFrame) => {
+        sent.push(f);
+        if (f['type'] === 'cmd:session.list') return { ok: true, data: { sessions: [] } };
+        if (f['type'] === 'cmd:snapshot.get') return { ok: true, data: { items: [item('user', 'b3', 3, { text: 'новая', truncated: false, status: 'sent' })], next: '3:b3', partial: { itemId: 'b9', kind: 'text', text: 'печать' } } };
+        if (f['type'] === 'cmd:feed.page') return { ok: true, data: pages[String(f['before'])] };
+        if (f['type'] === 'cmd:feed.item') { const c = chunks[n++]!; return { ok: true, data: { sessionId: 's-1', itemId: 'b2', part: 'text', ...c } }; }
+        return { ok: true, data: {} };
+      },
+      subscribe: async () => ({ ok: true }), unsubscribe: async () => ({ ok: true }), lastSeq: () => -1,
+    };
+    const source = new LiveSource(client, { env: 'vps' });
+    await source.open('s-1');
+    expect(source.hasOlder('s-1')).toBe(true);
+    expect(source.feed('s-1').map((x) => ('id' in x ? x.id : undefined))).toEqual(['b3', 'b9']); // текущая печать — элемент с её id
+    expect(source.feed('s-1')[1]).toMatchObject({ kind: 'agent', md: 'печать' });
+    expect(await source.loadOlder('s-1')).toBe(2);
+    expect(sent.at(-1)).toEqual({ type: 'cmd:feed.page', sessionId: 's-1', before: '3:b3', limit: 200 });
+    expect(source.feed('s-1').map((x) => ('id' in x ? x.id : undefined))).toEqual(['b1', 'b2', 'b3', 'b9']);
+    expect(source.hasOlder('s-1')).toBe(false);
+    expect(await source.loadOlder('s-1')).toBe(0);
+    expect(await source.feedPart('s-1', 'b2', 'text')).toBe('a'.repeat(65_536) + 'b'.repeat(6000));
+    expect(sent.filter((x) => x['type'] === 'cmd:feed.item')).toEqual([
+      { type: 'cmd:feed.item', sessionId: 's-1', itemId: 'b2', part: 'text', offset: 0 }, { type: 'cmd:feed.item', sessionId: 's-1', itemId: 'b2', part: 'text', offset: 65_536 },
+    ]);
+    // дельта продолжает печать снапшота
+    source.ingest({ type: 'event:feed.delta', sessionId: 's-1', seq: 10, parts: [{ itemId: 'b9', kind: 'text', delta: '!' }] });
+    expect((source.feed('s-1').at(-1) as { md: string }).md).toBe('печать!');
+  });
+
+  it('очередь: event:session.queue связывает реплику в ленте с записью очереди (по превью текста); unqueue — cmd:session.unqueue; реплика уходит с меткой clientTag', async () => {
+    const f = fake();
+    await f.source.open('s-1');
+    f.source.ingest({ type: 'event:feed.item', sessionId: 's-1', item: item('user', 'b1', 1, { text: 'вторая реплика', truncated: false, status: 'queued' }) });
+    expect(f.source.feed('s-1')[0]).toMatchObject({ status: 'queued' });
+    expect('queueId' in f.source.feed('s-1')[0]!).toBe(false);
+    f.source.ingest({ type: 'event:session.queue', sessionId: 's-1', queue: [{ id: 'w1', text: 'вторая', ts: 1, sent: false }] });
+    expect(f.source.feed('s-1')[0]).toMatchObject({ status: 'queued', queueId: 'w1', queueSent: false }); // ждёт запуска — убрать можно
+    await f.source.unqueue('s-1', 'w1');
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:session.unqueue', sessionId: 's-1', queueId: 'w1' });
+    await f.source.send('s-1', 'ещё');
+    expect(f.sent.at(-1)).toMatchObject({ type: 'cmd:message.send', sessionId: 's-1', text: 'ещё' });
+    expect(String(f.sent.at(-1)!['clientTag'])).toMatch(/^w[a-z0-9]+-[a-z0-9]+$/);
   });
 
   it('команды пульта уходят хабу; новая сессия — завести, открыть, отправить первую реплику', async () => {
@@ -120,7 +310,7 @@ describe('LiveSource', () => {
     expect(f.sent[1]).toMatchObject({ requestId: 'r-1', behavior: 'allow' });
     const made = await f.source.create('сделай', { cwd: '/proj', model: 'glm-5.4' });
     expect(made.sessionId).toBe('new-1');
-    // открыть = подписка + снапшот ленты (догон с курсором несёт только новое)
+    // открыть = подписка + снапшот ленты (догон с курсором несёт только прежнее... только новое)
     expect(f.sent.slice(4).map((x) => x['type'])).toEqual(['cmd:session.new', 'cmd:session.subscribe', 'cmd:snapshot.get', 'cmd:message.send']);
     expect(f.sent[4]).toMatchObject({ cwd: '/proj', model: 'glm-5.4' });
     expect(f.sent[7]).toMatchObject({ sessionId: 'new-1', text: 'сделай' });

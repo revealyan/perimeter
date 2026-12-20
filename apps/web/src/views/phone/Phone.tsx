@@ -12,7 +12,8 @@ import { rightsLabel } from '../../lib/access';
 import { LiveEmpty } from '../../components/LiveEmpty';
 import { searchDocs } from '../../lib/search';
 import { cx } from '../../lib/cx';
-import { useConsole } from '../../app/Console';
+import { useConsole, useFeed } from '../../app/Console';
+import { Markdown } from '../../lib/markdown';
 import { Icon, type IconName } from '../../components/Icon';
 import { Rich } from '../../components/Rich';
 import { Toast } from '../../components/Toast';
@@ -150,10 +151,21 @@ function PComposer({ mode, onSent }: { mode: 'session' | 'draft'; onSent: () => 
 }
 
 function PFeedItem({ item, onResolve }: { item: FeedItem; onResolve: (item: Extract<FeedItem, { kind: 'permission' }>, r: 'allow' | 'deny') => void }) {
-  if (item.kind === 'you') return <div className="pme">{item.paragraphs.map((p, i) => <span key={i}><Rich parts={p} />{i < item.paragraphs.length - 1 ? ' ' : ''}</span>)}</div>;
-  if (item.kind === 'think') return null;
+  if (item.kind === 'you') return (
+    <div className="pme" data-status={item.status}>
+      {item.md !== undefined ? <Markdown text={item.md} /> : item.paragraphs.map((p, i) => <span key={i}><Rich parts={p} />{i < item.paragraphs.length - 1 ? ' ' : ''}</span>)}
+      {(item.images ?? 0) > 0 && <span className="qtag imgs"><Icon n="img" s />{item.images}</span>}
+      {item.status === 'queued' && <span className="qtag queued">в очереди</span>}
+    </div>
+  );
+  // живые данные: размышление — только текстом (Thinking/Verbose), строку «Размышление · N с» на телефоне не показываем
+  if (item.kind === 'think') return item.id === undefined ? null : <div className="pthink">{item.typing ? 'Размышляет…' : <Markdown text={item.md ?? ''} />}</div>;
   if (item.kind === 'handoff') return <div className="pagent dim">{'Переехала из VPS · файлы снапшотом за '}{item.snapshot}{', ветка '}<code className="inl">{item.branch}</code></div>;
   if (item.kind === 'moved') return <div className="pagent dim" role="note" data-live="moved-from">Сессия переехала из «{item.from}» — история и настройки с собой; работа продолжается здесь.</div>;
+  if (item.kind === 'compact') return <div className="pagent dim pcompact" role="note">{item.title}{item.meta ? ` · ${item.meta}` : ''}{item.failed && item.error ? ` · ${item.error}` : ''}</div>;
+  if (item.kind === 'stop') return <div className="pquiet">остановлено</div>;
+  if (item.kind === 'error') return <div className="perr" role="alert">{item.text}</div>;
+  if (item.kind === 'notice') return null;
   if (item.kind === 'steps') {
     return (
       <div className="psteps">
@@ -165,6 +177,7 @@ function PFeedItem({ item, onResolve }: { item: FeedItem; onResolve: (item: Extr
     );
   }
   if (item.kind === 'agent') {
+    if (item.md !== undefined) return <div className="pagent"><Markdown text={item.md} typing={item.typing} /></div>;
     return <div className="pagent">{item.paragraphs.map((p, i) => <span key={i}><Rich parts={p} />{item.typing && i === item.paragraphs.length - 1 && <span className="caret"></span>}{i < item.paragraphs.length - 1 ? ' ' : ''}</span>)}</div>;
   }
   if (item.kind !== 'permission') return null;
@@ -338,6 +351,9 @@ export function Phone({ chrome }: { chrome: boolean }) {
   const id = c.view.kind === 'session' ? c.view.id : c.lastSessionId;
   const row = c.sessions.find((s) => s.id === id);
   const data = c.data[id];
+  // лента: в живом режиме — из источника по подписке (печать не перерисовывает весь телефон), в подставном — из состояния
+  const liveFeed = useFeed(c.live && tab === 'f' && row ? id : null);
+  const feed = c.live ? liveFeed : (data?.feed ?? []);
   const liveProject = c.live ? (c.source?.projects ?? []).find((p) => p.id === c.liveProject)?.name : undefined;
   // новое в ленте (запись или ещё напечатанная строка) — лента вниз, сообщение всегда видно над композером;
   // шрифты догружаются позже и лента растёт — низ ещё раз (как в ленте окна)
@@ -349,7 +365,7 @@ export function Phone({ chrome }: { chrome: boolean }) {
     let alive = true;
     document.fonts.ready.then(() => { if (alive) down(); });
     return () => { alive = false; };
-  }, [data?.feed, tab]);
+  }, [feed, tab]);
   return (
     <div className={cx('phone', chrome && 'has-chrome')}>
       {chrome && (
@@ -368,8 +384,8 @@ export function Phone({ chrome }: { chrome: boolean }) {
               : <span className="btn ghost" style={{ padding: '0 8px' }}><Icon n="spark" s />{MODE[c.mode] ?? 'Normal'} <Icon n="d" s /></span>} />
           <div className="pbody">
             <div className="pfeed" ref={pfeedRef}>
-              {(data.feed.length ? data.feed : [{ kind: 'you' as const, paragraphs: [['Напиши агенту — лента пустая']] }]).map((item, i) => (
-                <PFeedItem key={i} item={item} onResolve={(it, r) => c.resolvePermission(it, r)} />
+              {(feed.length ? feed : [{ kind: 'you' as const, paragraphs: [['Напиши агенту — лента пустая']] }]).map((item, i) => (
+                <PFeedItem key={'id' in item && item.id !== undefined ? item.id : `k${i}`} item={item} onResolve={(it, r) => c.resolvePermission(it, r)} />
               ))}
             </div>
             <PComposer mode="session" onSent={() => undefined} />

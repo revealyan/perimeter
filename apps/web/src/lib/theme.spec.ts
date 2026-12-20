@@ -10,7 +10,7 @@ const KEY = 'perimeter:prefs';
 
 describe('настройки темы', () => {
   it('умолчание — тьма и «Как сейчас»; без документа (сервер, тест) — тоже', () => {
-    expect(DEFAULT_PREFS).toEqual({ theme: 'dark', palette: 'beta' });
+    expect(DEFAULT_PREFS).toEqual({ theme: 'dark', palette: 'beta', feedLevel: 'normal' });
     expect(readPrefs()).toEqual(DEFAULT_PREFS);
   });
 
@@ -19,7 +19,7 @@ describe('настройки темы', () => {
     expect(supported({ theme: 'light', palette: 'rose' })).toBe(false);
     expect(supported({ theme: 'dark', palette: 'rose' })).toBe(true);
     expect(supported({ theme: 'light', palette: 'sunset' })).toBe(true);
-    const unsupported: Prefs = { theme: 'light', palette: 'violet' };
+    const unsupported: Pick<Prefs, 'theme' | 'palette'> = { theme: 'light', palette: 'violet' };
     expect(supported(unsupported)).toBe(false);
   });
 

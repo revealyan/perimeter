@@ -52,12 +52,43 @@ export type Nav = 'new' | 'tasks' | 'kb' | 'search';
 /** Часть строки текста: либо строка, либо пилюля инлайн-кода (`code.inl`). */
 export type InlinePart = string | { code: string };
 
-export interface FeedText {
-  kind: 'you' | 'think' | 'agent';
+/**
+ * Запись текста: реплика человека, размышление, ответ агента. Подставной режим — абзацы с инлайн-кодом из макета
+ * (`paragraphs`, `Rich`); живой — исходник markdown от сервера (`md`, компонент `Markdown`), `paragraphs` — тот же
+ * текст абзацами (телефон, поиск). `id` — id элемента хаба (ключ React и адрес для «целиком»).
+ */
+interface FeedTextBase {
   paragraphs: InlinePart[][];
-  /** печатает ли агент прямо сейчас (курсор в конце последнего абзаца) */
   typing?: boolean;
+  id?: string;
+  md?: string;
+  /** живые данные: сервер отдал превью, целиком — cmd:feed.item (part: text) */
+  truncated?: boolean;
 }
+
+export interface FeedYou extends FeedTextBase {
+  kind: 'you';
+  /** живые данные: сколько картинок в реплике (самих картинок сервер не отдаёт) */
+  images?: number;
+  /** живые данные: реплика в очереди сервера (внизу ленты с пометкой); sent — агент взял, стоит в потоке */
+  status?: 'queued' | 'sent';
+  /** живые данные: метка записи очереди (clientTag), по ней реплику можно убрать из очереди */
+  queueId?: string;
+  /** живые данные: реплика уже ушла агенту (в движок, прочитает на следующем шаге) — убрать нельзя */
+  queueSent?: boolean;
+}
+
+export interface FeedThink extends FeedTextBase {
+  kind: 'think';
+  /** живые данные: сколько длилось размышление (до следующего элемента) */
+  durationMs?: number;
+}
+
+export interface FeedAgent extends FeedTextBase {
+  kind: 'agent';
+}
+
+export type FeedText = FeedYou | FeedThink | FeedAgent;
 
 export interface DiffLine {
   a: string | null;
@@ -71,10 +102,21 @@ export interface DiffLine {
 export interface FeedStep {
   tool: string;
   target: string;
-  /** [текст, класс] — например, [['+6', 'add'], [' '], ['−2', 'del']] */
-  res: Array<[string, ('add' | 'del')?]>;
+  /** [текст, класс] — например, [['+6', 'add'], [' '], ['−2', 'del']]; живые данные: run / err / dim / ok */
+  res: Array<[string, ('add' | 'del' | 'run' | 'err' | 'dim' | 'ok')?]>;
   /** дифф прямо под шагом (у правки файла) */
   diff?: DiffLine[];
+  /** живые данные: вызов ещё идёт / закончился / ошибка */
+  status?: 'running' | 'done' | 'error';
+  /** живые данные: текст результата для разворота (вывод Bash, содержимое Read, JSON иного) */
+  result?: string;
+  /** живые данные: живой вывод команды (хвост) дельтами — пока вызов идёт */
+  output?: string;
+  /** живые данные: что обрезано до превью и доступно целиком через cmd:feed.item */
+  full?: Array<'text' | 'input' | 'result' | 'output' | 'diff'>;
+  /** живые данные: id элемента хаба (для «целиком») */
+  itemId?: string;
+  durationMs?: number;
 }
 
 export interface FeedSteps {
@@ -84,6 +126,10 @@ export interface FeedSteps {
   added: number;
   removed: number;
   steps: FeedStep[];
+  /** живые данные: id первого вызова группы (ключ React) */
+  id?: string;
+  /** живые данные: в группе есть идущие вызовы */
+  running?: boolean;
 }
 
 export interface FeedPermission {
@@ -113,7 +159,36 @@ export interface FeedMoved {
   from: string;
 }
 
-export type FeedItem = FeedText | FeedSteps | FeedPermission | FeedHandoff | FeedMoved;
+/** Живые данные: сжатие контекста (элемент compact хаба) — запись с итогом, разворот — изложение. */
+export interface FeedCompact {
+  kind: 'compact';
+  id: string;
+  /** «Контекст сжат» / «Контекст сжат сам — подошёл к окну автокомпакта» / «Сжатие контекста не вышло» */
+  title: string;
+  /** «965K → 18K · минус 98% · 1:56» */
+  meta: string;
+  /** изложение: что агент помнит дальше; нет — нечего разворачивать */
+  summary?: string;
+  error?: string;
+  failed: boolean;
+}
+
+/** Живые данные: ход остановил человек (Esc) — тихая строка, не ошибка. */
+export interface FeedStop { kind: 'stop'; id: string }
+
+/** Живые данные: ошибка хода или движка — словами. */
+export interface FeedError { kind: 'error'; id: string; text: string; code?: string }
+
+/**
+ * Живые данные: служебная строка (решение по карточке, субагент, итог хода с ценой, «сессия готова») — только
+ * в режиме Verbose.
+ */
+export interface FeedNotice { kind: 'notice'; id: string; text: string }
+
+export type FeedItem = FeedText | FeedSteps | FeedPermission | FeedHandoff | FeedMoved | FeedCompact | FeedStop | FeedError | FeedNotice;
+
+/** Режим детализации ленты живых данных (как Claude Code Desktop): Normal — размышление строкой, шаги группой с кратким итогом, правки свёрнуты; Thinking — размышления текстом; Verbose — всё, включая служебное. */
+export type FeedLevel = 'normal' | 'thinking' | 'verbose';
 
 /** Виды карточек — как в палитре «Добавить карточку». */
 export type CardKind = 'file' | 'diff' | 'term' | 'globe' | 'app' | 'tasks' | 'spark' | 'info';

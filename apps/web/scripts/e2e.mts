@@ -124,7 +124,7 @@ export interface Scenario {
   run: (p: Page) => Promise<void>;
 }
 
-const PERM_LAST = '.fcol > .perm:last-child';
+const PERM_LAST = '.fcol .fchunk:last-child > .perm:last-child'; // лента — фрагментами (.fchunk), карточка — последний элемент последнего фрагмента
 const ENV_BTN = '.cbar .pick[aria-haspopup="menu"]';
 // в странице нет замыканий: всё нужное — аргументами
 /** Последняя карточка шагов содержит `k` шагов. */
@@ -209,7 +209,7 @@ const SCENARIOS: Scenario[] = [
       await ask(p, 'Пересобери клиент', 1, 'npm run build');
       await p.clickText(`${PERM_LAST} .btn`, 'Разрешить');
       await p.wait(feedHas, 'итог в новой сессии', 15000, 'Клиент пересобран');
-      const kinds = await p.ev(() => [...document.querySelectorAll('.fcol > *')].map((x) => x.className));
+      const kinds = await p.ev(() => [...document.querySelectorAll('.fchunk > *')].map((x) => x.className));
       // обе реплики, две карточки шагов и три ответа (первый ход, «нашёл», итог команды) — ничего не затёрто
       const count = (part: string): number => kinds.filter((k) => String(k).split(' ').includes(part)).length;
       p.that(count('you') === 2 && count('agent') === 3 && kinds.filter((k) => String(k).includes('steps')).length === 2, `реплики и ответы вдогонку: ${JSON.stringify(kinds)}`);

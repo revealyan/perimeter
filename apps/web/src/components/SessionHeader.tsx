@@ -1,8 +1,11 @@
 // Шапка сессии: название, проект, статус, справа — режим доступа, колонка карточек, «развернуть»; в живом режиме —
-// удалить и «…» (перенос на другой сервер, Э2-7: цель — из сред, переданных приложением; право admin, возможность хоста);
-// колонка карточек в живом режиме открыта по умолчанию (Э3-1: «Изменения» и «Приложение» на данных хоста).
+// режим детализации ленты Normal / Thinking / Verbose (Э3-5, запоминается), удалить и «…» (перенос на другой сервер,
+// Э2-7: цель — из сред, переданных приложением; право admin, возможность хоста); колонка карточек в живом режиме
+// открыта по умолчанию (Э3-1: «Изменения» и «Приложение» на данных хоста).
 import { useRef, useState } from 'react';
 import type { Mode } from '../data/types';
+import { FEED_LEVELS } from '../lib/feedMode';
+import type { FeedLevel } from '../data/types';
 import { PROJECTS } from '../data/sessions';
 import { cx } from '../lib/cx';
 import { useConsole } from '../app/Console';
@@ -26,6 +29,10 @@ export function SessionHeader() {
   const moreRef = useRef<HTMLButtonElement>(null);
   const [transfer, setTransfer] = useState(false);
   const mode = MODES.find(([id]) => id === c.mode)?.[1] ?? 'Normal';
+  // живой режим: режим доступа хаб не переключает — его место занимает режим детализации ленты
+  const levelRef = useRef<HTMLButtonElement>(null);
+  const [levelOpen, setLevelOpen] = useState(false);
+  const levelLabel = FEED_LEVELS.find(([id]) => id === c.prefs.feedLevel)?.[1] ?? 'Normal';
   // живой режим: имя проекта — из списка хаба (у сводки только id)
   const project = (c.live && c.source ? c.source.projects : PROJECTS).find((p) => p.id === c.active?.project)?.name;
   const cardsOn = c.view.kind === 'session' ? (c.cardsOn[c.view.id] ?? c.live) : false;
@@ -44,7 +51,21 @@ export function SessionHeader() {
       {active?.state === 'run' && <span className="st"><i className="dot"></i>работает</span>}
       {active?.state === 'wait' && <span className="st w"><i className="dot"></i>ждёт разрешения</span>}
       <span className="sp"></span>
-      {/* живой режим: режим доступа хаб не переключает — кнопки нет; колонка карточек есть (Э3-1: файлы, изменения, приложение — с хоста) */}
+      {c.live && (
+        <>
+          <button ref={levelRef} type="button" className="gbtn lite" aria-haspopup="menu" aria-expanded={levelOpen} data-live="feed-level" title="Режим ленты: Normal — размышление строкой и шаги группой; Thinking — с размышлениями; Verbose — всё, включая служебное" onClick={() => setLevelOpen((v) => !v)}>{levelLabel} <Icon n="d" /></button>
+          {levelOpen && levelRef.current && (
+            <AnchoredMenu anchor={levelRef.current} onClose={() => setLevelOpen(false)} align="right" width={340} aria-label="Режим ленты">
+              <MenuHead>Режим ленты</MenuHead>
+              {FEED_LEVELS.map(([id, label]) => (
+                <MenuItem key={id} hot={id === c.prefs.feedLevel} onSelect={() => { c.setPrefs({ feedLevel: id as FeedLevel }); setLevelOpen(false); }}>{label}</MenuItem>
+              ))}
+              <MenuSep />
+              <MenuHead>Normal — шаги группой, правки свёрнуты, размышление строкой<br />Thinking — с текстом размышлений<br />Verbose — всё, включая служебное</MenuHead>
+            </AnchoredMenu>
+          )}
+        </>
+      )}
       {!c.live && <button ref={ref} type="button" className="gbtn lite" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>{mode} <Icon n="d" /></button>}
       {!c.live && open && ref.current && (
         <AnchoredMenu anchor={ref.current} onClose={() => setOpen(false)} align="right" width={300} aria-label="Режим доступа">

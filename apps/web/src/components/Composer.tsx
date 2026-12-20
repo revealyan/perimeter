@@ -90,15 +90,22 @@ export function Composer({ mode }: { mode: 'session' | 'draft' }) {
   const toggle = (id: 'env' | 'ctx' | 'model' | 'effort' | 'access') => c.setPopover(c.popover === id ? null : id);
 
   // живой режим: усилие, доступ, среду и вложения хаб не выбирает, контекста не отдаёт — подставные пикеры не показываем;
-  // модель — настоящая, из аккаунта сервера (файл моделей: выбор для новой сессии), в сессии слева — её «аккаунт · модель»
+  // модель — настоящая, из аккаунта сервера (файл моделей: выбор для новой сессии), в сессии слева — её «аккаунт · модель».
+  // Идёт ход — Esc в поле (как в бете) и кнопка «Остановить» на месте отправки, пока поле пустое
   if (c.live) {
     const choices = modelChoices({ models: c.source?.models ?? [], defaultModel: c.source?.defaultModel, profiles: c.source?.profiles ?? [] });
     const labelOf = (key: string): string => choices.find((x) => x.key === key)?.label ?? key;
+    const working = mode === 'session' && c.active?.state === 'run';
+    const stop = (): void => { if (c.active) c.interrupt(c.active.id); };
+    const keyLive = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+      if (e.key === 'Escape' && working) { e.preventDefault(); stop(); return; }
+      key(e);
+    };
     return (
-      <div className="comp" data-live="composer">
+      <div className="comp" data-live="composer" data-working={working ? '1' : undefined}>
         <div className="cbox">
           <textarea ref={ta} className="ctext" rows={1} value={value} placeholder={placeholder} aria-label="Сообщение агенту"
-            onChange={(e) => { setValue(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${e.target.scrollHeight}px`; }} onKeyDown={key} />
+            onChange={(e) => { setValue(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${e.target.scrollHeight}px`; }} onKeyDown={keyLive} />
           <div className="cbar">
             {mode === 'session' && c.active && <span className="dim" style={{ fontSize: 13, padding: '0 4px' }}>{c.active.model}</span>}
             {mode === 'draft' && choices.length > 0 && (
@@ -106,7 +113,9 @@ export function Composer({ mode }: { mode: 'session' | 'draft' }) {
                 open={c.popover === 'model'} toggle={() => toggle('model')} anchor={modelRef} onPick={(k) => { c.setLivePick(k || null); close(); }} />
             )}
             <span className="sp"></span>
-            <button type="button" className={cx('send', value.trim() && 'on')} aria-label="Отправить" disabled={!value.trim()} onClick={send}><Icon n="up" /></button>
+            {working && !value.trim()
+              ? <button type="button" className="send stop on" aria-label="Остановить" title="Остановить ход (Esc)" data-live="stop" onClick={stop}><Icon n="stop" /></button>
+              : <button type="button" className={cx('send', value.trim() && 'on')} aria-label="Отправить" disabled={!value.trim()} onClick={send}><Icon n="up" /></button>}
           </div>
         </div>
       </div>

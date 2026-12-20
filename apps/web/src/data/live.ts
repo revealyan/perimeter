@@ -12,13 +12,22 @@
 // прямо в xterm карточки, минуя состояние React; пришедшее до подписки — копится и отдаётся при onTerm.
 // Браузер (Э3-3) — та же схема: rbOpen/Attach/Ack/Navigate/Input/Resize/Close/List, события event:rb.frame/state/exit —
 // подписчикам onRb(rbId) (кадр — прямо в <img> карточки, без рендера), пришедшее до подписки копится (последний кадр).
-import { deviceListDataSchema, devicePairDataSchema, rbInputSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type ProjectInfoFrame, type RbInput, type SessionSummaryV2 } from '@perimeter/protocol';
+// Лента (Э3-5, принцип «лента не тормозит»): элементы сессии — неизменяемые (дельта — новый объект элемента), по
+// порядку рождения с индексом по id; feed(sessionId) — записи пульта из кэша, пока версия ленты (feedStamp) не
+// изменилась — та же ссылка массива,React не перерисовывает соседние блоки; записи кэшируются по экземпляру элемента
+// (изменился один — пересоздалась одна запись). Уведомление подписчиков говорит, что изменилось: список строк или
+// ленты каких сессий — чужой поток открытую ленту не трогает. История — страницами (cmd:feed.page) кверху по курсору
+// снапшота; обрезанное до превью — кусками cmd:feed.item (feedPart); очередь реплик — по статусу элемента user.
+import { deviceListDataSchema, devicePairDataSchema, rbInputSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type FeedItemOf, type ProjectInfoFrame, type QueuedMessageV2, type RbInput, type SessionSummaryV2 } from '@perimeter/protocol';
 import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, ProfileInfo, ServerInfo } from '../lib/client';
 import type { TransferSide } from '../lib/transfer';
-import type { DiffLine, Env, FeedItem as ConsoleItem, FeedPermission, FeedStep, SessionRow, SessionState as RowState } from './types';
+import type { DiffLine, Env, FeedItem as ConsoleItem, FeedPermission, FeedStep, FeedSteps, FeedText, SessionRow, SessionState as RowState } from './types';
 import { parseProject, parseProjects, parseStorage, type CreateData, type CreateQuery, type InspectData, type InspectQuery, type ScanData, type StorageInfo } from '../lib/projects';
 import { FS_READ_MAX_BYTES, parseFsList, parseFsRead, parseGitStatus, parsePorts, parseRbEvent, parseRbInfo, parseRbList, parseSysStats, parseTermAttach, parseTermEvent, parseTermInfo, parseTermList, type FsList, type FsRead, type GitStatus, type ListenPort, type RbEvent, type RbInfo, type SysStats, type TermAttached, type TermEvent, type TermInfo } from '../lib/panels';
 import { rich } from '../lib/rich';
+import { paragraphsOf } from '../lib/markdown';
+import { diffOf, previewText, sec, stepResult, stepResultText, stepTarget, toolLabel } from '../lib/steps';
+import type { Token } from '../lib/markdown';
 
 type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'> & Partial<Pick<HubClient, 'state' | 'onState' | 'rights' | 'device' | 'features' | 'server' | 'models' | 'defaultModel' | 'profiles'>>;
 
@@ -30,6 +39,12 @@ const START_RETRIES = 5;
 const TERM_EARLY_MAX = 64;
 /** События браузера, пришедшие раньше подписки onRb: кадры тяжёлые — держим последний, state — последний, exit — всегда. */
 const RB_EARLY_MAX = 8;
+/** Печать копится в элементе до превью текста (16 КБ, как режет проектор) — дальше дельты глотаются, блок придёт элементом. */
+const DELTA_TEXT_MAX = 16 * 1024;
+/** Живой вывод команды (хвост) — столько строк держим в элементе. */
+const OUTPUT_TAIL = 4000;
+/** Страница истории — максимум по протоколу. */
+const PAGE_LIMIT = 200;
 
 /** Как пульт вошёл: локальное соединение (туннель, стенд) — все права; снаружи — по ключу устройства или никак. */
 export type AccessState = 'local' | 'connecting' | 'ready' | 'offline' | 'no-key' | 'unauthorized' | 'revoked';
@@ -49,84 +64,175 @@ export interface PendingPermission extends FeedPermission { requestId: string }
 /** Абзацы текста агента: пустые строки между абзацами; в ленте пульта абзац — массив частей. */
 export { paragraphs };
 
-const toolLabel = (tool: string): string => {
-  const known: Record<string, string> = { Bash: 'Команда', Read: 'Чтение', Edit: 'Правка', Write: 'Файл', Glob: 'Поиск', Grep: 'Поиск', WebSearch: 'Поиск в сети', WebFetch: 'Страница', TodoWrite: 'Задачи' };
-  return known[tool] ?? tool;
-};
+/** Что изменилось в источнике: строки списка и/или ленты перечисленных сессий (пусто — только состояние соединения). */
+export interface Change { rows: boolean; feeds: string[] }
 
-const preview = (v: unknown): string => {
-  if (typeof v === 'string') return v;
-  if (v === undefined) return '';
-  try { return JSON.stringify(v); } catch { return String(v); }
-};
+type ToolItem = FeedItemOf<'tool'>;
 
-const sec = (ms: number | undefined): string => (ms === undefined ? '' : ms < 1000 ? `${ms} мс` : `${Math.round(ms / 1000)} с`);
+/** Кэш записей по экземпляру элемента: изменился элемент (новый объект) — пересоздаётся его запись, соседи — те же ссылки. */
+interface QueueBind { id: string; sent: boolean }
+const textCache = new WeakMap<object, { rec: ConsoleItem; endTs?: number; queueId?: string; queueSent?: boolean }>();
+const stepsCache = new WeakMap<object, { first: ToolItem; count: number; rec: FeedSteps }>();
+const otherCache = new WeakMap<object, ConsoleItem>();
 
-/** Строка диффа из хунка: номера строк — счётчики от начала хунка (как у structuredPatch). */
-function diffOf(hunks: Array<{ oldStart: number; newStart: number; lines: Array<{ t: string; text: string }> }>): DiffLine[] {
-  const out: DiffLine[] = [];
-  for (const h of hunks) {
-    let a = h.oldStart;
-    let b = h.newStart;
-    for (const l of h.lines) {
-      if (l.t === 'ctx') out.push({ a: String(a++), b: String(b++), sign: ' ', tokens: [[l.text]] });
-      else if (l.t === 'del') out.push({ a: String(a++), b: null, sign: '−', kind: 'del', tokens: [[l.text]] });
-      else out.push({ a: null, b: String(b++), sign: '+', kind: 'add', tokens: [[l.text]] });
-    }
-  }
-  return out;
+/** Запись служебного элемента (ход, ошибка, сжатие, notice) — по экземпляру элемента, как у текста. */
+function cachedRec(it: HubItem, make: () => ConsoleItem): ConsoleItem {
+  const hit = otherCache.get(it);
+  if (hit) return hit;
+  const rec = make();
+  otherCache.set(it, rec);
+  return rec;
 }
 
-function stepOf(item: Extract<HubItem, { kind: 'tool' }>): FeedStep {
-  const d = item.data;
+type TextItem = Extract<HubItem, { kind: 'user' | 'text' | 'thinking' }>;
+function textRec(it: TextItem, endTs: number | undefined, queue: QueueBind | undefined): ConsoleItem {
+  const hit = textCache.get(it);
+  if (hit && hit.endTs === endTs && hit.queueId === queue?.id && hit.queueSent === queue?.sent) return hit.rec;
+  const text = String(it.data.text);
+  const base = { id: it.id, md: text, paragraphs: paragraphsOf(text), truncated: it.data.truncated === true ? true : undefined, typing: undefined };
+  let rec: ConsoleItem;
+  if (it.kind === 'user') {
+    rec = { kind: 'you', ...base, images: it.data.images, status: it.data.status === 'queued' ? 'queued' : 'sent', queueId: queue?.id, queueSent: queue?.sent };
+  } else if (it.kind === 'thinking') {
+    rec = { kind: 'think', ...base, durationMs: endTs !== undefined && it.ts > 0 && endTs > it.ts ? endTs - it.ts : undefined };
+  } else rec = { kind: 'agent', ...base };
+  const clean = (r: ConsoleItem): ConsoleItem => Object.fromEntries(Object.entries(r).filter(([, v]) => v !== undefined)) as ConsoleItem;
+  rec = clean(rec);
+  textCache.set(it, { rec, endTs, queueId: queue?.id, queueSent: queue?.sent });
+  return rec;
+}
+
+function stepOf(it: ToolItem): FeedStep {
+  const d = it.data;
   const edit = d.edit;
+  // ввод вызова ещё печатается (дельты input_json): заготовка шага с именем инструмента — «Запись · готовит… · идёт»
+  const preparing = typeof d.input === 'object' && d.input !== null && (d.input as { preparing?: true }).preparing === true;
+  const input = preparing ? undefined : d.input;
+  const status = d.status;
   const res: FeedStep['res'] = [];
   if (edit) {
     if (edit.added) res.push([`+${edit.added}`, 'add']);
     if (edit.removed) res.push([`−${edit.removed}`, 'del']);
   }
-  if (d.status === 'running') res.push(['идёт']);
-  else if (d.status === 'error') res.push(['ошибка']);
-  else res.push([`ok${d.durationMs !== undefined ? ` · ${sec(d.durationMs)}` : ''}`]);
-  const target = edit?.path ?? d.title ?? preview(d.input);
-  return { tool: toolLabel(d.tool), target: target.length > 120 ? `${target.slice(0, 119)}…` : target, res, ...(edit && !edit.truncated ? { diff: diffOf(edit.hunks) } : {}) };
+  if (!edit || status !== 'done') res.push(...stepResult(d.tool, input, d.result, status, d.durationMs));
+  const view = preparing ? {} : stepResultText(d.tool, d.result, d.output, status, status === 'error');
+  return {
+    tool: toolLabel(d.tool), target: preparing ? 'готовит ввод…' : stepTarget(d.tool, input, d.title), res, status, itemId: it.id, durationMs: d.durationMs,
+    ...(edit && !edit.truncated ? { diff: diffOf(edit.hunks) } : {}),
+    ...(d.output ? { output: d.output } : {}),
+    ...(view.text !== undefined ? { result: view.text } : view.image ? { result: view.image } : {}),
+    ...(d.full?.length ? { full: d.full } : {}),
+  };
 }
 
+/** Краткий итог вызова словами — для тестов и подписи. */
+export const stepSummary = (it: ToolItem): FeedStep => stepOf(it);
+
 /** Подряд идущие вызовы инструментов — одна карточка шагов (как в макете: шаги свёрнуты в группу). */
-function stepsCard(items: Array<Extract<HubItem, { kind: 'tool' }>>): ConsoleItem {
+function stepsCard(items: ToolItem[]): FeedSteps {
+  const last = items[items.length - 1]!;
+  const hit = stepsCache.get(last);
+  if (hit && hit.first === items[0] && hit.count === items.length) return hit.rec;
   const steps = items.map(stepOf);
   const added = items.reduce((n, i) => n + (i.data.edit?.added ?? 0), 0);
   const removed = items.reduce((n, i) => n + (i.data.edit?.removed ?? 0), 0);
   const files = new Set(items.flatMap((i) => (i.data.edit ? [i.data.edit.path] : []))).size;
   const ms = items.reduce((n, i) => n + (i.data.durationMs ?? 0), 0);
-  const meta = [files ? `${files} файл${files === 1 ? '' : files < 5 ? 'а' : 'ов'}` : '', ms ? sec(ms) : ''].filter(Boolean).join(' · ');
-  return { kind: 'steps', title: `${steps.length} шаг${steps.length === 1 ? '' : steps.length < 5 ? 'а' : 'ов'}`, meta: meta ? `· ${meta}` : '', added, removed, steps };
+  const running = items.some((i) => i.data.status === 'running');
+  const meta = [files ? `${files} файл${files === 1 ? '' : files < 5 ? 'а' : 'ов'}` : '', ms ? sec(ms) : '', running ? `выполняется${items.filter((i) => i.data.status === 'running').length > 1 ? ` ${items.filter((i) => i.data.status === 'running').length}` : ''}` : ''].filter(Boolean).join(' · ');
+  const rec: FeedSteps = { kind: 'steps', id: items[0]!.id, title: `${steps.length} шаг${steps.length === 1 ? '' : steps.length < 5 ? 'а' : 'ов'}`, meta: meta ? `· ${meta}` : '', added, removed, steps, ...(running ? { running: true } : {}) };
+  stepsCache.set(last, { first: items[0]!, count: items.length, rec });
+  return rec;
 }
 
+/** «965 149 → 965K», «17 826 → 17,8K», «1 200 000 → 1,2M». */
+export function shortTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace('.', ',').replace(',0', '')}M`;
+  if (n >= 100_000) return `${Math.round(n / 1000)}K`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace('.', ',').replace(',0', '')}K`;
+  return String(n);
+}
+const clock = (ms: number): string => `${Math.floor(ms / 60_000)}:${String(Math.round((ms % 60_000) / 1000)).padStart(2, '0')}`;
+
+/** Запись о сжатии контекста (элемент compact хаба): заголовок, цифры, изложение. */
+export function compactOf(it: FeedItemOf<'compact'>): ConsoleItem {
+  const d = it.data;
+  const summary = typeof d.summary === 'string' && d.summary.trim() !== '' ? d.summary : undefined;
+  if (d.phase === 'failed') return { kind: 'compact', id: it.id, title: 'Сжатие контекста не вышло', meta: '', failed: true, error: d.error, ...(summary ? { summary } : {}) };
+  const pre = d.preTokens; const post = d.postTokens;
+  const parts: string[] = [];
+  if (pre !== undefined && post !== undefined) { parts.push(`${shortTokens(pre)} → ${shortTokens(post)}`); if (pre > 0 && post < pre) parts.push(`минус ${Math.round((1 - post / pre) * 100)}%`); }
+  else if (pre !== undefined) parts.push(`было ${shortTokens(pre)}`);
+  else if (post !== undefined) parts.push(`стало ${shortTokens(post)}`);
+  if (d.durationMs !== undefined && d.durationMs >= 1000) parts.push(clock(d.durationMs));
+  return { kind: 'compact', id: it.id, title: d.trigger === 'auto' ? 'Контекст сжат сам — подошёл к окну автокомпакта' : 'Контекст сжат', meta: parts.join(' · '), failed: false, ...(summary ? { summary } : {}) };
+}
+
+/** Ошибка хода словами: текст движка; известные подтипы — по-русски. */
+export function turnErrorText(d: FeedItemOf<'turn'>['data']): string {
+  if (d.error && d.error.trim() !== '') return d.error.trim();
+  switch (d.subtype) {
+    case 'error_during_execution': return 'Ход сломался посреди выполнения';
+    case 'error_max_turns': return 'Ход упёрся в лимит шагов';
+    case 'error_max_structured_output_retries': return 'Модель не смогла дать структурный ответ';
+    default: return d.subtype ? `Ход закончился с ошибкой (${d.subtype})` : 'Ход закончился ошибкой';
+  }
+}
+
+export interface FeedOpts { pending?: PendingPermission[]; typing?: boolean; queueOf?: (item: HubItem) => QueueBind | undefined }
+
 /**
- * Элементы ленты хаба (по порядку seq) → записи пульта. Печать (дельты) приходит элементом text/thinking с
- * неполным текстом и typing-меткой; последняя такая запись помечается «печатает», пока ход идёт.
+ * Элементы ленты хаба (по порядку рождения) → записи пульта. Печать (дельты) приходит элементом text/thinking с
+ * неполным текстом (v = 0); последняя такая запись помечается «печатает», пока ход идёт. Реплика в очереди
+ * (status queued) стоит внизу ленты с пометкой, взята агентом — в потоке на своём месте; снятая не рисуется.
+ * Служебное (решения по карточкам, субагенты, итоги хода, «сессия готова») — записями notice (видны в Verbose);
+ * остановленный ход — тихой строкой stop; ошибка — error словами; сжатие контекста — compact.
  */
-export function toConsoleItems(items: HubItem[], o: { pending?: PendingPermission[]; typing?: boolean } = {}): ConsoleItem[] {
+export function toConsoleItems(items: HubItem[], o: FeedOpts = {}): ConsoleItem[] {
   const out: ConsoleItem[] = [];
-  let tools: Array<Extract<HubItem, { kind: 'tool' }>> = [];
-  const flush = () => { if (tools.length) { out.push(stepsCard(tools)); tools = []; } };
-  for (const it of items) {
+  const queued: ConsoleItem[] = [];
+  let tools: ToolItem[] = [];
+  const flush = (): void => { if (tools.length) { out.push(stepsCard(tools)); tools = []; } };
+  for (let k = 0; k < items.length; k++) {
+    const it = items[k]!;
     if (it.kind === 'tool') { tools.push(it); continue; }
     flush();
-    if (it.kind === 'user') { if (it.data.internal !== true) out.push({ kind: 'you', paragraphs: paragraphs(it.data.text) }); }
-    else if (it.kind === 'text') out.push({ kind: 'agent', paragraphs: paragraphs(it.data.text) });
-    else if (it.kind === 'thinking') out.push({ kind: 'think', paragraphs: [[it.data.text]] });
-    // turn, permission (запись о решении), error, notice, compact, subagent — в ленту пульта пока не рисуем
+    // следующий элемент: по его времени — сколько длилось размышление
+    const next = items[k + 1];
+    const endTs = next !== undefined && next.ts > it.ts ? next.ts : undefined;
+    if (it.kind === 'user') {
+      if (it.data.internal === true || it.data.status === 'dropped') continue;
+      const rec = textRec(it, endTs, o.queueOf?.(it));
+      if (it.data.status === 'queued') queued.push(rec); else out.push(rec);
+    } else if (it.kind === 'text' || it.kind === 'thinking') out.push(textRec(it, endTs, undefined));
+    else if (it.kind === 'compact') out.push(cachedRec(it, () => compactOf(it)));
+    else if (it.kind === 'turn') {
+      if (it.data.interrupted === true) out.push(cachedRec(it, () => ({ kind: 'stop', id: it.id })));
+      else if (it.data.isError === true) out.push(cachedRec(it, () => ({ kind: 'error', id: it.id, text: turnErrorText(it.data), ...(it.data.subtype ? { code: it.data.subtype } : {}) })));
+      else {
+        const parts = [it.data.durationMs !== undefined ? sec(it.data.durationMs) : '', it.data.numTurns !== undefined ? `${it.data.numTurns} шаг${it.data.numTurns === 1 ? '' : it.data.numTurns < 5 ? 'а' : 'ов'}` : '', it.data.costUsd !== undefined ? `$${it.data.costUsd.toFixed(2).replace(/\.?0+$/, '')}` : ''].filter(Boolean).join(' · ');
+        if (parts) out.push(cachedRec(it, () => ({ kind: 'notice', id: it.id, text: `Итог хода · ${parts}` })));
+      }
+    } else if (it.kind === 'error') out.push(cachedRec(it, () => ({ kind: 'error', id: it.id, text: it.data.text, code: it.data.code })));
+    else if (it.kind === 'notice') out.push(cachedRec(it, () => ({ kind: 'notice', id: it.id, text: it.data.text })));
+    else if (it.kind === 'permission') {
+      const b = it.data.behavior;
+      out.push(cachedRec(it, () => ({ kind: 'notice', id: it.id, text: `${b === 'allow' ? 'разрешено' : b === 'deny' ? 'отклонено' : 'без ответа'}${it.data.toolName ? ` · ${it.data.toolName}` : ''}${it.data.reason ? ` · ${it.data.reason}` : ''}` })));
+    } else if (it.kind === 'subagent') out.push(cachedRec(it, () => ({ kind: 'notice', id: it.id, text: it.data.phase === 'start' ? `субагент${it.data.agentType ? ` ${it.data.agentType}` : ''} запущен` : 'субагент закончил' })));
   }
   flush();
+  out.push(...queued);
   if (o.typing) {
     const last = out.at(-1);
-    if (last && last.kind === 'agent') (last as { typing?: boolean }).typing = true;
+    if (last && (last.kind === 'agent' || last.kind === 'think')) out[out.length - 1] = { ...last, typing: true } as ConsoleItem;
   }
   if (o.pending?.length) out.push(...o.pending);
   return out;
 }
+
+/** Строки диффа без подсветки — для тестов и снимков. */
+export const diffLines = diffOf;
+export type { Token };
 
 function rowOf(s: SessionSummaryV2, env: Env): SessionRow {
   const state = ROW_STATE[s.state] ?? 'idle';
@@ -146,6 +252,23 @@ function rowOf(s: SessionSummaryV2, env: Env): SessionRow {
   };
 }
 
+const EMPTY_FEED: ConsoleItem[] = [];
+
+/** Лента одной сессии в источнике. */
+interface FeedState {
+  /** элементы по порядку рождения (как отдаёт хаб), новые версии — на месте */
+  items: HubItem[];
+  index: Map<string, number>;
+  /** курсор более старшей страницы (снапшот и cmd:feed.page); null — история кончилась */
+  next: string | null;
+  /** страница читается — повторный запрос не дублируется */
+  loading: Promise<unknown> | null;
+  /** версия ленты: растёт на любое изменение элементов, карточек и печати — по ней кэш записей */
+  stamp: number;
+  cache: ConsoleItem[] | null;
+  cacheStamp: number;
+}
+
 /** Живой источник: кадры хаба приходят в ingest(), пульт читает sessions и feed() и слушает изменения. */
 export class LiveSource {
   readonly env: Env;
@@ -153,9 +276,16 @@ export class LiveSource {
   readonly keyed: boolean;
   private readonly pairs = new Map<string, EventDevicePair['pair']>();
   private rows = new Map<string, SessionRow>();
-  private readonly items = new Map<string, Map<string, HubItem>>();
+  /** ленты открытых сессий: элементы по порядку рождения, индекс по id, курсор старших страниц, версия и кэш записей */
+  private readonly feeds = new Map<string, FeedState>();
   private readonly cards = new Map<string, Map<string, PendingPermission>>();
-  private readonly listeners = new Set<() => void>();
+  /** очередь реплик сессии — из event:session.queue: по записи реплику в ленте можно убрать из очереди */
+  private readonly queues = new Map<string, QueuedMessageV2[]>();
+  private readonly listeners = new Set<(change: Change) => void>();
+  /** что изменилось с прошлого уведомления: строки списка / ленты каких сессий */
+  private touched: Change = { rows: false, feeds: [] };
+  private rowsCache: SessionRow[] | null = null;
+  private sending = 0;
   private readonly opened = new Set<string>();
   /** подписчики потока терминалов: termId → слушатели (карточка «Терминал») */
   private readonly termFans = new Map<string, Set<(ev: TermEvent) => void>>();
@@ -184,7 +314,8 @@ export class LiveSource {
     this.client.onState?.(() => this.onState());
   }
 
-  get sessions(): SessionRow[] { return [...this.rows.values()]; }
+  /** Список строк — та же ссылка, пока строки не менялись (пульт не перерисовывает список на чужие ленты). */
+  get sessions(): SessionRow[] { return this.rowsCache ??= [...this.rows.values()]; }
   /** Список сессий получен от хаба хоть раз: до этого пустой список — не «сессии нет», а «ещё не знаем». */
   get loaded(): boolean { return this.loadedFlag; }
   /** Проекты среды из cmd:project.list / event:projects; имя проекта сессии — отсюда. */
@@ -239,13 +370,114 @@ export class LiveSource {
     return { name, features: this.features, admin: this.can('admin'), cmd: (f, o) => this.client.cmd(f, o) };
   }
 
-  /** Лента открытой сессии в записях пульта; чужую сессию не открывали — пусто. */
+  /**
+   * Лента открытой сессии в записях пульта — та же ссылка массива, пока версия ленты (feedStamp) не изменилась:
+   * React (useSyncExternalStore) сравнивает по ссылке и не перерисовывает ленту на чужой поток. Записи — из кэша
+   * по элементу: изменился один элемент — пересоздалась одна запись. Чужую сессию не открывали — пусто.
+   */
   feed(sessionId: string): ConsoleItem[] {
-    const map = this.items.get(sessionId);
-    if (!map) return [...(this.cards.get(sessionId)?.values() ?? [])];
-    const sorted = [...map.values()].sort((a, b) => a.seq - b.seq || a.v - b.v);
-    return toConsoleItems(sorted, { pending: [...(this.cards.get(sessionId)?.values() ?? [])], typing: this.rows.get(sessionId)?.state === 'run' });
+    const st = this.feeds.get(sessionId);
+    // снапшот для useSyncExternalStore обязан быть стабилен между изменениями: пустая лента — одна и та же
+    if (!st) return EMPTY_FEED;
+    if (st.cache && st.cacheStamp === st.stamp) return st.cache;
+    const queue = this.queues.get(sessionId);
+    const pending = [...(this.cards.get(sessionId)?.values() ?? [])];
+    st.cache = toConsoleItems(st.items, { pending, typing: this.rows.get(sessionId)?.state === 'run', ...(queue?.length ? { queueOf: (it) => this.queueOf(sessionId, it) } : {}) });
+    st.cacheStamp = st.stamp;
+    return st.cache;
   }
+
+  /** Версия ленты: меняется, когда feed() вернул бы другое. */
+  feedStamp(sessionId: string): number { return this.feeds.get(sessionId)?.stamp ?? 0; }
+  /** Есть ли более старая история (курсор снапшота/страницы). */
+  hasOlder(sessionId: string): boolean { return this.feeds.get(sessionId)?.next != null; }
+  /** Число элементов в модели (для стенда). */
+  feedSize(sessionId: string): number { return this.feeds.get(sessionId)?.items.length ?? 0; }
+
+  /**
+   * Реплика в очереди ↔ запись очереди хаба: по превью текста, первая несвязанная. sent: false — реплика ждёт
+   * запуска сессии (убрать можно), true — уже у движка, агент прочитает на следующем шаге (убрать нельзя).
+   */
+  private queueOf(sessionId: string, it: HubItem): QueueBind | undefined {
+    if (it.kind !== 'user' || it.data.status !== 'queued') return undefined;
+    const q = this.queues.get(sessionId) ?? [];
+    const text = String(it.data.text);
+    const hit = q.find((x) => text.startsWith(x.text) || x.text.startsWith(text));
+    return hit ? { id: hit.id, sent: hit.sent === true } : undefined;
+  }
+
+  /** Вставить или заменить элемент (по версии: старая не затирает); позиция — по порядку рождения. */
+  private upsert(st: FeedState, item: HubItem): boolean {
+    const at = st.index.get(item.id);
+    if (at !== undefined) {
+      const cur = st.items[at]!;
+      if ((item.v ?? 0) <= cur.v) return false;
+      st.items[at] = item;
+      return true;
+    }
+    const n = st.items.length;
+    let pos: number;
+    if (n === 0 || item.seq >= st.items[n - 1]!.seq) pos = n;
+    else if (item.seq < st.items[0]!.seq) pos = 0;
+    else { pos = n - 1; while (pos > 0 && st.items[pos - 1]!.seq > item.seq) pos--; }
+    if (pos === n) st.items.push(item); else st.items.splice(pos, 0, item);
+    for (let i = pos; i < st.items.length; i++) st.index.set(st.items[i]!.id, i);
+    return true;
+  }
+
+  private touch(sessionId: string): void {
+    const st = this.feeds.get(sessionId);
+    if (st) st.stamp++;
+    if (!this.touched.feeds.includes(sessionId)) this.touched.feeds.push(sessionId);
+  }
+
+  private state(sessionId: string): FeedState {
+    let st = this.feeds.get(sessionId);
+    if (!st) { st = { items: [], index: new Map(), next: null, loading: null, stamp: 0, cache: null, cacheStamp: -1 }; this.feeds.set(sessionId, st); }
+    return st;
+  }
+
+  /**
+   * Более старая страница истории (cmd:feed.page по курсору) — кверху ленты; повторный вызов, пока читает, — тот же
+   * промис. Курсор null — читать нечего.
+   */
+  async loadOlder(sessionId: string): Promise<number> {
+    const st = this.feeds.get(sessionId);
+    if (!st || st.next === null) return 0;
+    if (st.loading) return st.loading.then(() => 0);
+    const before = st.next;
+    const run = (async () => {
+      const r = await this.client.cmd({ type: 'cmd:feed.page', sessionId, before, limit: PAGE_LIMIT });
+      const d = r['data'] as { items?: HubItem[]; next?: string | null } | undefined;
+      let added = 0;
+      for (const it of d?.items ?? []) if (this.upsert(st, it)) added++;
+      // курсор двигается даже при пустой странице — иначе загрузка не кончится
+      st.next = d?.next ?? null;
+      this.touch(sessionId);
+      this.notify();
+      return added;
+    })().finally(() => { st.loading = null; });
+    st.loading = run;
+    return run;
+  }
+
+  /** Часть элемента целиком (обрезанное до превью: text / input / result / output / diff) — кусками cmd:feed.item. */
+  async feedPart(sessionId: string, itemId: string, part: 'text' | 'input' | 'result' | 'output' | 'diff'): Promise<string> {
+    let out = '';
+    let offset = 0;
+    for (let guard = 0; guard < 256; guard++) {
+      const r = await this.client.cmd({ type: 'cmd:feed.item', sessionId, itemId, part, offset });
+      const d = r['data'] as { chunk?: string; eof?: boolean } | undefined;
+      if (typeof d?.chunk !== 'string') break;
+      out += d.chunk;
+      offset += d.chunk.length;
+      if (d.eof || d.chunk === '') break;
+    }
+    return out;
+  }
+
+  /** Убрать реплику из очереди (ещё не взятую агентом); карточка хаба снимет реплику — элемент станет «снята». */
+  async unqueue(sessionId: string, queueId: string): Promise<void> { await this.client.cmd({ type: 'cmd:session.unqueue', sessionId, queueId }); }
 
   /** Состояние соединения изменилось: переподключение (готовность с новым поколением) — список перечитать; иначе — только уведомить. */
   private onState(): void {
@@ -278,6 +510,7 @@ export class LiveSource {
     const rows = new Map<string, SessionRow>();
     for (const s of (sessions['data'] as { sessions?: SessionSummaryV2[] } | undefined)?.sessions ?? []) rows.set(s.id, rowOf(s, this.env));
     this.rows = rows;
+    this.rowsCache = null;
     if (projects) this.projectList = parseProjects((projects['data'] as { projects?: unknown } | undefined)?.projects);
     this.generation = this.client.state?.generation ?? this.generation;
     this.loadedFlag = true;
@@ -302,7 +535,17 @@ export class LiveSource {
     await this.client.subscribe(sessionId);
     this.opened.add(sessionId);
     const snap = await this.client.cmd({ type: 'cmd:snapshot.get', sessionId });
-    for (const item of ((snap['data'] as { items?: HubItem[] } | undefined)?.items ?? [])) this.ingest({ type: 'event:feed.item', sessionId, item });
+    const d = snap['data'] as { items?: HubItem[]; next?: string | null; partial?: { itemId: string; kind: 'text' | 'thinking' | 'input_json'; text: string; truncated?: boolean } | null } | undefined;
+    const st = this.state(sessionId);
+    for (const item of d?.items ?? []) this.upsert(st, item);
+    if (st.next === null) st.next = d?.next ?? null;
+    // текущая печать на момент снапшота: элемент с её id и накопленным текстом — дельты продолжат его
+    const p = d?.partial;
+    if (p && !st.index.has(p.itemId)) {
+      this.upsert(st, { id: p.itemId, v: 0, seq: Number.MAX_SAFE_INTEGER - 1, ts: 0, kind: p.kind === 'thinking' ? 'thinking' : 'text', data: { text: p.text, truncated: p.truncated === true } } as unknown as HubItem);
+    }
+    this.touch(sessionId);
+    this.notify();
   }
 
   async close(sessionId: string): Promise<void> {
@@ -342,6 +585,8 @@ export class LiveSource {
       case 'event:session.updated': {
         const s = f['session'] as SessionSummaryV2 | undefined;
         if (s) this.rows.set(s.id, rowOf(s, this.env));
+        this.touched.rows = true;
+        this.rowsCache = null;
         break;
       }
       case 'event:session.state': {
@@ -351,36 +596,69 @@ export class LiveSource {
           const next: SessionRow = { ...row, state, ...(state === 'wait' ? { urgent: true } : {}) };
           if (state !== 'wait') delete next.urgent;
           this.rows.set(sessionId, next);
+          this.touched.rows = true;
+          this.rowsCache = null;
+          // состояние хода меняет пометку «печатает» у последней записи — лента тоже изменилась
+          this.touch(sessionId);
+        }
+        break;
+      }
+      case 'event:session.queue': {
+        // очередь реплик: превью и метки; по ним реплика в ленте узнаёт свою запись (чтобы убраться из очереди)
+        const q = f['queue'];
+        if (Array.isArray(q)) {
+          this.queues.set(sessionId, q.filter((x): x is QueuedMessageV2 => typeof x === 'object' && x !== null && typeof (x as { id?: unknown }).id === 'string'));
+          this.touch(sessionId);
         }
         break;
       }
       case 'event:session.deleted':
         this.rows.delete(sessionId);
-        this.items.delete(sessionId);
+        this.rowsCache = null;
+        this.touched.rows = true;
+        this.feeds.delete(sessionId);
         this.cards.delete(sessionId);
+        this.queues.delete(sessionId);
         break;
       case 'event:feed.item': {
         const item = f['item'] as HubItem | undefined;
         if (!item) return;
-        const map = this.items.get(sessionId) ?? new Map<string, HubItem>();
         // у элемента версия только растёт: поздний догон не затирает живое
-        if ((map.get(item.id)?.v ?? -1) <= item.v) map.set(item.id, item);
-        this.items.set(sessionId, map);
+        if (this.upsert(this.state(sessionId), item)) this.touch(sessionId);
         break;
       }
       case 'event:feed.delta': {
-        // печать: дельты клеятся к элементу с его id, готовый блок придёт элементом с версией ≥ 1
+        // печать: дельты клеятся к элементу с его id (новый объект — соседние записи не пересоздаются), готовый блок
+        // придёт элементом с версией ≥ 1; ввод вызова (input_json) — заготовка шага «готовит Write…» с именем
+        // инструмента; живой вывод команды (output) — хвост в элементе вызова
         const seq = typeof f['seq'] === 'number' ? f['seq'] : 0;
-        for (const p of (f['parts'] as Array<{ itemId: string; kind: string; delta: string }> | undefined) ?? []) {
-          const map = this.items.get(sessionId) ?? new Map<string, HubItem>();
-          const cur = map.get(p.itemId);
+        const st = this.state(sessionId);
+        for (const p of (f['parts'] as Array<{ itemId: string; kind: string; delta: string; tool?: string }> | undefined) ?? []) {
+          const at = st.index.get(p.itemId);
+          const cur = at !== undefined ? st.items[at] : undefined;
+          if (p.kind === 'input_json') {
+            if (cur) continue; // вызов уже родился элементом
+            this.upsert(st, { id: p.itemId, v: 0, seq, ts: 0, kind: 'tool', data: { callId: p.itemId, tool: p.tool ?? '…', status: 'running', input: { preparing: true } } } as unknown as HubItem);
+            continue;
+          }
+          if (p.kind === 'output') {
+            // живой вывод — только идущему вызову (готовому результат приклеит элемент с новой версией)
+            if (!cur || cur.kind !== 'tool' || cur.data.status !== 'running') continue;
+            const tail = String(cur.data.output ?? '') + p.delta;
+            st.items[at!] = { ...cur, data: { ...cur.data, output: tail.length > OUTPUT_TAIL ? tail.slice(-OUTPUT_TAIL) : tail } } as HubItem;
+            continue;
+          }
           if (cur && cur.v > 0) continue; // блок уже дописан — дельты к нему опоздали
           const kind = p.kind === 'thinking' ? 'thinking' : 'text';
-          map.set(p.itemId, (cur ?? { id: p.itemId, v: 0, seq, ts: 0, kind, data: { text: '', truncated: false } }) as HubItem);
-          const it = map.get(p.itemId)!;
-          if (it.kind === kind) (it.data as { text: string }).text += p.delta;
-          this.items.set(sessionId, map);
+          if (cur && cur.kind !== kind) continue;
+          if (cur) {
+            const text = String(cur.data.text);
+            st.items[at!] = text.length >= DELTA_TEXT_MAX ? cur : { ...cur, data: { ...cur.data, text: text.length + p.delta.length > DELTA_TEXT_MAX ? text + p.delta.slice(0, DELTA_TEXT_MAX - text.length) : text + p.delta, truncated: text.length + p.delta.length >= DELTA_TEXT_MAX ? true : cur.data.truncated } } as HubItem;
+          } else {
+            this.upsert(st, { id: p.itemId, v: 0, seq, ts: 0, kind, data: { text: p.delta.slice(0, DELTA_TEXT_MAX), truncated: p.delta.length >= DELTA_TEXT_MAX } } as unknown as HubItem);
+          }
         }
+        this.touch(sessionId);
         break;
       }
       case 'event:permission.request': {
@@ -396,10 +674,13 @@ export class LiveSource {
         const map = this.cards.get(sessionId) ?? new Map<string, PendingPermission>();
         map.set(requestId, card);
         this.cards.set(sessionId, map);
+        this.state(sessionId);
+        this.touch(sessionId);
         break;
       }
       case 'event:permission.result':
         this.cards.get(sessionId)?.delete(String(f['requestId'] ?? ''));
+        this.touch(sessionId);
         break;
       case 'event:device.pair': {
         const pair = f['pair'] as EventDevicePair['pair'] | undefined;
@@ -595,7 +876,11 @@ export class LiveSource {
 
   // ─── команды пульта → хаб ───────────────────────────────────────────────
 
-  send(sessionId: string, text: string): Promise<ClientFrame> { return this.client.cmd({ type: 'cmd:message.send', sessionId, text }); }
+  /** Реплика агенту; clientTag — метка, под которой реплика стоит в очереди сессии (по ней же убирается). */
+  send(sessionId: string, text: string): Promise<ClientFrame> {
+    const clientTag = `w${Date.now().toString(36)}-${(++this.sending).toString(36)}`;
+    return this.client.cmd({ type: 'cmd:message.send', sessionId, text, clientTag });
+  }
   respond(sessionId: string, requestId: string, behavior: 'allow' | 'deny'): Promise<ClientFrame> {
     return this.client.cmd({ type: 'cmd:permission.respond', sessionId, requestId, behavior });
   }
@@ -623,7 +908,8 @@ export class LiveSource {
     return { sessionId };
   }
 
-  subscribe(fn: () => void): () => void {
+  /** Подписка на изменения: слушатель узнаёт, что изменилось — строки списка или ленты каких сессий (пачка кадров — одно уведомление). */
+  subscribe(fn: (change: Change) => void): () => void {
     this.listeners.add(fn);
     return () => { this.listeners.delete(fn); };
   }
@@ -631,6 +917,11 @@ export class LiveSource {
   private notify(): void {
     if (this.notifyQueued) return;
     this.notifyQueued = true;
-    queueMicrotask(() => { this.notifyQueued = false; for (const fn of this.listeners) fn(); });
+    queueMicrotask(() => {
+      this.notifyQueued = false;
+      const change = this.touched;
+      this.touched = { rows: false, feeds: [] };
+      for (const fn of this.listeners) fn(change);
+    });
   }
 }

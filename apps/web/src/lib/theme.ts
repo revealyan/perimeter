@@ -1,6 +1,8 @@
 // Тема и палитра — атрибуты <html>: data-theme="dark|light", data-palette="…". Значения — в styles/tokens.css,
 // те же, что в Figma (коллекции «Стекло · Тема» и «Стекло · Палитра»). index.html ставит их до первого кадра.
 import { useCallback, useEffect, useState } from 'react';
+import type { FeedLevel } from '../data/types';
+import { isFeedLevel } from './feedMode';
 
 export const THEMES = ['dark', 'light'] as const;
 export type Theme = (typeof THEMES)[number];
@@ -20,10 +22,12 @@ export type PaletteId = (typeof PALETTES)[number]['id'];
 export interface Prefs {
   theme: Theme;
   palette: PaletteId;
+  /** режим детализации ленты живых данных (Э3-5): Normal — размышление строкой, шаги группой, правки свёрнуты */
+  feedLevel: FeedLevel;
 }
 
-/** По умолчанию — тёмная тема и палитра «Как сейчас» (владелец, 09.12). */
-export const DEFAULT_PREFS: Prefs = { theme: 'dark', palette: 'beta' };
+/** По умолчанию — тёмная тема, палитра «Как сейчас» (владелец, 09.12) и Normal. */
+export const DEFAULT_PREFS: Prefs = { theme: 'dark', palette: 'beta', feedLevel: 'normal' };
 const KEY = 'perimeter:prefs';
 
 const isTheme = (v: string | null | undefined): v is Theme => v === 'dark' || v === 'light';
@@ -31,14 +35,18 @@ const isPalette = (v: string | null | undefined): v is PaletteId => PALETTES.som
 
 /** Палитры, у которых есть вариант для этой темы (остальные — только тёмные). */
 export const palettesFor = (theme: Theme): typeof PALETTES[number][] => PALETTES.filter((p) => theme === 'dark' || p.light);
-export const supported = (prefs: Prefs): boolean => palettesFor(prefs.theme).some((p) => p.id === prefs.palette);
+export const supported = (prefs: Pick<Prefs, 'theme' | 'palette'>): boolean => palettesFor(prefs.theme).some((p) => p.id === prefs.palette);
 
 /** Что стоит на <html> сейчас (index.html уже прочитал адрес и сохранённое). */
 export function readPrefs(): Prefs {
   const d = typeof document === 'undefined' ? null : document.documentElement;
+  // режим ленты <html> не несёт (на первый кадр не влияет): из хранилища, как его пишет applyPrefs
+  let saved: Partial<Prefs> = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Prefs>; } catch { /* нет хранилища — по умолчанию */ }
   return {
     theme: isTheme(d?.dataset.theme) ? d.dataset.theme : DEFAULT_PREFS.theme,
     palette: isPalette(d?.dataset.palette) ? d.dataset.palette : DEFAULT_PREFS.palette,
+    feedLevel: isFeedLevel(saved.feedLevel) ? saved.feedLevel : DEFAULT_PREFS.feedLevel,
   };
 }
 

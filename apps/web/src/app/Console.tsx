@@ -1,6 +1,6 @@
 // Состояние пульта: где мы, что открыто, сессии с лентами и колонками, тосты, настройки. Без supervisor'а лента
 // живёт подставным агентом (lib/scripted.ts): реплика → шаги → ответ → карточка разрешения → результат.
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Access, Card, CardKind, Effort, Env, Mode, TaskColumn, EnvFilter, FeedItem, FeedPermission, Model, SettingId, Settings, SessionRow, Toast } from '../data/types';
 import { ACTIVE_SESSION_ID, CARDS, FEED_AFTER_MOVE, SESSIONS, dataFor, freshSession } from '../data/sessions';
 import { TASK_COLUMNS } from '../data/mock';
@@ -10,7 +10,7 @@ import { usePrefs, type Prefs } from '../lib/theme';
 import { liveUrlParams, parsePick, serverLabel } from '../lib/liveUi';
 import { dirName } from '../lib/panels';
 import { permissionTurn, turn, youItem, type Beat } from '../lib/scripted';
-import type { LiveSource, PendingPermission } from '../data/live';
+import type { Change, LiveSource, PendingPermission } from '../data/live';
 
 export interface SessionData {
   feed: FeedItem[];
@@ -103,6 +103,8 @@ export interface Console extends State, Picks {
   resolvePermission: (item: FeedPermission, answer: 'allow' | 'deny' | 'always') => void;
   /** живой режим: удалить сессию на сервере (работающая не удалится — хаб откажет, покажу тост) */
   deleteSession: (sessionId: string) => void;
+  /** живой режим: остановить ход (Esc, кнопка «Остановить») */
+  interrupt: (sessionId: string) => void;
   toggleCards: () => void;
   setColumnEdit: (on: boolean) => void;
   removeCard: (cardId: string) => void;
@@ -201,7 +203,9 @@ function initialState(live: LiveSource | null): State {
   const s: State = {
     view,
     filter: parseFilter(q.get('filter')),
-    sessions: live ? live.sessions.map((x) => ({ ...x })) : SESSIONS.map((x) => ({ ...x })),
+    // строки живого списка неизменяемы (источник создаёт новые объекты) — та же ссылка, что у источника: sync()
+    // видит «список не менялся» и не перерисовывает пульт на каждый батч печати
+    sessions: live ? live.sessions : SESSIONS.map((x) => ({ ...x })),
     // живой режим: у каждой известной сессии — стартовый набор карточек (Э3-1), ленты придут из источника
     data: live ? Object.fromEntries(live.sessions.map((x) => [x.id, { feed: [], cards: liveCards() }])) : initialData(),
     cardsOn: live ? {} : Object.fromEntries(SESSIONS.map((x) => [x.id, true])),
@@ -261,8 +265,9 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
+  // функция-обновление может вернуть то же состояние — тогда и React получает тот же объект (без перерисовки)
   const patch = useCallback((fn: (s: State) => Partial<State> | null) => {
-    setState((prev) => { const p = fn(prev); return p ? { ...prev, ...p } : prev; });
+    setState((prev) => { const p = fn(prev); return p ? (p === prev ? prev : { ...prev, ...p }) : prev; });
   }, []);
   const patchFeed = useCallback((id: string, fn: (feed: FeedItem[]) => FeedItem[]) => {
     patch((s) => { const d = s.data[id]; return d ? { data: { ...s.data, [id]: { ...d, feed: fn(d.feed) } } } : null; });
@@ -288,21 +293,17 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     runTurn(fresh.row.id, turn(text));
   }, [state.draft, settings.newSessionAccount, patch, runTurn, syncUrl]);
   // ─── живые данные ───
-  // список сессий и ленты открытых сессий — из источника по каждому его изменению; экран, на который смотрели,
-  // пропал из списка — первый из живых (или «новая сессия», пока их нет)
+  // список сессий — из источника по каждому его изменению; ленты живых сессий в состоянии пульта не лежат: Feed и
+  // телефон читают их из источника (useFeed) — печать в своей ленте не перерисовывает весь пульт, чужой поток не
+  // трогает открытую ленту. Ничего не изменилось (чужая лента, тот же список) — то же состояние, React не рисует.
+  // Экран, на который смотрели, пропал из списка — первый из живых (или «новая сессия», пока их нет)
   useEffect(() => {
     if (!live) return;
-    const sync = () => patch((s) => {
+    const sync = (change: Change = { rows: false, feeds: [] }) => patch((s) => {
       const sessions = live.sessions;
-      const data = { ...s.data };
+      let data = s.data;
       // новая для пульта сессия — со стартовым набором карточек (Э3-1: «Изменения» и «Приложение» на данных хоста)
-      for (const x of sessions) data[x.id] = data[x.id] ?? { feed: [], cards: liveCards() };
-      // приехавшая с другого сервера (movedFrom сводки) — строка «переехала из …» над лентой
-      for (const id of Object.keys(data)) {
-        if (!live.isOpen(id)) continue;
-        const from = sessions.find((x) => x.id === id)?.movedFrom;
-        data[id] = { ...data[id]!, feed: from !== undefined ? [{ kind: 'moved', from }, ...live.feed(id)] : live.feed(id) };
-      }
+      for (const x of sessions) if (!data[x.id]) data = { ...data, [x.id]: { feed: [], cards: liveCards() } };
       const cur = s.view.kind === 'session' ? s.view.id : null;
       // «экран исчез» — только когда список от хаба уже получен: при загрузке по ссылке на сессию первый синк раньше списка
       // принимал её за пропавшую и уводил на «новую сессию» (закладка/обновление страницы)
@@ -310,6 +311,8 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
       const view = lost ? (sessions[0] ? { kind: 'session' as const, id: sessions[0].id } : { kind: 'new' as const }) : s.view;
       // выбранный для новой сессии проект удалили (здесь или в другом окне) — новая сессия заведётся без проекта
       const liveProject = s.liveProject !== null && live.loaded && !live.projects.some((p) => p.id === s.liveProject) ? null : s.liveProject;
+      if (data === s.data && sessions === s.sessions && view === s.view && liveProject === s.liveProject) return s;
+      void change;
       return { sessions, data, ...(liveProject !== s.liveProject ? { liveProject } : {}), ...(view !== s.view ? { view, lastSessionId: view.kind === 'session' ? view.id : s.lastSessionId } : {}) };
     });
     const off = live.subscribe(sync);
@@ -351,6 +354,10 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     if (!live) return;
     void live.deleteSession(sessionId).catch((e: unknown) => patch(() => ({ toast: { id: Date.now(), text: `Не удалилась: ${String((e as Error)?.message ?? e).replace(/^[A-Z_]+: /, '').slice(0, 120)}` } })));
   }, [live, patch]);
+  const interrupt = useCallback((sessionId: string) => {
+    if (!live) return;
+    void live.interrupt(sessionId).catch((e: unknown) => patch(() => ({ toast: { id: Date.now(), text: `Не остановилось: ${String((e as Error)?.message ?? e).replace(/^[A-Z_]+: /, '').slice(0, 120)}` } })));
+  }, [live, patch]);
   const resolvePermission = useCallback((item: FeedPermission, answer: 'allow' | 'deny' | 'always') => {
     if (state.view.kind !== 'session') return;
     // живой режим: ответ уходит хабу по id запроса, карточку снимет сам сервер (permission.result)
@@ -374,7 +381,7 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     go,
     setFilter: (f) => patch(() => ({ filter: f })),
     setPopover: (p) => patch(() => ({ popover: p })),
-    send, startSession, resolvePermission, deleteSession, showToast,
+    send, startSession, resolvePermission, deleteSession, interrupt, showToast,
     closeToast: () => patch(() => ({ toast: null })),
     toggleCards: () => patch((s) => (s.view.kind === 'session' ? { cardsOn: { ...s.cardsOn, [s.view.id]: !s.cardsOn[s.view.id] } } : null)),
     setColumnEdit: (on) => patch(() => ({ columnEdit: on })),
@@ -462,4 +469,20 @@ export function useConsole(): Console {
   const c = useContext(Ctx);
   if (!c) throw new Error('useConsole вне ConsoleProvider');
   return c;
+}
+
+const NO_FEED: FeedItem[] = [];
+
+/**
+ * Лента сессии: в живом режиме — из источника по подписке (та же ссылка, пока версия ленты не изменилась: печать
+ * в чужой сессии не перерисовывает открытую ленту), в подставном — из состояния пульта.
+ */
+export function useFeed(sessionId: string | null): FeedItem[] {
+  const c = useConsole();
+  const source = c.source;
+  const sub = useCallback((fn: () => void) => (source ? source.subscribe(() => fn()) : () => undefined), [source]);
+  const snapshot = useCallback(() => (sessionId !== null && source ? source.feed(sessionId) : NO_FEED), [sessionId, source]);
+  // серверный снимок — тот же: рендер в строку (тесты, тонкий десктоп) видит ленту источника
+  const live = useSyncExternalStore(sub, snapshot, snapshot);
+  return source ? live : (sessionId !== null ? c.data[sessionId]?.feed ?? NO_FEED : NO_FEED);
 }
