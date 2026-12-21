@@ -617,8 +617,11 @@ CLI — `claude` пользователя), проекты в хабе и пул
   холодно 323 → тёпло 72 мс. **Нюанс:** в v2 делегирование включено по умолчанию → родитель с in-process MCP стартует
   холодно (как в бете); пул для обычных сессий работает только с `PERIMETER_DELEGATE=0`/`delegate:false`. Открыто:
   prewarm с делегирующим MCP (динамический `callerId`) — улучшение поверх беты; `liveLimits` перенесён минимумом.
-- [ ] **ЭП-7. Мелкое от беты — сервер.** `keys.*` (ключи GitHub для клонов по ssh — `serverKeys.ts`), `session.fork`,
-  `session.archive`/разархив, `cmd:transcript.image` (картинки из транскрипта), `env.probe`, `session.runtime`.
+- [x] **ЭП-7. Мелкое от беты — сервер — сделан 21.12 (журнал).** `cmd:keys.list/create/check`, `cmd:session.fork`
+  (`forkOf` в реестре, `forkFactory`), `cmd:session.archive`, `cmd:transcript.image`, `cmd:env.probe`,
+  `cmd:session.runtime` — маршруты драйвера обоим уровням; попутно починены залипания в сводке и сброс ultracode.
+  Живьём с настоящим CLI не гонялось (форк, `keys.check`).
+**Стоп по слову владельца (21.12: «тормози после ЭП-7»).** Осталось: ЭП-8…ЭП-12.
 - [ ] **ЭП-8. Взять сессию и поиск по транскриптам.** `sessionSearch.ts` беты → хост: `cmd:sessions.search` в форме
   v1 (`FoundSession`, для старого окна), `sessions.adopt` (сессия Claude CLI/Desktop → Perimeter), пульт — «Взять
   сессию» в поиске; поиск v2 (`cmd:search.query`) — транскрипты до ленты и `transcript.image` в сниппетах.
