@@ -9,6 +9,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { vi } from 'vitest';
+// Мигал под нагрузкой всего набора (18–21.12: падал почти в каждом полном прогоне, отдельно всегда зелёный):
+// сценарий длинный — паспорт, ход, interrupt,(cancel), закрытие карточки, idle, второй ход — и на настоящих сокетах
+// не укладывается в 5 с по умолчанию, когда 230 файлов идут параллельно. Логика не менялась.
+vi.setConfig({ testTimeout: 30_000 });
 import WebSocket from 'ws';
 import { EventSchema, PROTOCOL_VERSION, isEvent, parseFrame, type Event, type Frame } from '@perimeter/protocol';
 import { SessionManager } from './session/manager.js';
