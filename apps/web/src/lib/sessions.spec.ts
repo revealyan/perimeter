@@ -1,10 +1,13 @@
-// Список сайдбара: группы по проектам после фильтра среды, ждущие — отдельно, счётчики чипов.
+// Список сайдбара: группы по проектам после фильтра среды, ждущие — отдельно, счётчики чипов; воркеры делегирования
+// (ЭП-2) — вложенными строками под родителем, вне счётчика группы.
 import { describe, expect, it } from 'vitest';
 import type { SessionRow } from '../data/types';
-import { envCounts, sidebarGroups, urgentSessions } from './sessions';
+import { envCounts, isWorker, parentName, sidebarGroups, urgentSessions, workersOf } from './sessions';
 
 const S = (id: string, project: string | null, env: SessionRow['env'], urgent = false): SessionRow =>
   ({ id, name: id, project, env, model: '', time: 'сейчас', state: 'idle', urgent });
+const W = (id: string, parent: string, project: string | null, extra: Partial<SessionRow> = {}): SessionRow =>
+  ({ ...S(id, project, 'vps'), parent, agentOf: 'delegate_to_agent', ...extra });
 const projects = [{ id: 'a', name: 'a', remote: true }, { id: 'b', name: 'b', remote: false }];
 const rows = [S('need', 'a', 'vps', true), S('a1', 'a', 'vps'), S('a2', 'a', 'here'), S('b1', 'b', 'here'), S('loose', null, 'vps')];
 
@@ -35,5 +38,39 @@ describe('список сайдбара', () => {
     expect(sidebarGroups(live, projects, 'all').map((x) => x.project.id)).toEqual(['a', 'b']);
     // проектов нет вовсе (хаб без проектов): сессии, помнящие свои, — группами по id, без проекта — в конце
     expect(sidebarGroups(rows, [], 'all', { projectless: true }).map((x) => [x.project.name, x.sessions.map((s) => s.id)])).toEqual([['a', ['a1', 'a2']], ['b', ['b1']], ['Без проекта', ['loose']]]);
+  });
+  it('воркеры делегирования (ЭП-2): вложенной строкой под родителем, в счётчике группы не считаются; родитель не виден — обычной строкой; ждущий воркер — в «Ждут тебя»', () => {
+    const live = [...rows, W('w1', 'a1', 'a'), W('w2', 'a1', 'a'), W('w3', 'a2', 'a', { profileId: 'zai' }), W('w4', 'gone', 'b'), W('w5', 'loose', null), W('w6', 'a1', 'a', { state: 'wait', urgent: true })];
+    const g = sidebarGroups(live, projects, 'all', { projectless: true });
+    // группа a: строки a1, a2 (счётчик 2 — воркеры не считаются); под a1 — w1, w2, под a2 — w3
+    const a = g.find((x) => x.project.id === 'a')!;
+    expect(a.sessions.map((s) => s.id)).toEqual(['a1', 'a2']);
+    expect([...a.workers.keys()]).toEqual(['a1', 'a2']);
+    expect(a.workers.get('a1')!.map((s) => s.id)).toEqual(['w1', 'w2']);
+    expect(a.workers.get('a2')!.map((s) => s.id)).toEqual(['w3']);
+    // родителя w4 нет в списке — воркер обычной строкой группы b; w5 — под «Без проекта» строкой (родитель loose там же — вложен)
+    expect(g.find((x) => x.project.id === 'b')!.sessions.map((s) => s.id)).toEqual(['b1', 'w4']);
+    expect(g.find((x) => x.project.id === 'b')!.workers.size).toBe(0);
+    const loose = g.find((x) => x.project.id === '')!;
+    expect(loose.sessions.map((s) => s.id)).toEqual(['loose']);
+    expect(loose.workers.get('loose')!.map((s) => s.id)).toEqual(['w5']);
+    // ждущий воркер — не в группе, а в «Ждут тебя» (с пометкой «сабагент · родитель»)
+    expect(urgentSessions(live, 'all').map((s) => s.id)).toEqual(['need', 'w6']);
+    expect(parentName(live, live.find((s) => s.id === 'w6')!)).toBe('a1');
+    expect(parentName(live, live.find((s) => s.id === 'w4')!)).toBe('родитель скрыт');
+    expect(parentName(live, live.find((s) => s.id === 'a1')!)).toBeNull();
+    expect(isWorker(live.find((s) => s.id === 'w1')!)).toBe(true);
+    expect(isWorker(live.find((s) => s.id === 'a1')!)).toBe(false);
+    expect(workersOf(live, 'a1').map((s) => s.id)).toEqual(['w1', 'w2', 'w6']); // ждущий — тоже воркер родителя (в «Ждут тебя»)
+    // фильтр среды: воркер другой среды — строка родителя видна, воркера нет
+    expect(sidebarGroups(live, projects, 'here', { projectless: true }).find((x) => x.project.id === 'a')!.workers.size).toBe(0);
+    // родитель ждёт (не в группе) — его воркер обычной строкой
+    const waiting = live.map((s) => (s.id === 'a2' ? { ...s, urgent: true } : s));
+    expect(sidebarGroups(waiting, projects, 'all').find((x) => x.project.id === 'a')!.sessions.map((s) => s.id)).toEqual(['a1', 'w3']);
+    expect(sidebarGroups(waiting, projects, 'all').find((x) => x.project.id === 'a')!.workers.get('a1')!.length).toBe(2);
+    // в подставных данных (без projectless) — то же правило внутри известных проектов
+    expect(sidebarGroups(live, projects, 'all').map((x) => [x.project.id, x.sessions.map((s) => s.id)])).toEqual([['a', ['a1', 'a2']], ['b', ['b1', 'w4']]]);
+    // пустая группа только из воркеров не появляется: родитель отфильтрован — воркер строкой, пустых групп нет
+    expect(sidebarGroups([W('w', 'nope', 'a')], projects, 'all').map((x) => x.sessions.map((s) => s.id))).toEqual([['w']]);
   });
 });

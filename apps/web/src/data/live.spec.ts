@@ -8,6 +8,7 @@ import type { DeviceRight, FeedItem as HubItem, SessionSummaryV2 } from '@perime
 import { ClientError, type Blocked, type ClientFrame, type ClientState, type HelloDevice } from '../lib/client';
 import { FS_READ_MAX_BYTES, panelRight } from '../lib/panels';
 import type { Signal } from '../lib/notify';
+import type { SessionRow } from './types';
 import { LiveSource, PROJECT_CREATE_TIMEOUT_MS, toConsoleItems } from './live';
 
 const item = (kind: string, id: string, seq: number, data: Record<string, unknown>, v = 1): HubItem => ({ id, v, seq, ts: seq * 1000, kind, data } as unknown as HubItem);
@@ -965,5 +966,159 @@ describe('LiveSource: сигналы уведомлений (Э3-7c)', () => {
     expect(late).toEqual([{ kind: 'turn', sessionId: 's1', seq: 9, ok: true, interrupted: false }, { kind: 'turn', sessionId: 's1', seq: 10, ok: false, interrupted: false, error: 'лимит' }]);
     off2();
     expect(source.sessions[0]!.state).toBe('run');
+  });
+});
+
+describe('делегирование (ЭП-2): воркеры в списке, карточка вызова и итог воркера в ленте, настройки', () => {
+  const W = 'a1b2c3d4-1111-4222-8333-444455556666';
+  const DELEGATE = 'mcp__perimeter__delegate_to_agent';
+  const call = (id: string, seq: number, data: Record<string, unknown>, v = 2): HubItem => item('tool', id, seq, { callId: `c-${id}`, tool: DELEGATE, ...data }, v);
+  const launched = `Воркер «ремонт» запущен на аккаунте z.ai · GLM — zai — вне git: только чтение, команды с спроса — сессия ${W}. Не жди его в этом ходе.`;
+  const result = (id: string, seq: number, text: string, status = 'sent'): HubItem => item('user', id, seq, { text, truncated: false, status, internal: true });
+
+  it('toConsoleItems: вызов delegate_to_agent — карточка делегирования вне группы шагов (воркер, аккаунт, задача, результат, id воркера); живая фаза — по строке воркера и итогу; internal-реплика итога — элементом «Итог воркера»; прочая internal — скрыта', () => {
+    const items: HubItem[] = [
+      item('user', 'b1', 1, { text: 'делегируй обзор', truncated: false, status: 'sent' }),
+      item('tool', 'b2', 2, { callId: 'c1', tool: 'Read', status: 'done', durationMs: 10, input: { file_path: '/a.ts' }, result: { type: 'text', file: { content: 'x' } } }),
+      call('b3', 4, { status: 'done', durationMs: 300, input: { name: 'ремонт', account: 'zai', prompt: 'сделай обзор кода\nи расскажи' }, result: { content: [{ type: 'text', text: launched }] } }, 2),
+      item('tool', 'b5', 5, { callId: 'c2', tool: 'Bash', status: 'done', durationMs: 10, input: { command: 'ls' }, result: { stdout: 'a', stderr: '' } }),
+      result('b6', 6, `[воркер «ремонт» · z.ai · GLM — zai · 42 с · ходов 3 · сессия ${W}]\nОбзор готов.\nПравки воркера: 2 файла (3 insertions(+)) в ветке perimeter/w-a1b2c3d4 — забрать в проект: git merge perimeter/w-a1b2c3d4`),
+      item('user', 'b7', 7, { text: 'внутренняя не воркера', truncated: false, status: 'sent', internal: true }),
+    ];
+    // вызов ещё идёт (v1 — та же карточка новой версией станет «запущен»): воркера нет — starting
+    const running = toConsoleItems([items[0]!, items[1]!, call('b3', 3, { status: 'running', input: { name: 'ремонт', account: 'zai', prompt: 'сделай обзор кода\nи расскажи' } }, 1)]);
+    expect(running.map((f) => f.kind)).toEqual(['you', 'steps', 'delegate']);
+    expect(running[2]).toEqual({ kind: 'delegate', id: 'b3', name: 'ремонт', account: 'zai', prompt: 'сделай обзор кода\nи расскажи', status: 'running', phase: 'starting' });
+    // после ответа — та же карточка по тому же элементу (новая версия), не шаг группы
+    const later = toConsoleItems([...running.length ? [items[0]!, items[1]!] : [], items[2]!]);
+    expect(later.map((f) => f.kind)).toEqual(['you', 'steps', 'delegate']);
+    expect((later[2] as { workerId?: string }).workerId).toBe(W);
+    // вызов вернулся: id воркера из текста; воркера в списке нет (удалён), итог в ленте есть — answered + gone
+    const feed = toConsoleItems(items);
+    expect(feed.map((f) => f.kind)).toEqual(['you', 'steps', 'delegate', 'steps', 'worker-result']);
+    expect(feed[2]).toEqual({ kind: 'delegate', id: 'b3', name: 'ремонт', account: 'zai', prompt: 'сделай обзор кода\nи расскажи', status: 'done', phase: 'answered', result: launched, workerId: W, gone: true });
+    // воркера в списке нет и итога нет — idle + gone («удалён»)
+    expect(toConsoleItems(items.slice(0, 4))[2]).toMatchObject({ phase: 'idle', gone: true });
+    expect(feed[4]).toEqual({
+      kind: 'worker-result', id: 'b6', name: 'ремонт', account: 'z.ai · GLM — zai', secs: 42, turns: 3, workerId: W, text: 'Обзор готов.',
+      changes: { summary: 'Правки воркера: 2 файла (3 insertions(+)) в ветке perimeter/w-a1b2c3d4 — забрать в проект: git merge perimeter/w-a1b2c3d4', branch: 'perimeter/w-a1b2c3d4' },
+    });
+    // живой статус: строка воркера в списке — идёт / ждёт / упал; итог в ленте — «ответил»
+    const worker = (hubState: string): SessionRow => ({ id: W, name: 'ремонт', env: 'vps', model: '', time: '', state: hubState === 'working' ? 'run' : 'idle', hubState, project: null });
+    const phaseOf = (w: SessionRow | undefined, withResult = true): string => { const d = toConsoleItems(withResult ? items : items.slice(0, 4), { workerOf: (id) => (id === W ? w : undefined) }).find((f) => f.kind === 'delegate'); return (d as { phase: string }).phase; };
+    expect(phaseOf(worker('working'), false)).toBe('running');
+    expect(phaseOf(worker('waiting_permission'), false)).toBe('waiting');
+    expect(phaseOf(worker('error'), false)).toBe('down');
+    expect(phaseOf(worker('interrupted'), false)).toBe('stopped');
+    expect(phaseOf(worker('working'))).toBe('answered');
+    expect(phaseOf(undefined)).toBe('answered');
+    expect(phaseOf(undefined, false)).toBe('idle');
+    // отказ хоста — error: воркера нет, текст причины
+    const refused = toConsoleItems([call('b3', 3, { status: 'error', durationMs: 5, input: { prompt: 'x', account: 'kodex' }, result: { content: [{ type: 'text', text: 'DELEGATE_DISABLED: у аккаунта «kodex» делегирование выключено' }] }, isError: true })]);
+    expect(refused[0]).toEqual({ kind: 'delegate', id: 'b3', name: 'сабагент', account: 'kodex', prompt: 'x', status: 'error', phase: 'refused', result: 'DELEGATE_DISABLED: у аккаунта «kodex» делегирование выключено' });
+    // карточка и итог кэшированы: тот же элемент и та же фаза — та же ссылка; изменилась фаза — пересоздалась карточка, соседние записи те же
+    const a = toConsoleItems(items.slice(0, 4), { workerOf: (id) => (id === W ? worker('working') : undefined) });
+    const b = toConsoleItems(items.slice(0, 4), { workerOf: (id) => (id === W ? worker('working') : undefined) });
+    expect(b[2]).toBe(a[2]);
+    expect(b[0]).toBe(a[0]);
+    const c = toConsoleItems(items.slice(0, 4), { workerOf: (id) => (id === W ? worker('dead') : undefined) });
+    expect(c[2]).not.toBe(a[2]);
+    expect((c[2] as { phase: string }).phase).toBe('down');
+    expect(c[0]).toBe(a[0]);
+    expect(c[3]).toBe(a[3]);
+    expect(toConsoleItems([result('b9', 9, `[воркер «x» · yan · сессия ${W}]\nитог`)])[0]).toMatchObject({ kind: 'worker-result', text: 'итог', account: 'yan' });
+    expect(toConsoleItems([result('b8', 8, 'не формат')])).toEqual([]);
+    // пустой итог (ход воркера остановили — хост закрывает его репликой без текста) — не «ответил»: фаза по состоянию воркера
+    const stopped = toConsoleItems(items.slice(0, 4).map((x) => (x.id === 'b3' ? x : x)).concat([result('b6', 6, `[воркер «ремонт» · zai · 1 с · ходов 1 · сессия ${W}]`)]), { workerOf: (id) => (id === W ? worker('interrupted') : undefined) });
+    expect(stopped.map((f) => f.kind)).toEqual(['you', 'steps', 'delegate', 'steps', 'worker-result']);
+    expect(stopped[2]).toMatchObject({ phase: 'stopped' });
+    expect(stopped[4]).toMatchObject({ kind: 'worker-result', text: '', secs: 1, turns: 1 });
+    // после перезагрузки (воркер в списке спокоен — «interrupted» забыто) пустой итог всё равно не «ответил»: «спокоен»
+    expect(toConsoleItems(items.slice(0, 4).concat([result('b6', 6, `[воркер «ремонт» · zai · 1 с · ходов 1 · сессия ${W}]\n`)]), { workerOf: (id) => (id === W ? worker('idle') : undefined) })[2]).toMatchObject({ phase: 'idle' });
+    expect(toConsoleItems([result('b6', 6, `[воркер «ремонт» · zai · сессия ${W}]`)], { workerOf: () => undefined })[0]).toMatchObject({ kind: 'worker-result', text: '' });
+    expect('changes' in toConsoleItems([result('b6', 6, `[воркер «ремонт» · zai · сессия ${W}]`)])[0]!).toBe(false);
+  });
+
+  it('сводка воркера → строка с parent/agentOf и состоянием хаба; состояние воркера меняет ленту родителя (карточка живая); удаление воркера — то же', async () => {
+    const f = fake({ sessions: [summary('p1', { name: 'родитель' }), summary(W, { name: 'ремонт', state: 'working', profile: 'zai', parentSessionId: 'p1', agentOf: 'delegate_to_agent' })] });
+    await f.source.start();
+    expect(f.source.sessions[0]).not.toHaveProperty('parent');
+    expect(f.source.sessions[1]).toMatchObject({ id: W, parent: 'p1', agentOf: 'delegate_to_agent', state: 'run', hubState: 'working', profileId: 'zai' });
+    // родитель открыт: в его ленте — карточка вызова с воркером
+    f.client.cmd = (async (fr: ClientFrame) => ({ ok: true, data: fr['type'] === 'cmd:snapshot.get' ? { items: [call('b3', 3, { status: 'done', durationMs: 300, input: { name: 'ремонт', prompt: 'обзор' }, result: { content: [{ type: 'text', text: launched }] } })] } : {} })) as typeof f.client.cmd;
+    await f.source.open('p1');
+    const card = (): Extract<ReturnType<LiveSource['feed']>[number], { kind: 'delegate' }> => f.source.feed('p1')[0] as never;
+    expect(card()).toMatchObject({ kind: 'delegate', workerId: W, phase: 'running' });
+    const before = f.source.feed('p1');
+    const changes: string[][] = [];
+    const off = f.source.subscribe((ch) => changes.push(ch.feeds));
+    f.source.ingest({ type: 'event:session.state', sessionId: W, seq: 1, state: 'waiting_permission' });
+    expect(f.source.sessions[1]).toMatchObject({ state: 'wait', hubState: 'waiting_permission', urgent: true });
+    expect(f.source.feed('p1')).not.toBe(before);
+    expect(card().phase).toBe('waiting');
+    f.source.ingest({ type: 'event:session.state', sessionId: W, seq: 2, state: 'dead' });
+    expect(card().phase).toBe('down');
+    // «Стоп»: хаб шлёт interrupted, затем idle по итоге хода — строка помнит «остановлен» до следующего рабочего состояния
+    f.source.ingest({ type: 'event:session.state', sessionId: W, seq: 3, state: 'interrupted' });
+    expect(card().phase).toBe('stopped');
+    f.source.ingest({ type: 'event:session.state', sessionId: W, seq: 4, state: 'idle' });
+    expect(f.source.sessions[1]).toMatchObject({ state: 'idle', hubState: 'interrupted' });
+    expect(card().phase).toBe('stopped');
+    // сводка следом (session.updated с state idle) — «остановлен» не стирается; рабочий кадр — стирает
+    f.source.ingest({ type: 'event:session.updated', session: summary(W, { name: 'ремонт', state: 'idle', parentSessionId: 'p1', agentOf: 'delegate_to_agent' }) });
+    expect(f.source.sessions[1]).toMatchObject({ hubState: 'interrupted' });
+    expect(card().phase).toBe('stopped');
+    f.source.ingest({ type: 'event:session.state', sessionId: W, seq: 5, state: 'working' });
+    f.source.ingest({ type: 'event:session.state', sessionId: W, seq: 6, state: 'idle' });
+    expect(f.source.sessions[1]).toMatchObject({ hubState: 'idle' });
+    expect(card().phase).toBe('idle');
+    f.source.ingest({ type: 'event:feed.item', sessionId: 'p1', seq: 3, item: result('b6', 6, `[воркер «ремонт» · zai · 5 с · сессия ${W}]\nготово`) });
+    expect(f.source.feed('p1').map((x) => x.kind)).toEqual(['delegate', 'worker-result']);
+    expect(card().phase).toBe('answered');
+    f.source.ingest({ type: 'event:session.deleted', sessionId: W });
+    expect(card()).toMatchObject({ phase: 'answered', gone: true });
+    await Promise.resolve();
+    expect(changes.every((ids) => ids.includes('p1'))).toBe(true);
+    off();
+    // воркер заведён кадром session.created — родитель тоже перечитан (воркер появляется под ним)
+    const stamp = f.source.feedStamp('p1');
+    f.source.ingest({ type: 'event:session.created', session: summary(W, { name: 'ремонт', parentSessionId: 'p1', agentOf: 'delegate_to_agent' }) });
+    expect(f.source.feedStamp('p1')).toBe(stamp + 1);
+    expect(card().gone).toBeUndefined();
+  });
+
+  it('настройки: canDelegate — по возможности delegate в ack; profileList — cmd:profile.list (отказ — профили из ack); delegateSettings / setDelegateSettings — команды хаба, ответ — форма беты', async () => {
+    const f = fake({ sessions: [] });
+    expect(f.source.canDelegate).toBe(false);
+    const settings: unknown = { account: 'zai', mode: 'auto' };
+    const client = {
+      ...f.client,
+      features: ['subscribe', 'delegate'],
+      profiles: [{ name: 'yan' }],
+      cmd: async (fr: ClientFrame) => {
+        f.sent.push(fr);
+        if (fr['type'] === 'cmd:session.list') return { ok: true, data: { sessions: [] } };
+        if (fr['type'] === 'cmd:profile.list') return { ok: true, data: { profiles: [{ name: 'yan' }, { name: 'kodex', delegate: false }] } };
+        if (fr['type'] === 'cmd:delegate.settings' || fr['type'] === 'cmd:delegate.settings.set') return { ok: true, data: settings };
+        return { ok: true, data: {} };
+      },
+    };
+    const src = new LiveSource(client as never, { env: 'vps' });
+    expect(src.canDelegate).toBe(true);
+    expect(await src.profileList()).toEqual([{ name: 'yan' }, { name: 'kodex', delegate: false }]);
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.list' });
+    expect(await src.delegateSettings()).toEqual({ account: 'zai', mode: 'auto' });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:delegate.settings' });
+    expect(await src.setDelegateSettings({ account: null })).toEqual({ account: 'zai', mode: 'auto' });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:delegate.settings.set', account: null });
+    expect(await src.setDelegateSettings({ mode: 'acceptEdits' })).toEqual({ account: 'zai', mode: 'auto' });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:delegate.settings.set', mode: 'acceptEdits' });
+    // профильный список не читается (старый хаб) — профили из ack на hello
+    const denied = new LiveSource({ ...client, cmd: async (fr: ClientFrame) => { if (fr['type'] === 'cmd:profile.list') throw new ClientError('UNSUPPORTED', 'нет команды'); return { ok: true, data: fr['type'] === 'cmd:session.list' ? { sessions: [] } : {} }; } } as never, { env: 'vps' });
+    expect(await denied.profileList()).toEqual([{ name: 'yan' }]);
+    // отказ настроек — ClientError хаба (UNAUTHORIZED без права admin)
+    const no = new LiveSource({ ...client, cmd: async () => { throw new ClientError('UNAUTHORIZED', 'нужно право admin', { right: 'admin' }); } } as never, { env: 'vps' });
+    await expect(no.delegateSettings()).rejects.toBeInstanceOf(ClientError);
+    await expect(no.setDelegateSettings({ mode: 'plan' })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 });

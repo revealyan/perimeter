@@ -6,9 +6,13 @@ import type { HarnessInfo, ModelInfo, ProfileInfo } from '../lib/client';
 /** Разделы настроек с настоящими данными (остальные пока подставные — в живом режиме скрыты). */
 export const LIVE_SECTIONS: readonly SectionId[] = ['general', 'appearance', 'access', 'projects'];
 
-/** Разделы настроек для списка: живой режим — только с настоящими данными, подставный — все, кроме «Проектов» (их отдаёт лишь хаб). */
-export function visibleSections(live: boolean): typeof SECTIONS {
-  return live ? SECTIONS.filter((s) => (LIVE_SECTIONS as readonly string[]).includes(s.id)) : SECTIONS.filter((s) => s.id !== 'projects');
+/**
+ * Разделы настроек для списка: живой режим — только с настоящими данными, подставный — все, кроме «Проектов» (их
+ * отдаёт лишь хаб) и «Субагентов». «Субагенты» (ЭП-2) — в живом режиме и только когда хост объявил делегирование
+ * (возможность `delegate` в ack на hello): пока хост её не объявил, раздел скрыт.
+ */
+export function visibleSections(live: boolean, o: { delegate?: boolean } = {}): typeof SECTIONS {
+  return live ? SECTIONS.filter((s) => (LIVE_SECTIONS as readonly string[]).includes(s.id) || (s.id === 'agents' && o.delegate === true)) : SECTIONS.filter((s) => s.id !== 'projects' && s.id !== 'agents');
 }
 
 /** Состояние входа — по-русски, для карточки сервера и шапки списка сессий. */

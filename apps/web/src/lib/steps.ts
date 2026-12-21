@@ -4,6 +4,7 @@
 // содержимое Read, JSON иного), дифф по хункам с подсветкой. Копия логики беты (toolFormat.ts, feedModel.ts).
 import type { DiffLine, FeedStep } from '../data/types';
 import { highlightCached } from './highlight';
+import { contentText, DELEGATE_TOOL } from './delegate';
 
 const asObj = (v: unknown): Record<string, unknown> | null => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -27,6 +28,8 @@ export function toolLabel(tool: string): string {
     Glob: 'Поиск', Grep: 'Поиск', WebSearch: 'Поиск в сети', WebFetch: 'Страница', TodoWrite: 'Задачи', Task: 'Субагент', Agent: 'Субагент', AskUserQuestion: 'Вопрос',
     // список задач (TaskCreate/TaskUpdate…, Э3-7b): строкой ленты — что за задача и что с ней, как в бете
     TaskCreate: 'Задача', TaskUpdate: 'Задача', TaskList: 'Задачи', TaskGet: 'Задача',
+    // делегирование (ЭП-2): в ленте родителя — своя карточка (lib/delegate.ts), здесь — глагол для строки шага (поиск, телефон)
+    [DELEGATE_TOOL]: 'Воркер',
   };
   if (known[tool]) return known[tool]!;
   const m = /^mcp__(.+?)__(.+)$/.exec(tool);
@@ -49,6 +52,8 @@ export function stepTarget(tool: string, input: unknown, title: string | undefin
   if (tool === 'TaskUpdate' || tool === 'TaskGet') return str(i['taskId']) ? `#${str(i['taskId'])}` : 'задача';
   if (tool === 'TaskList') return 'список';
   if (tool === 'TaskCreate') return 'новая';
+  // воркер делегирования: имя воркера, нет — первые слова задачи (как в бете: цель — аккаунт, пояснение — имя)
+  if (tool === DELEGATE_TOOL) { const first = str(i['prompt']).split('\n')[0]!.trim(); return first.length > 120 ? `${first.slice(0, 119)}…` : first || 'сабагент'; }
   void tool;
   return JSON.stringify(input ?? {}).slice(0, 120);
 }
@@ -96,6 +101,8 @@ export function stepResult(tool: string, input: unknown, result: unknown, status
     case 'TaskList': { const n = Array.isArray(r?.['tasks']) ? (r!['tasks'] as unknown[]).length : undefined; return n === undefined ? [['ok', 'ok']] : [[count(n, 'задача', 'задачи', 'задач'), 'dim']]; }
     case 'TaskGet': return [['прочитана', 'dim']];
     case 'AskUserQuestion': return [['отвечено', 'ok']];
+    // делегирование: воркер запущен (итог придёт отдельной репликой) — «запущен»
+    case DELEGATE_TOOL: return [['запущен', 'ok'], ...time];
     default: {
       void input;
       return [['ok', 'ok'], ...time];
@@ -132,6 +139,8 @@ export function stepResultText(tool: string, result: unknown, output: string | u
     const parts = [str(r['stdout']), str(r['stderr']) ? `— stderr —\n${str(r['stderr'])}` : ''].filter(Boolean).join('\n');
     return { text: r['interrupted'] === true ? `${parts}\n— прервано —`.trim() : parts, title: 'вывод' };
   }
+  // итог MCP-инструмента (CallToolResult): текст content-блоков, как в бете, — не JSON
+  if (Array.isArray(r?.['content'])) return { text: contentText(result) || compact(result) };
   switch (tool) {
     case 'Read': { const f = asObj(r?.['file']); if (f && str(f['base64'])) return { image: `data:${str(f['type']) || 'image/png'};base64,${str(f['base64'])}` }; if (f && typeof f['content'] === 'string') return { text: str(f['content']), title: `${str(f['filePath'])} · ${f['numLines'] ?? '?'} строк` }; break; }
     case 'Glob': case 'Grep': {

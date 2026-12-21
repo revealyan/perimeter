@@ -5,7 +5,9 @@ import { useEffect, useState, type ReactNode } from 'react';
 import type { FeedItem } from '../../data/types';
 import { SEARCH_DOCS, SECTIONS, kbPagesAfter, type SectionId } from '../../data/mock';
 import { PROJECTS, timeLabel } from '../../data/sessions';
-import { archivedSessions, byEnv, envCounts, sidebarGroups, urgentSessions } from '../../lib/sessions';
+import { archivedSessions, byEnv, envCounts, parentName, sidebarGroups, urgentSessions } from '../../lib/sessions';
+import { accountLabel, canStop, phaseLabel, workerResultTitle } from '../../lib/delegate';
+import { workerAccount } from '../../components/Sidebar';
 import { sidebarProjects } from '../../lib/projects';
 import { LIVE_EMPTY, accessText, harnessChoices, HARNESS_FEATURE, harnessLabel, modelChoices, serverLabel, visibleSections } from '../../lib/liveUi';
 import { ago, rightsLabel } from '../../lib/access';
@@ -54,15 +56,18 @@ function PHeader({ title, sub, right, back }: { title: string; sub?: ReactNode; 
   );
 }
 
-function PRow({ s, on, onClick }: { s: { id: string; name: string; env: string; model: string; time: string; state: string; archived?: boolean; movedTo?: string }; on: boolean; onClick: () => void }) {
+function PRow({ s, on, onClick, sub }: { s: { id: string; name: string; env: string; model: string; time: string; state: string; archived?: boolean; movedTo?: string; profileId?: string }; on: boolean; onClick: () => void; sub?: boolean }) {
   const c = useConsole();
+  // воркер делегирования (ЭП-2): вложенная строка под родителем с бейджем аккаунта
+  const account = sub ? workerAccount(s, c.source?.profiles ?? []) : null;
   return (
-    <button type="button" className={cx('prow', on && 'on', s.archived && 'archived')} aria-current={on ? 'true' : undefined} data-live={s.archived ? 'archived-session' : undefined} onClick={onClick}>
+    <button type="button" className={cx('prow', on && 'on', s.archived && 'archived', sub && 'sub')} aria-current={on ? 'true' : undefined} data-live={sub ? 'worker' : s.archived ? 'archived-session' : undefined} onClick={onClick}>
       <span className="nm">{s.name}</span>
+      {account !== null && <span className="badge" data-live="worker-account">{account}</span>}
       {s.state === 'run' && <span className="st"><i className="dot"></i></span>}
       {s.state === 'wait' && <span className="st w"><i className="dot"></i>ждёт</span>}
-      {/* переехавшая на другой сервер (Э2-7) — «→ куда» вместо модели */}
-      <span className="evm">{s.archived ? <><Icon n="arrow" s /> {s.movedTo ?? 'в архиве'}</> : c.live ? s.model : s.env === 'vps' ? 'VPS' : 'здесь'}</span><span className="tm">{timeLabel(s.time)}</span>
+      {/* переехавшая на другой сервер (Э2-7) — «→ куда» вместо модели; воркер без своей модели — только бейдж аккаунта (дубль «zai» не нужен) */}
+      {!(sub && (s.model === '' || s.model === s.profileId)) && <span className="evm">{s.archived ? <><Icon n="arrow" s /> {s.movedTo ?? 'в архиве'}</> : c.live ? s.model : s.env === 'vps' ? 'VPS' : 'здесь'}</span>}<span className="tm">{timeLabel(s.time)}</span>
     </button>
   );
 }
@@ -83,13 +88,17 @@ function PSessions({ onOpen, onCreate }: { onOpen: (id: string) => void; onCreat
         <div className="pchips">{chip('all', `Все ${n.all}`)}{!c.live && <>{chip('here', `Здесь ${n.here}`, true)}{chip('vps', `VPS ${n.vps}`, true)}</>}</div>
         <div className="plist">
           {c.live && c.sessions.length === 0 && <LiveEmpty title="Сессии" text={LIVE_EMPTY.sessions} />}
+          {/* воркер, ждущий разрешения (ЭП-2), — в «Ждут тебя» с пометкой «сабагент · родитель» */}
           {urgentSessions(c.sessions, c.filter).map((s) => (
-            <button type="button" className="prow" style={{ paddingLeft: 10 }} key={s.id} onClick={() => onOpen(s.id)}><span className="nm">{s.name}</span><span className="st w"><i className="dot"></i>ждёт</span><span className="tm">{timeLabel(s.time)}</span></button>
+            <button type="button" className="prow" style={{ paddingLeft: 10 }} key={s.id} onClick={() => onOpen(s.id)}><span className="nm">{s.name}</span>{s.parent !== undefined && <span className="evm subof" data-live="worker-of" data-worker-of={s.parent}>сабагент · {parentName(c.sessions, s)}</span>}<span className="st w"><i className="dot"></i>ждёт</span><span className="tm">{timeLabel(s.time)}</span></button>
           ))}
-          {groups.map(({ project, sessions }) => (
+          {groups.map(({ project, sessions, workers }) => (
             <div className="pgroup" key={project.id} data-project-group={project.id}>
               <div className="pproj"><Icon n="folder" />{project.name}<span className="n">{sessions.length}</span></div>
-              {sessions.map((s) => <PRow key={s.id} s={s} on={s.id === c.active?.id} onClick={() => onOpen(s.id)} />)}
+              {sessions.map((s) => [
+                <PRow key={s.id} s={s} on={s.id === c.active?.id} onClick={() => onOpen(s.id)} />,
+                ...(workers.get(s.id) ?? []).map((w) => <PRow key={w.id} s={w} on={w.id === c.active?.id} onClick={() => onOpen(w.id)} sub />),
+              ])}
             </div>
           ))}
           {/* живой режим: переехавшие на другой сервер — внизу, тусклые, «→ куда» (переносить с телефона нельзя — целей нет) */}
@@ -165,8 +174,37 @@ function PComposer({ mode, onSent }: { mode: 'session' | 'draft'; onSent: () => 
 }
 
 function PFeedItem({ item, onResolve }: { item: FeedItem; onResolve: (item: Extract<FeedItem, { kind: 'permission' }>, r: 'allow' | 'deny') => void }) {
+  const c = useConsole();
   // id элемента хаба — на корне записи: переход из поиска (Э3-7a) находит её в ленте телефона
   const fid = 'id' in item && item.id !== undefined ? { 'data-feed-id': item.id } : {};
+  // делегирование (ЭП-2): карточка вызова — воркер, аккаунт, статус, «Открыть ленту» и «Стоп» (без права записи — подсказка)
+  if (item.kind === 'delegate') {
+    const live = item.phase === 'starting' || item.phase === 'running' || item.phase === 'waiting';
+    return (
+      <div className={cx('pdlgc', item.phase)} data-live="delegate" data-phase={item.phase} data-worker={item.workerId} {...fid}>
+        <div className="ph"><Icon n="bot" s /><b>Воркер «{item.name}»</b><span className="acct">{accountLabel(item.account, c.source?.profiles ?? [])}</span><span className={cx('st', live && 'run')}><i className="dot"></i>{phaseLabel(item.phase, item.gone)}</span></div>
+        <div className="task">{item.prompt.split('\n')[0]}</div>
+        {item.workerId !== undefined && !item.gone && (
+          <div className="pa">
+            <button type="button" className="pbtn sec" data-live="delegate-open" onClick={() => c.go({ kind: 'session', id: item.workerId! })}>Открыть ленту</button>
+            {canStop(item.phase) && (c.source?.can('write')
+              ? <button type="button" className="pbtn sec" data-live="delegate-stop" onClick={() => c.interrupt(item.workerId!)}>Стоп</button>
+              : <button type="button" className="pbtn sec" disabled title="Остановить воркера нельзя: у этого устройства нет права записи">Стоп</button>)}
+          </div>
+        )}
+        {item.result && item.status === 'error' && <div className="dres">{item.result}</div>}
+      </div>
+    );
+  }
+  // итог воркера (ЭП-2): внутренняя реплика родителю — текст и сводка правок открыты
+  if (item.kind === 'worker-result') return (
+    <div className={cx('pagent pwres', item.failed && 'bad')} role="note" data-live="worker-result" {...fid}>
+      <div className="ph"><span className="ttl"><Icon n="bot" s />{workerResultTitle(item)}{item.pending && <span className="dim"> · ещё работает</span>}</span>{item.workerId && <button type="button" className="lnkbtn" data-live="worker-result-open" onClick={() => c.go({ kind: 'session', id: item.workerId! })}>Открыть ленту</button>}</div>
+      {item.text && <Markdown text={item.text} />}
+      {!item.text && !item.changes && <div className="dim" style={{ fontSize: 13.5 }}>Без текста — ход воркера остановлен до ответа.</div>}
+      {item.changes && <div className="wch"><Icon n="branch" s /><span>{item.changes.summary}</span></div>}
+    </div>
+  );
   if (item.kind === 'you') return (
     <div className="pme" data-status={item.status} {...fid}>
       {item.md !== undefined ? <Markdown text={item.md} /> : item.paragraphs.map((p, i) => <span key={i}><Rich parts={p} />{i < item.paragraphs.length - 1 ? ' ' : ''}</span>)}
@@ -341,7 +379,7 @@ function PLiveSearch({ onOpen }: { onOpen: (id: string, jump?: ItemJump | null) 
 /** Настройки на телефоне: список разделов → раздел; разделом управляет «Ещё» (ссылка «Проекты» из новой сессии открывает его сразу). */
 function PSettings({ section, setSection }: { section: SectionId | null; setSection: (s: SectionId | null) => void }) {
   const c = useConsole();
-  const sections = visibleSections(c.live);
+  const sections = visibleSections(c.live, { delegate: c.source?.canDelegate ?? false });
   if (!section) {
     return (
       <>
@@ -478,7 +516,7 @@ export function Phone({ chrome }: { chrome: boolean }) {
       {tab === 's' && <PSessions onOpen={open} onCreate={() => { setDraft(true); setTab('f'); }} />}
       {tab === 'f' && !draft && row && data && (
         <>
-          <PHeader title={row.name} back={() => setTab('s')} sub={c.live ? `${row.harness && row.harness !== 'claude' ? `${harnessLabel(row.harness, c.source?.harnesses ?? [])} · ` : ''}${row.model} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}` : `${row.project ?? ''} · ${row.env === 'vps' ? 'VPS' : 'здесь'} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}`}
+          <PHeader title={row.name} back={() => setTab('s')} sub={c.live ? `${row.parent !== undefined ? `воркер · родитель ${parentName(c.sessions, row)} · ` : ''}${row.harness && row.harness !== 'claude' ? `${harnessLabel(row.harness, c.source?.harnesses ?? [])} · ` : ''}${row.model} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}` : `${row.project ?? ''} · ${row.env === 'vps' ? 'VPS' : 'здесь'} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}`}
             right={c.live
               ? <button type="button" className="gbtn ic" style={{ width: 34, height: 34 }} title="Удалить сессию" aria-label="Удалить сессию" data-live="delete-session"
                   onClick={() => { if (window.confirm(`Удалить сессию «${row.name}»? Переписка и журнал уйдут с сервера.`)) c.deleteSession(row.id); }}><Icon n="trash" s /></button>

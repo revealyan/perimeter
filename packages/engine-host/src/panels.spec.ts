@@ -82,7 +82,8 @@ async function rig(o: { panels?: PanelService; driverOpts?: Partial<SessionDrive
   const r = { dir, proj, token, cwds: new Map<string, string>() } as unknown as Rig;
   const started = await startEngineHost({
     port: 0, token,
-    driver: { factory: () => fakeQuery(newIo(), (io) => echo(io)), ...o.driverOpts, ...(o.panels ? { panels: o.panels } : {}) },
+    // delegate.env — пустое окружение: возможность `delegate` (ЭП-2) не зависит от PERIMETER_DELEGATE процесса тестов
+    driver: { factory: () => fakeQuery(newIo(), (io) => echo(io)), delegate: { env: {} }, ...o.driverOpts, ...(o.panels ? { panels: o.panels } : {}) },
   });
   Object.assign(r, started);
   cleanups.push(async () => { try { await started.host.close(); } catch { /* уже остановлен */ } });
@@ -269,7 +270,8 @@ describe('панели хоста: файлы, git, порты, нагрузка
     const old = await client(hub, 1);
     const hello1 = await old.cmd({ type: 'cmd:hello', lastSeq: {} });
     // уровень 1 — v1-набор плюс возможности хоста: старое окно незнакомые строки игнорирует
-    expect(data(hello1)).toEqual({ features: ['ping', 'delegate-settings', 'session.transfer', 'panels'] });
+    // delegate (ЭП-2) — делегирование включено по умолчанию: хост объявляет и его
+    expect(data(hello1)).toEqual({ features: ['ping', 'delegate-settings', 'session.transfer', 'panels', 'delegate'] });
     // хост без панелей (подставной движок без features): ack и features() без panels
     const token = randomBytes(8).toString('hex');
     const bare = new EngineHost({ port: 0, token, driver: { command: async (): Promise<{ ok: false; code: string; message: string }> => ({ ok: false, code: 'UNSUPPORTED', message: 'стенд без панелей' }) } as EngineDriver });

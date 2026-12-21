@@ -1,6 +1,7 @@
 // Лента сессии: сообщения человека, «размышление», карточка шагов с диффом, ответ агента, карточка разрешения,
 // строка «переехала из VPS»; на живых данных — ещё очередь реплик, сжатие контекста, «остановлено», ошибки словами,
-// служебное (Verbose) и картинки на весь экран. Новая запись — лента вниз, но только пока человек внизу.
+// служебное (Verbose) и картинки на весь экран; делегирование (ЭП-2) — карточка вызова delegate_to_agent (воркер,
+// аккаунт, задача, живой статус, «Открыть ленту», «Стоп») и итог воркера отдельным элементом. Новая запись — лента вниз, но только пока человек внизу.
 // Не тормозит (scope-v1.md §2.4): лента режется на фрагменты по 50 записей (memo по содержимому, content-visibility),
 // строка — memo по записи (записи неизменяемые, меняется одна — перерисовалась одна), печать — каретка в меняющемся
 // блоке, подсветка и разбор — с кэшем (lib/highlight.ts, lib/markdown.tsx).
@@ -12,7 +13,8 @@ import { useConsole, useFeed } from '../app/Console';
 import { Icon } from './Icon';
 import { Rich } from './Rich';
 import { Markdown } from '../lib/markdown';
-import { diffOpen, stepsShown, thinkOpen, thinkTitle, visibleIn } from '../lib/feedMode';
+import { delegateOpen, diffOpen, stepsShown, thinkOpen, thinkTitle, visibleIn, workerResultOpen } from '../lib/feedMode';
+import { accountLabel, canStop, phaseLabel, workerResultTitle } from '../lib/delegate';
 import { useItemJump } from '../lib/jump';
 import type { LiveSource } from '../data/live';
 import { Btn } from './primitives';
@@ -217,7 +219,7 @@ export function MovedLine({ item }: { item: Extract<FeedItem, { kind: 'moved' }>
 }
 
 type FeedConsole = ReturnType<typeof useConsole>;
-interface RowCtx { sid: string | null; source: LiveSource | null; resolve: FeedConsole['resolvePermission']; canWrite: boolean; onImage: (img: Img) => void }
+interface RowCtx { sid: string | null; source: LiveSource | null; resolve: FeedConsole['resolvePermission']; canWrite: boolean; onImage: (img: Img) => void; /** открыть сессию (ЭП-2: «Открыть ленту» воркера) */ open: (sessionId: string) => void; /** остановить ход сессии (ЭП-2: «Стоп» воркеру — cmd:interrupt) */ interrupt: (sessionId: string) => void; profiles: ReadonlyArray<{ name: string; displayName?: string }> }
 
 function YouRow({ item, level, ctx }: { item: Extract<FeedItem, { kind: 'you' }>; level: FeedLevel; ctx: RowCtx }) {
   const full = useFull(ctx.source, ctx.sid, item.id, 'text');
@@ -271,6 +273,78 @@ function CompactRow({ item, onImage }: { item: Extract<FeedItem, { kind: 'compac
   );
 }
 
+const firstLine = (text: string): string => (text.split('\n')[0] ?? '').trim();
+
+/**
+ * Карточка делегирования (ЭП-2): вызов delegate_to_agent в ленте родителя — воркер, аккаунт, задача (свёрнута,
+ * разворот по клику; в Verbose раскрыта), живой статус его сессии («идёт» / «ждёт разрешения» / «ответил» / «упал»…),
+ * «Открыть ленту» — в сессию воркера, «Стоп» — cmd:interrupt воркеру (без права записи — подсказка).
+ */
+function DelegateCard({ item, level, ctx }: { item: Extract<FeedItem, { kind: 'delegate' }>; level: FeedLevel; ctx: RowCtx }) {
+  const [open, setOpen] = useState<boolean>(() => delegateOpen(level));
+  const account = accountLabel(item.account, ctx.profiles);
+  const live = item.phase === 'starting' || item.phase === 'running' || item.phase === 'waiting';
+  const bad = item.phase === 'down' || item.phase === 'refused';
+  const stop = canStop(item.phase);
+  return (
+    <div className={cx('dlgc', item.phase, open && 'open', item.gone && 'gone')} data-live="delegate" data-phase={item.phase} data-feed-id={item.id} data-worker={item.workerId} data-status={item.status} aria-expanded={open || item.status === 'error'}>
+      <div className="dh" role="button" tabIndex={0} aria-expanded={open} title={item.prompt} onClick={() => setOpen((v) => !v)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen((v) => !v); } }}>
+        <Icon n="bot" />
+        <b>Воркер «{item.name}»</b>
+        <span className="acct" data-live="delegate-account">{account}</span>
+        <span className="task">{firstLine(item.prompt) || 'задача'}</span>
+        <span className={cx('st', live && 'run', bad && 'bad')} data-live="delegate-status"><i className="dot"></i>{phaseLabel(item.phase, item.gone)}</span>
+      </div>
+      <div className="dact">
+        {item.workerId !== undefined && !item.gone && <button type="button" className="btn ghost sm" data-live="delegate-open" onClick={() => ctx.open(item.workerId!)}>Открыть ленту</button>}
+        {item.workerId !== undefined && !item.gone && stop && (ctx.canWrite
+          ? <button type="button" className="btn ghost sm" data-live="delegate-stop" onClick={() => ctx.interrupt(item.workerId!)}>Стоп</button>
+          : <button type="button" className="btn ghost sm" data-live="delegate-stop" disabled title="Остановить воркера нельзя: у этого устройства нет права записи">Стоп</button>)}
+      </div>
+      {/* отказ хоста раскрыт сразу — причина текстом; остальное (задача, результат) — по клику, в Verbose — сразу */}
+      {(open || item.status === 'error') && (
+        <div className="dbody" data-live="delegate-body">
+          {open && item.prompt && <pre className="dprompt">{item.prompt}</pre>}
+          {item.result && <pre className={cx('dres', item.status === 'error' && 'err')}>{item.result}</pre>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Сводка правок воркера с веткой кодом: «… в ветке <code>perimeter/w-…</code> — забрать в проект: git merge …». */
+function ChangesLine({ summary, branch }: { summary: string; branch?: string }) {
+  if (!branch) return <span>{summary}</span>;
+  const at = summary.indexOf(branch);
+  if (at < 0) return <span>{summary}</span>;
+  return <span>{summary.slice(0, at)}<code className="inl">{branch}</code>{summary.slice(at + branch.length)}</span>;
+}
+
+/**
+ * Итог воркера (ЭП-2): внутренняя реплика родителю — не реплика человека; строка с именем, аккаунтом, временем и
+ * ходами, разворот — текст итога (markdown) и сводка правок с веткой; упал — с предупреждением. Normal — свёрнуто, Verbose — развёрнуто.
+ */
+function WorkerResultRow({ item, level, ctx, onImage }: { item: Extract<FeedItem, { kind: 'worker-result' }>; level: FeedLevel; ctx: RowCtx; onImage: (img: Img) => void }) {
+  const [open, setOpen] = useState<boolean>(() => workerResultOpen(level));
+  return (
+    <div className={cx('wres', item.failed && 'bad', item.pending && 'pending', open && 'open')} role="note" aria-label={workerResultTitle(item)} data-live="worker-result" data-feed-id={item.id} data-worker={item.workerId}>
+      <div className="cline">
+        <span className="rule" aria-hidden />
+        <button type="button" className="lbl" aria-expanded={open} onClick={() => setOpen((v) => !v)}><Icon n={open ? 'd' : 'r'} s /><Icon n="bot" s />{workerResultTitle(item)}{item.failed && <Icon n="warn" s />}{item.pending && <span className="dim"> · ещё работает</span>}</button>
+        {item.workerId && <button type="button" className="lnkbtn" data-live="worker-result-open" onClick={() => ctx.open(item.workerId!)}>Открыть ленту</button>}
+        <span className="rule" aria-hidden />
+      </div>
+      {open && (
+        <div className="wsum" data-live="worker-result-body">
+          {item.text && <Markdown text={item.text} onImage={(src, alt) => onImage({ src, alt })} />}
+          {!item.text && !item.changes && <span className="dim">Без текста — ход воркера остановлен до ответа.</span>}
+          {item.changes && <div className="wch"><Icon n="branch" s /><span><ChangesLine summary={item.changes.summary} branch={item.changes.branch} /></span></div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const StopRow = ({ item }: { item: Extract<FeedItem, { kind: 'stop' }> }) => <div className="quiet" data-feed-id={item.id}>остановлено</div>;
 const ErrorRow = ({ item }: { item: Extract<FeedItem, { kind: 'error' }> }) => <div className="errline" role="alert" data-feed-id={item.id}><Icon n="warn" s /><span>{item.text}</span>{item.code && <span className="dim">{item.code}</span>}</div>;
 const NoticeRow = ({ item }: { item: Extract<FeedItem, { kind: 'notice' }> }) => <div className="notice" data-feed-id={item.id}>{item.text}</div>;
@@ -288,6 +362,8 @@ const FeedRow = memo(function FeedRow({ item, level, ctx }: { item: FeedItem; le
     case 'stop': return <StopRow item={item} />;
     case 'error': return <ErrorRow item={item} />;
     case 'notice': return <NoticeRow item={item} />;
+    case 'delegate': return <DelegateCard item={item} level={level} ctx={ctx} />;
+    case 'worker-result': return <WorkerResultRow item={item} level={level} ctx={ctx} onImage={ctx.onImage} />;
     default: return <div className={item.kind} data-feed-id={item.id}><TextOf item={item} onImage={ctx.onImage} /></div>;
   }
 }, (a, b) => a.item === b.item && a.level === b.level && a.ctx === b.ctx);
@@ -415,7 +491,9 @@ export function Feed() {
   // из поиска (Э3-7a): встать на элемент, при необходимости подгрузив историю
   useItemJump(c, sid, items.length);
   const onImage = useCallback((x: Img) => setImg(x), []);
-  const ctx = useMemo<RowCtx>(() => ({ sid, source: c.source, resolve: c.resolvePermission, canWrite: c.source?.can('write') ?? false, onImage }), [sid, c.source, c.resolvePermission, onImage]);
+  // делегирование (ЭП-2): «Открыть ленту» и «Стоп» — команды пульта; профили — подписи аккаунтов воркеров
+  const openSession = useCallback((id: string) => c.go({ kind: 'session', id }), [c.go]);
+  const ctx = useMemo<RowCtx>(() => ({ sid, source: c.source, resolve: c.resolvePermission, canWrite: c.source?.can('write') ?? false, onImage, open: openSession, interrupt: c.interrupt, profiles: c.source?.profiles ?? [] }), [sid, c.source, c.resolvePermission, onImage, openSession, c.interrupt]);
   const moved = c.live && c.active?.movedFrom !== undefined ? c.active.movedFrom : undefined;
   return (
     <div className="feed" ref={ref} data-feed-level={level} data-feed-count={items.length}>

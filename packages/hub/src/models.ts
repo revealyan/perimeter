@@ -1,6 +1,6 @@
 // Аккаунт сервера для сессий — то, что хаб отдаёт пульту в рукопожатии (без секретов):
 //   модели по умолчанию — файл установщика (perimeter-v2 account <env> <модели>) → { default?, models: [{ id, label?, … }] };
-//   профили — реестр data/profiles.json → { profiles: [{ name, displayName?, description?, model?, models? }] };
+//   профили — реестр data/profiles.json → { profiles: [{ name, displayName?, description?, model?, models?, delegate? }] };
 //   env каждого профиля лежит в data/profiles/<имя>.env (0600) и читается только хостом движков при запуске сессии.
 // Нет файлов или битые — пусто (пульт не предлагает выбор, сессия заводится с окружением службы).
 import { readFileSync, statSync } from 'node:fs';
@@ -12,13 +12,14 @@ export interface AccountModels {
   defaultModel?: string;
 }
 
-/** Профиль аккаунта сервера: имя (слаг), подпись, модели; env — не здесь. */
+/** Профиль аккаунта сервера: имя (слаг), подпись, модели; env — не здесь. delegate: false — делегирование с аккаунта выключено записью реестра (ЭП-1; пульт показывает флаг только чтением — ЭП-2). */
 export interface AccountProfile {
   name: string;
   displayName?: string;
   description?: string;
   model?: string;
   models: ModelInfoFrame[];
+  delegate?: boolean;
 }
 
 const MODELS_MAX = 200;
@@ -52,7 +53,7 @@ export function parseModels(raw: unknown, log: (line: string) => void = () => {}
   return { models, ...(def ? { defaultModel: def } : {}) };
 }
 
-/** Реестр профилей: { profiles: [{ name, displayName?, description?, model?, models? }] }; битые записи — пропуск. */
+/** Реестр профилей: { profiles: [{ name, displayName?, description?, model?, models?, delegate? }] }; битые записи — пропуск. */
 export function parseProfiles(raw: unknown, log: (line: string) => void = () => {}): AccountProfile[] {
   if (!isObj(raw) || !Array.isArray(raw.profiles)) { if (raw !== undefined) log('[hub] реестр профилей не той формы: нужен объект { profiles }'); return []; }
   const out: AccountProfile[] = [];
@@ -64,6 +65,8 @@ export function parseProfiles(raw: unknown, log: (line: string) => void = () => 
       ...(typeof p.description === 'string' && p.description.trim() ? { description: p.description.slice(0, 200) } : {}),
       ...(typeof p.model === 'string' && p.model.trim() ? { model: p.model } : {}),
       models: parseModelList(p.models, log),
+      // делегирование выключено записью delegate: false (ЭП-1) — пульту нужно знать (чекбокс «делегирование», ЭП-2); true/мусор — как «включено»
+      ...(p.delegate === false ? { delegate: false } : {}),
     });
     if (out.length >= PROFILES_MAX) break;
   }

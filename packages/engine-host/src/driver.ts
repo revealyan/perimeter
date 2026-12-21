@@ -230,6 +230,8 @@ export const PANELS_FEATURE = 'panels';
 export const RB_FEATURE = 'rb';
 /** Возможность хоста: харнесы codex / ACP (Э3-6) — cmd:harness.probe, cmd:session.new { harness }, карточки с вариантами. */
 export const HARNESS_FEATURE = 'harness';
+/** Возможность хоста: делегирование включено (ЭП-1/ЭП-2) — воркеры с parentSessionId/agentOf в сводках, cmd:delegate.settings; пульт по ней показывает раздел «Субагенты» и карточки делегирования. PERIMETER_DELEGATE=0 — не объявляется. */
+export const DELEGATE_FEATURE = 'delegate';
 
 /** Что драйверу нужно от реестра харнесов (harness/registry.ts): список и один по id, версии по --version (probe). */
 export interface HarnessRegistryLike {
@@ -379,12 +381,14 @@ export class SessionDriver implements EngineDriver {
    * Возможности уровня 2, которые хост объявит хабу (host.attach.features → ack на hello): перенос сессий (v1 и
    * кусками), панели (файлы, git, порты, терминал) и — когда на машине найден браузер — удалённый браузер. Считается
    * при каждом обращении: хаб переподключился после установки Chromium — увидит `rb` без перезапуска хоста.
+   * `delegate` (ЭП-2) — пока делегирование включено (PERIMETER_DELEGATE ≠ 0): по нему пульт показывает раздел «Субагенты».
    */
   get features(): readonly string[] {
     return [
       'session.transfer', PANELS_FEATURE,
       ...(this.o.harnesses !== undefined ? [HARNESS_FEATURE] : []),
       ...(this.panels.rbrowser !== undefined && (this.o.rbAvailable ?? (() => findChromium() !== null))() ? [RB_FEATURE] : []),
+      ...(this.delegateOn ? [DELEGATE_FEATURE] : []),
     ];
   }
 

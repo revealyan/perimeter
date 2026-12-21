@@ -22,6 +22,10 @@ export const thinkOpen = (level: FeedLevel): boolean => level !== 'normal';
 /** Правки в шагах раскрыты сразу только в Verbose. */
 export const diffOpen = (level: FeedLevel): boolean => level === 'verbose';
 
+/** Делегирование (ЭП-2): карточка вызова (задача и результат текстом) и итог воркера развёрнуты сразу только в Verbose. */
+export const delegateOpen = (level: FeedLevel): boolean => level === 'verbose';
+export const workerResultOpen = (level: FeedLevel): boolean => level === 'verbose';
+
 /** Подпись размышления в Normal: «Размышление · 8 с»; печатает — «Размышляет…»; длилось неизвестно сколько — «Размышление». */
 export function thinkTitle(durationMs: number | undefined, typing: boolean | undefined): string {
   if (typing) return 'Размышляет…';

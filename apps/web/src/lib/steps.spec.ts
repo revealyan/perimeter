@@ -6,11 +6,12 @@ import { diffOf, shortPath, stepResult, stepResultText, stepTarget, toolLabel } 
 import { diffOpen, isFeedLevel, stepsShown, thinkOpen, thinkTitle, visibleIn } from './feedMode';
 
 describe('steps: глагол и цель', () => {
-  it('инструмент → глагол; mcp — «сервер · инструмент»; путь — последние сегменты; команда — первая строка до 120 знаков', () => {
+  it('инструмент → глагол; mcp — «сервер · инструмент» (делегирование — «Воркер», ЭП-2); путь — последние сегменты; команда — первая строка до 120 знаков', () => {
     expect(toolLabel('Bash')).toBe('Команда');
     expect(toolLabel('Read')).toBe('Чтение');
     expect(toolLabel('Write')).toBe('Запись');
-    expect(toolLabel('mcp__perimeter__delegate_to_agent')).toBe('perimeter · delegate to agent');
+    expect(toolLabel('mcp__perimeter__delegate_to_agent')).toBe('Воркер');
+    expect(toolLabel('mcp__other__tool')).toBe('other · tool');
     expect(toolLabel('Something')).toBe('Something');
     expect(shortPath('/home/u/proj/apps/web/src/components/RightRail.tsx')).toBe('…/src/components/RightRail.tsx');
     expect(shortPath('/proj/a.ts')).toBe('/proj/a.ts');
@@ -20,6 +21,14 @@ describe('steps: глагол и цель', () => {
     expect(stepTarget('Glob', { pattern: '**/*.tsx', path: '/x' }, undefined)).toBe('**/*.tsx');
     expect(stepTarget('Q', { a: 1 }, undefined)).toBe('{"a":1}');
     expect(stepTarget('Bash', { command: 'x'.repeat(200) }, undefined).length).toBe(120);
+    // воркер делегирования (ЭП-2): цель — первые слова задачи, без задачи — «сабагент»; итог — «запущен», отказ — первая строка, результат — текст content-блоков
+    expect(stepTarget('mcp__perimeter__delegate_to_agent', { name: 'ремонт', prompt: 'сделай обзор\nподробно', account: 'zai' }, undefined)).toBe('сделай обзор');
+    expect(stepTarget('mcp__perimeter__delegate_to_agent', {}, undefined)).toBe('сабагент');
+    expect(stepResult('mcp__perimeter__delegate_to_agent', {}, undefined, 'running')).toEqual([['идёт', 'run']]);
+    expect(stepResult('mcp__perimeter__delegate_to_agent', {}, { content: [{ type: 'text', text: 'Воркер «ремонт» запущен — сессия ' + 'a'.repeat(8) }] }, 'done', 1200)).toEqual([['запущен', 'ok'], [' · '], ['1 с']]);
+    expect(stepResult('mcp__perimeter__delegate_to_agent', {}, { content: [{ type: 'text', text: 'DELEGATE_DISABLED: у аккаунта «yan» делегирование выключено' }] }, 'error')).toEqual([['DELEGATE_DISABLED: у аккаунта «yan» делегирование выключено', 'err']]);
+    expect(stepResultText('mcp__perimeter__delegate_to_agent', { content: [{ type: 'text', text: 'Воркер запущен' }, { type: 'text', text: 'Второй блок' }] }, undefined, 'done')).toEqual({ text: 'Воркер запущен\n\nВторой блок' });
+    expect(stepResultText('mcp__perimeter__delegate_to_agent', 'просто строка', undefined, 'done')).toEqual({ text: 'просто строка' });
   });
 });
 

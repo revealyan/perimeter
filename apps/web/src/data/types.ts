@@ -40,6 +40,11 @@ export interface SessionRow {
   effort?: string;
   /** живые данные: кто крутит сессию (codex, gemini, acp:<id>); нет/claude — Claude, пометки нет */
   harness?: string;
+  /** живые данные (ЭП-2): воркер делегирования — id сессии-родителя (parentSessionId) и инструмент, которым заведён (agentOf); у обычной сессии нет */
+  parent?: string;
+  agentOf?: string;
+  /** живые данные: состояние хаба как есть (creating, working, waiting_permission, interrupted, error, dead…) — карточка делегирования различает «упал» и «остановлен»; после Esc хаб шлёт interrupted, затем idle — строка помнит interrupted до следующего хода */
+  hubState?: string;
 }
 
 export interface Project {
@@ -193,6 +198,59 @@ export interface FeedCompact {
 /** Живые данные: ход остановил человек (Esc) — тихая строка, не ошибка. */
 export interface FeedStop { kind: 'stop'; id: string }
 
+/**
+ * Живые данные (ЭП-2): вызов delegate_to_agent в ленте родителя — карточка делегирования (вне группы шагов):
+ * воркер, аккаунт, задача (промпт свёрнут), живой статус его сессии, «Открыть ленту» и «Стоп».
+ */
+export interface FeedDelegate {
+  kind: 'delegate';
+  id: string;
+  /** имя воркера (аргумент name; нет — «сабагент») */
+  name: string;
+  /** аккаунт воркера как в вызове (аргумент account: имя профиля или displayName); нет — как у родителя */
+  account?: string;
+  /** задача воркеру (промпт) — свёрнута, разворот по клику */
+  prompt: string;
+  /** вызов инструмента: running — ещё идёт (воркер заводится), done — вернулся «запущен», error — отказ (NO_CALLER / DEPTH / DISABLED / UNKNOWN_PROFILE) */
+  status: 'running' | 'done' | 'error';
+  /** текст результата вызова («Воркер … запущен … — сессия <id>» или причина отказа) */
+  result?: string;
+  /** id сессии воркера — из текста результата; вызов идёт или отказ — нет */
+  workerId?: string;
+  /**
+   * живая фаза воркера — по состоянию его сессии и итогу в ленте: starting — вызов ещё идёт; refused — не запущен;
+   * running — идёт (заводится или работает); waiting — ждёт разрешения; answered — итог пришёл; stopped — ход
+   * остановлен; idle — спокоен, итога нет; down — упал (error / dead)
+   */
+  phase: 'starting' | 'refused' | 'running' | 'waiting' | 'answered' | 'stopped' | 'idle' | 'down';
+  /** сессия воркера уже ушла из списка (удалена) — «Открыть ленту» некуда */
+  gone?: boolean;
+}
+
+/**
+ * Живые данные (ЭП-2): итог воркера — внутренняя реплика родителю (не от человека: в ленте отдельным элементом):
+ * «[воркер «…» · аккаунт · N с · ходов K · сессия id]», текст итога и сводка правок с веткой.
+ */
+export interface FeedWorkerResult {
+  kind: 'worker-result';
+  id: string;
+  name: string;
+  /** аккаунт воркера словами («yan», «z.ai · GLM — zai», «аккаунт службы») */
+  account: string;
+  secs?: number;
+  turns?: number;
+  /** id сессии воркера — из шапки реплики */
+  workerId?: string;
+  /** итог текстом (после шапки) */
+  text: string;
+  /** сводка правок в ветке воркера («Правки воркера: … в ветке perimeter/w-…») и сама ветка */
+  changes?: { summary: string; branch?: string };
+  /** воркер упал или остановлен до завершения хода */
+  failed?: boolean;
+  /** работает дольше обычного — итог придёт позже */
+  pending?: boolean;
+}
+
 /** Живые данные: ошибка хода или движка — словами. */
 export interface FeedError { kind: 'error'; id: string; text: string; code?: string }
 
@@ -202,7 +260,7 @@ export interface FeedError { kind: 'error'; id: string; text: string; code?: str
  */
 export interface FeedNotice { kind: 'notice'; id: string; text: string }
 
-export type FeedItem = FeedText | FeedSteps | FeedPermission | FeedHandoff | FeedMoved | FeedCompact | FeedStop | FeedError | FeedNotice;
+export type FeedItem = FeedText | FeedSteps | FeedPermission | FeedHandoff | FeedMoved | FeedCompact | FeedStop | FeedError | FeedNotice | FeedDelegate | FeedWorkerResult;
 
 /** Режим детализации ленты живых данных (как Claude Code Desktop): Normal — размышление строкой, шаги группой с кратким итогом, правки свёрнуты; Thinking — размышления текстом; Verbose — всё, включая служебное. */
 export type FeedLevel = 'normal' | 'thinking' | 'verbose';

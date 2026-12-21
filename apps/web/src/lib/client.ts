@@ -27,8 +27,8 @@ export interface ServerInfo { version: string; uptimeMs: number; at: number }
 /** Модель аккаунта сервера (из ack на hello): id — в cmd:session.new, label/description — подпись в пульте. */
 export interface ModelInfo { id: string; label?: string; description?: string; efforts?: string[] }
 
-/** Профиль аккаунта сервера (из ack на hello): name — в cmd:session.new, displayName/description — подпись, models — выбор. */
-export interface ProfileInfo { name: string; displayName?: string; description?: string; model?: string; models?: ModelInfo[] }
+/** Профиль аккаунта сервера (из ack на hello и cmd:profile.list): name — в cmd:session.new, displayName/description — подпись, models — выбор, delegate — делегирование с этого аккаунта выключено записью delegate: false (ЭП-2; правится `perimeter-v2 account`). */
+export interface ProfileInfo { name: string; displayName?: string; description?: string; model?: string; models?: ModelInfo[]; delegate?: boolean }
 /** Харнес сервера (ack на hello / cmd:harness.probe, Э3-6): id («claude», «codex», «gemini», «acp:<id>»), имя, установленность, версия, способности. */
 export interface HarnessInfo { id: string; name: string; installed: boolean; version?: string; detail?: string; caps?: Record<string, unknown> }
 

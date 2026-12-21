@@ -21,10 +21,10 @@
 // (изменился один — пересоздалась одна запись). Уведомление подписчиков говорит, что изменилось: список строк или
 // ленты каких сессий — чужой поток открытую ленту не трогает. История — страницами (cmd:feed.page) кверху по курсору
 // снапшота; обрезанное до превью — кусками cmd:feed.item (feedPart); очередь реплик — по статусу элемента user.
-import { deviceListDataSchema, devicePairDataSchema, rbInputSchema, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type FeedItemOf, type ProjectInfoFrame, type QueuedMessageV2, type RbInput, type SearchData, type SearchKind as HubSearchKind, type SessionSummaryV2 } from '@perimeter/protocol';
+import { delegateSettingsSchema, deviceListDataSchema, devicePairDataSchema, rbInputSchema, type DelegateSettings, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type FeedItemOf, type ProjectInfoFrame, type QueuedMessageV2, type RbInput, type SearchData, type SearchKind as HubSearchKind, type SessionSummaryV2 } from '@perimeter/protocol';
 import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, ProfileInfo, ServerInfo, HarnessInfo } from '../lib/client';
 import type { TransferSide } from '../lib/transfer';
-import type { DiffLine, Env, FeedItem as ConsoleItem, FeedPermission, FeedStep, FeedSteps, FeedText, SessionRow, SessionState as RowState } from './types';
+import type { DiffLine, Env, FeedDelegate, FeedItem as ConsoleItem, FeedPermission, FeedStep, FeedSteps, FeedText, FeedWorkerResult, SessionRow, SessionState as RowState } from './types';
 import { parseProject, parseProjects, parseStorage, type CreateData, type CreateQuery, type InspectData, type InspectQuery, type ScanData, type StorageInfo } from '../lib/projects';
 import { parseSearch, SEARCH_FEATURE } from '../lib/search';
 import { FS_READ_MAX_BYTES, parseFsList, parseFsRead, parseGitStatus, parsePorts, parseRbEvent, parseRbInfo, parseRbList, parseSysStats, parseTermAttach, parseTermEvent, parseTermInfo, parseTermList, type FsList, type FsRead, type GitStatus, type ListenPort, type RbEvent, type RbInfo, type SysStats, type TermAttached, type TermEvent, type TermInfo } from '../lib/panels';
@@ -32,6 +32,7 @@ import { signalOf, type Signal } from '../lib/notify';
 import { rich } from '../lib/rich';
 import { paragraphsOf } from '../lib/markdown';
 import { diffOf, previewText, sec, stepResult, stepResultText, stepTarget, toolLabel } from '../lib/steps';
+import { contentText, delegateArgsOf, delegatePhase, delegateWorkerId, DELEGATE_FEATURE, DELEGATE_TOOL, parseWorkerResult } from '../lib/delegate';
 import type { Token } from '../lib/markdown';
 
 type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'> & Partial<Pick<HubClient, 'state' | 'onState' | 'rights' | 'device' | 'features' | 'server' | 'models' | 'defaultModel' | 'profiles' | 'harnesses'>>;
@@ -81,6 +82,31 @@ interface QueueBind { id: string; sent: boolean }
 const textCache = new WeakMap<object, { rec: ConsoleItem; endTs?: number; queueId?: string; queueSent?: boolean }>();
 const stepsCache = new WeakMap<object, { first: ToolItem; count: number; rec: FeedSteps }>();
 const otherCache = new WeakMap<object, ConsoleItem>();
+
+/** Карточка делегирования (ЭП-2) — по экземпляру элемента и живому состоянию воркера: изменилась только фаза — пересоздалась одна запись. */
+const delegateCache = new WeakMap<object, { key: string; rec: FeedDelegate }>();
+/**
+ * Вызов delegate_to_agent → карточка делегирования (вне группы шагов): воркер, аккаунт, задача, текст результата и
+ * живая фаза воркера — по его строке в списке (состояние сессии) и тому, пришёл ли его итог в ленту. id воркера —
+ * из слов результата («… — сессия <id>»): вызов идёт или отказ — воркера нет.
+ */
+function delegateOf(it: ToolItem, worker: SessionRow | undefined, answered: boolean): FeedDelegate {
+  const status = it.data.status;
+  const result = contentText(it.data.result);
+  const workerId = status === 'done' ? delegateWorkerId(result) : undefined;
+  const phase = delegatePhase(status, worker, answered);
+  const key = `${status}:${workerId ?? ''}:${worker?.hubState ?? ''}:${answered}`;
+  const hit = delegateCache.get(it);
+  if (hit && hit.key === key) return hit.rec;
+  const args = delegateArgsOf(it.data.input);
+  const rec: FeedDelegate = {
+    kind: 'delegate', id: it.id, name: args.name, prompt: args.prompt, status, phase,
+    ...(args.account !== undefined ? { account: args.account } : {}), ...(result !== '' ? { result } : {}),
+    ...(workerId !== undefined ? { workerId, ...(worker === undefined ? { gone: true } : {}) } : {}),
+  };
+  delegateCache.set(it, { key, rec });
+  return rec;
+}
 
 /** Запись служебного элемента (ход, ошибка, сжатие, notice) — по экземпляру элемента, как у текста. */
 function cachedRec(it: HubItem, make: () => ConsoleItem): ConsoleItem {
@@ -188,7 +214,27 @@ export function turnErrorText(d: FeedItemOf<'turn'>['data']): string {
   }
 }
 
-export interface FeedOpts { pending?: PendingPermission[]; typing?: boolean; queueOf?: (item: HubItem) => QueueBind | undefined }
+export interface FeedOpts {
+  pending?: PendingPermission[];
+  typing?: boolean;
+  queueOf?: (item: HubItem) => QueueBind | undefined;
+  /** живые данные (ЭП-2): строка воркера делегирования по id его сессии — живой статус карточки делегирования */
+  workerOf?: (workerId: string) => SessionRow | undefined;
+}
+/**
+ * Сессии воркеров, чей итог уже в ленте (internal-реплики с «сессия <id>» и текстом или правками): карточка вызова
+ * говорит «ответил». Пустой итог (ход воркера остановили — хост закрывает его репликой без текста, как в бета) не
+ * считается ответом: карточка говорит «остановлен» / «спокоен» по состоянию воркера.
+ */
+function answeredWorkers(items: HubItem[]): Set<string> {
+  const done = new Set<string>();
+  for (const it of items) {
+    if (it.kind !== 'user' || it.data.internal !== true) continue;
+    const r = parseWorkerResult(String(it.data.text));
+    if (r?.workerId !== undefined && (r.text.trim() !== '' || r.changes !== undefined)) done.add(r.workerId);
+  }
+  return done;
+}
 
 /**
  * Элементы ленты хаба (по порядку рождения) → записи пульта. Печать (дельты) приходит элементом text/thinking с
@@ -202,15 +248,30 @@ export function toConsoleItems(items: HubItem[], o: FeedOpts = {}): ConsoleItem[
   const queued: ConsoleItem[] = [];
   let tools: ToolItem[] = [];
   const flush = (): void => { if (tools.length) { out.push(stepsCard(tools)); tools = []; } };
+  const answered = answeredWorkers(items);
   for (let k = 0; k < items.length; k++) {
     const it = items[k]!;
-    if (it.kind === 'tool') { tools.push(it); continue; }
+    // вызов делегирования (ЭП-2) — своя карточка, не в группе шагов; воркер — по id из результата вызова
+    if (it.kind === 'tool') {
+      if (it.data.tool === DELEGATE_TOOL) {
+        flush();
+        const workerId = it.data.status === 'done' ? delegateWorkerId(contentText(it.data.result)) : undefined;
+        out.push(delegateOf(it, workerId !== undefined ? o.workerOf?.(workerId) : undefined, workerId !== undefined && answered.has(workerId)));
+      } else tools.push(it);
+      continue;
+    }
     flush();
     // следующий элемент: по его времени — сколько длилось размышление
     const next = items[k + 1];
     const endTs = next !== undefined && next.ts > it.ts ? next.ts : undefined;
     if (it.kind === 'user') {
-      if (it.data.internal === true || it.data.status === 'dropped') continue;
+      if (it.data.internal === true) {
+        // итог воркера родителю (ЭП-2): не реплика человека — отдельным элементом «Итог воркера»; не формат воркера — скрыто
+        const r = parseWorkerResult(String(it.data.text));
+        if (r) out.push(cachedRec(it, (): FeedWorkerResult => ({ kind: 'worker-result', id: it.id, ...r })));
+        continue;
+      }
+      if (it.data.status === 'dropped') continue;
       const rec = textRec(it, endTs, o.queueOf?.(it));
       if (it.data.status === 'queued') queued.push(rec); else out.push(rec);
     } else if (it.kind === 'text' || it.kind === 'thinking') out.push(textRec(it, endTs, undefined));
@@ -259,6 +320,10 @@ function rowOf(s: SessionSummaryV2, env: Env): SessionRow {
     ...(s.permissionMode !== undefined ? { permissionMode: s.permissionMode } : {}),
     ...(s.effort !== undefined ? { effort: s.effort } : {}),
     ...(s.harness !== undefined && s.harness !== 'claude' ? { harness: s.harness } : {}),
+    // воркер делегирования (ЭП-2): родитель, инструмент, своя ветка; состояние хаба как есть — карточка делегирования различает «упал» и «остановлен»
+    ...(s.parentSessionId !== undefined ? { parent: s.parentSessionId } : {}),
+    ...(s.agentOf !== undefined ? { agentOf: s.agentOf } : {}),
+    hubState: s.state,
   };
 }
 
@@ -385,6 +450,8 @@ export class LiveSource {
   get features(): readonly string[] { return this.client.features ?? []; }
   /** Сервер умеет поиск по сессиям (Э3-7a: возможность `search` в ack); нет — экран поиска честно говорит об этом. */
   get canSearch(): boolean { return this.features.includes(SEARCH_FEATURE); }
+  /** Хост с делегированием (ЭП-2: возможность `delegate` в ack): воркеры в списке, карточки делегирования, раздел «Субагенты». */
+  get canDelegate(): boolean { return this.features.includes(DELEGATE_FEATURE); }
   /** Поколение соединения (растёт на каждом переподключении): подписки терминалов после обрыва — заново (attach). */
   get connGeneration(): number { return this.client.state?.generation ?? 0; }
 
@@ -412,7 +479,7 @@ export class LiveSource {
     if (st.cache && st.cacheStamp === st.stamp) return st.cache;
     const queue = this.queues.get(sessionId);
     const pending = [...(this.cards.get(sessionId)?.values() ?? [])];
-    st.cache = toConsoleItems(st.items, { pending, typing: this.rows.get(sessionId)?.state === 'run', ...(queue?.length ? { queueOf: (it) => this.queueOf(sessionId, it) } : {}) });
+    st.cache = toConsoleItems(st.items, { pending, typing: this.rows.get(sessionId)?.state === 'run', ...(queue?.length ? { queueOf: (it) => this.queueOf(sessionId, it) } : {}), workerOf: (id) => this.rows.get(id) });
     st.cacheStamp = st.stamp;
     return st.cache;
   }
@@ -461,6 +528,19 @@ export class LiveSource {
     const st = this.feeds.get(sessionId);
     if (st) st.stamp++;
     if (!this.touched.feeds.includes(sessionId)) this.touched.feeds.push(sessionId);
+  }
+
+  /**
+   * Остановленный ход (Esc): хаб шлёт interrupted, затем idle по итоге хода (событием состояния и сводкой) — строка
+   * помнит «interrupted» до следующего рабочего состояния: карточка делегирования (ЭП-2) различает «остановлен» и «спокоен».
+   */
+  private withStopped(prev: SessionRow | undefined, next: SessionRow): SessionRow {
+    return prev?.hubState === 'interrupted' && next.hubState === 'idle' ? { ...next, hubState: 'interrupted' } : next;
+  }
+
+  /** Лента родителя воркера (ЭП-2): карточка делегирования зависит от состояния воркера — меняется вместе с ним. */
+  private touchParent(parentId: string | undefined): void {
+    if (parentId !== undefined && this.feeds.has(parentId)) this.touch(parentId);
   }
 
   private state(sessionId: string): FeedState {
@@ -617,6 +697,29 @@ export class LiveSource {
   /** Последнее событие талона: заведён, устройство присоединилось, подтверждено, отменено. */
   pairing(pairId: string): EventDevicePair['pair'] | undefined { return this.pairs.get(pairId); }
 
+  /* ─── субагенты (ЭП-2: профили с флагом delegate, настройки делегирования — право admin по таблице протокола) ─── */
+
+  /** Профили аккаунтов сервера с флагом delegate (cmd:profile.list); отказ или пусто — профили из ack на hello. */
+  async profileList(): Promise<ProfileInfo[]> {
+    try {
+      const r = await this.client.cmd({ type: 'cmd:profile.list' });
+      const list = (r['data'] as { profiles?: unknown } | undefined)?.profiles;
+      return Array.isArray(list) ? (list as ProfileInfo[]) : [];
+    } catch {
+      return [...this.profiles];
+    }
+  }
+  /** Настройки сабагентов (cmd:delegate.settings): аккаунт и режим по умолчанию; null — как у родителя. */
+  async delegateSettings(): Promise<DelegateSettings> {
+    const r = await this.client.cmd({ type: 'cmd:delegate.settings' });
+    return delegateSettingsSchema.parse(r['data']);
+  }
+  /** Изменить настройки сабагентов (переданные поля; null — «как у родителя»); отказ — ClientError (BAD_MODE, UNAUTHORIZED). */
+  async setDelegateSettings(patch: { account?: string | null; mode?: string | null }): Promise<DelegateSettings> {
+    const r = await this.client.cmd({ type: 'cmd:delegate.settings.set', ...patch });
+    return delegateSettingsSchema.parse(r['data']);
+  }
+
   /** Каждый кадр сервера (не ответ) из транспорта — сюда. */
   ingest(f: ClientFrame): void {
     const type = String(f['type']);
@@ -630,7 +733,7 @@ export class LiveSource {
       case 'event:session.created':
       case 'event:session.updated': {
         const s = f['session'] as SessionSummaryV2 | undefined;
-        if (s) this.rows.set(s.id, rowOf(s, this.env));
+        if (s) { this.rows.set(s.id, this.withStopped(this.rows.get(s.id), rowOf(s, this.env))); this.touchParent(s.parentSessionId); }
         this.touched.rows = true;
         this.rowsCache = null;
         break;
@@ -639,13 +742,15 @@ export class LiveSource {
         const row = this.rows.get(sessionId);
         if (row && typeof f['state'] === 'string') {
           const state = ROW_STATE[f['state']] ?? 'idle';
-          const next: SessionRow = { ...row, state, ...(state === 'wait' ? { urgent: true } : {}) };
+          const next: SessionRow = { ...row, state, hubState: f['state'], ...(state === 'wait' ? { urgent: true } : {}) };
           if (state !== 'wait') delete next.urgent;
-          this.rows.set(sessionId, next);
+          this.rows.set(sessionId, this.withStopped(row, next));
           this.touched.rows = true;
           this.rowsCache = null;
           // состояние хода меняет пометку «печатает» у последней записи — лента тоже изменилась
           this.touch(sessionId);
+          // воркер изменил состояние — карточка делегирования в ленте родителя (ЭП-2) живая: пересчитать
+          this.touchParent(row.parent);
         }
         break;
       }
@@ -658,7 +763,8 @@ export class LiveSource {
         }
         break;
       }
-      case 'event:session.deleted':
+      case 'event:session.deleted': {
+        this.touchParent(this.rows.get(sessionId)?.parent);
         this.rows.delete(sessionId);
         this.rowsCache = null;
         this.touched.rows = true;
@@ -666,6 +772,7 @@ export class LiveSource {
         this.cards.delete(sessionId);
         this.queues.delete(sessionId);
         break;
+      }
       case 'event:feed.item': {
         const item = f['item'] as HubItem | undefined;
         if (!item) return;

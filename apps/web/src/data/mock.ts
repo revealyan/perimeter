@@ -108,7 +108,7 @@ export const DEFAULT_SETTINGS: Settings = {
   voiceModel: 'Whisper large-v3 · 2,4 ГБ', voiceLang: 'Авто · русский и английский', voiceLocalOnly: true, voiceKey: '⌥ Option', voiceMessages: 'off',
 };
 
-export type SectionId = 'general' | 'appearance' | 'accounts' | 'envs' | 'status' | 'voice' | 'archive' | 'access' | 'layer' | 'projects';
+export type SectionId = 'general' | 'appearance' | 'accounts' | 'envs' | 'status' | 'voice' | 'archive' | 'access' | 'layer' | 'projects' | 'agents';
 export const SECTIONS: Array<{ id: SectionId; icon: string; name: string; sub: string }> = [
   { id: 'general', icon: 'set', name: 'Общие', sub: '' },
   { id: 'appearance', icon: 'sun', name: 'Внешний вид', sub: 'Тема, стекло и палитра — на этом устройстве' },
@@ -121,6 +121,8 @@ export const SECTIONS: Array<{ id: SectionId; icon: string; name: string; sub: s
   { id: 'layer', icon: 'git', name: 'Слой проекта', sub: 'Правила и команды проекта, которые едут между средами с git' },
   // проекты — только живой режим (хаб отдаёт cmd:project.*; кадра макета нет): в подставном разделе нет
   { id: 'projects', icon: 'folder', name: 'Проекты', sub: 'Папки на сервере, где идут сессии · хранилище и дефолты' },
+  // субагенты (ЭП-2) — только живой режим и когда хост объявил делегирование (возможность `delegate` в ack)
+  { id: 'agents', icon: 'bot', name: 'Субагенты', sub: 'Делегирование: аккаунт и режим воркера по умолчанию' },
 ];
 
 /* ───── среды, доступ, архив, статус ───── */

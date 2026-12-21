@@ -320,8 +320,11 @@ describe('делегирование в драйвере: инструмент �
   it('флаг delegate: false в записи профиля → инструмент не установлен (фабрика без mcpServers, delegateToolOf → undefined), у остальных — есть; PERIMETER_DELEGATE=0 → ни у кого; без реестра профилей — у всех', async () => {
     const r = await rig();
     const hub = await hubFor(r);
+    // возможность `delegate` (ЭП-2): хост объявляет её в host.attach.features → ack на hello уровня 2 — пульт по ней показывает раздел «Субагенты»
+    expect(r.driver.features).toContain('delegate');
+    await until('хаб получил возможности хоста', () => hub.server.hub.features().includes('delegate'));
     const c = await TestClient.open(hub.server.url);
-    await c.hello();
+    expect(((await c.hello())['data'] as { features: string[] }).features).toContain('delegate');
     const off = await newSession(r, c, { name: 'кодекс', profile: 'kodex' });
     const on = await newSession(r, c, { name: 'ян', profile: 'yan' });
     const base = await newSession(r, c, { name: 'служба', profile: undefined });
@@ -348,6 +351,10 @@ describe('делегирование в драйвере: инструмент �
     expect(r0.made[0]!.extra).toEqual({});
     expect(r0.driver.delegateToolOf(sid0)).toBeUndefined();
     expect(r0.driver.delegateEnabled).toBe(false);
+    expect(r0.driver.features).not.toContain('delegate'); // выключено — возможность не объявляется
+    await until('хаб0 получил возможности хоста', () => hub0.server.hub.features().includes('panels'));
+    expect(hub0.server.hub.features()).not.toContain('delegate');
+    expect((await c0.hello())['data']).toMatchObject({ features: expect.not.arrayContaining(['delegate']) });
     c0.close();
     // реестра профилей нет (профили не настроены) — делегирование всё равно включено: аккаунт один, окружение службы
     const r1 = await rig({ noProfiles: true });

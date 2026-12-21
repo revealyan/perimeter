@@ -79,7 +79,8 @@ async function rig(o: { rbrowser?: RemoteBrowserManager; rbAvailable?: () => boo
   cleanups.push(async () => { rmSync(dir, { recursive: true, force: true }); });
   const token = randomBytes(8).toString('hex');
   const seen = { cmds: [] as Array<{ type: string; client: string | undefined }>, detached: [] as string[], detachAll: 0 };
-  const driver = new SessionDriver({ factory: () => fakeQuery(newIo(), () => (async function* () {})()), ...(o.rbrowser ? { rbrowser: o.rbrowser } : {}), ...(o.rbAvailable ? { rbAvailable: o.rbAvailable } : {}) });
+  // delegate.env — пустое окружение: `delegate` в features (ЭП-2) не зависит от PERIMETER_DELEGATE процесса тестов
+  const driver = new SessionDriver({ factory: () => fakeQuery(newIo(), () => (async function* () {})()), delegate: { env: {} }, ...(o.rbrowser ? { rbrowser: o.rbrowser } : {}), ...(o.rbAvailable ? { rbAvailable: o.rbAvailable } : {}) });
   const spy: EngineDriver = {
     command: (sessionId, frame, ctx) => { seen.cmds.push({ type: String(frame['type']), client: ctx?.client }); return driver.command(sessionId, frame, ctx); },
     detach: (client) => { seen.detached.push(client); driver.detach(client); },
@@ -398,7 +399,7 @@ describe('хост без браузера: rb не объявлен, коман
 
   it('менеджера нет вовсе (хост без опции rbrowser): features без rb, rb.open → RB_UNAVAILABLE', async () => {
     const r = await rig();
-    expect(r.driver.features).toEqual(['session.transfer', 'panels']);
+    expect(r.driver.features).toEqual(['session.transfer', 'panels', 'delegate']); // delegate — делегирование включено (ЭП-2)
     expect(await r.driver.command('', { type: 'cmd:rb.open', width: 640, height: 480 }, { client: 'c1' })).toMatchObject({ ok: false, code: 'RB_UNAVAILABLE' });
     expect(await r.driver.command('', { type: 'cmd:rb.input', rbId: 'x', input: { kind: 'text', text: 'x' } }, { client: 'c1' })).toMatchObject({ ok: false, code: 'RB_UNAVAILABLE' });
   });
