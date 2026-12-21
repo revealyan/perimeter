@@ -164,6 +164,10 @@ export class HostLink {
       case 'host.panel':
         this.hub.panel(frame.client, { ...frame.frame }, frame.reliable === true);
         return;
+      // кадр аккаунтов (ЭП-3: event:profiles / event:usage / event:profile.login) — всем прошедшим рукопожатие, обоим уровням
+      case 'host.broadcast':
+        this.hub.broadcast({ ...frame.frame });
+        return;
       default: return;
     }
   }

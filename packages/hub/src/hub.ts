@@ -404,8 +404,9 @@ export class Hub {
         const kinds = Array.isArray(f['kinds']) ? (f['kinds'] as SearchKind[]) : undefined;
         return this.ok(client, id, this.search.query(String(f['query'] ?? ''), { ...(kinds !== undefined && kinds.length > 0 ? { kinds } : {}), ...(limit !== undefined ? { limit } : {}) }));
       }
+      // профили аккаунта сервера (записи реестра с флагами — protocol/profile.ts, ЭП-3): обоим уровням — реестр читает сам хаб
+      // (перечитывается по mtime: хост и установщик пишут его на этой же машине), без реестра — что держит реестр сессий
       case 'cmd:profile.list':
-        if (client.level === 1) return this.no(client, id, type);
         return this.ok(client, id, { profiles: this.o.account?.read().profiles ?? this.o.registry.profiles?.() ?? [] });
       case 'cmd:session.subscribe':
       case 'cmd:session.unsubscribe':

@@ -1319,6 +1319,19 @@ export const ERROR_CODES_V2 = [
   // харнесы codex / ACP (этап 3, Э3-6)
   'UNKNOWN_HARNESS',  // харнеса с таким id сервер не знает (cmd:session.new { harness })
   'HARNESS_UNAVAILABLE', // харнес известен, но не установлен на этом сервере (нет бинарника codex / агента ACP)
+  // аккаунты из окна (этап 3.5, ЭП-3; коды — как в бете, их же шлёт старый supervisor)
+  'PROFILE_EXISTS',     // имя аккаунта занято (cmd:profile.add, login.start нового аккаунта)
+  'PROFILE_IN_USE',     // у аккаунта ещё есть сессии (архив в том числе) — удалить нельзя
+  'PROFILE_BASE',       // аккаунт самой службы не удаляется
+  'PROFILE_ADD_FAILED', // аккаунт не записан (реестр не той формы, папка не создана)
+  'PROFILE_UPDATE_FAILED', // правка профиля не записана
+  'PROFILE_REMOVE_FAILED', // аккаунт не удалён
+  'MODELS_FAILED',      // список моделей не получен (провайдер и Claude Code отказали)
+  'LOGIN_FAILED',       // вход в подписку не начался или не удался
+  'LOGIN_NOT_NEEDED',   // аккаунт работает по ключу — входить не нужно
+  'NO_KEY',             // ключа нет: проверить нечего
+  'NO_URL',             // для «Свой адрес» нужен адрес API
+  'NO_TOKEN',           // токен подписки ещё не выпущен или уже забран
 ] as const;
 export type ErrorCodeV2 = typeof ERROR_CODES_V2[number];
 

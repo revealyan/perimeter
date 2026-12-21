@@ -1,11 +1,28 @@
 // Хост движков: движки сессий — здесь, сеть и журнал — в @perimeter/hub. Канал — protocol/host-link.ts.
 export { EngineHost, type EngineHostOptions, type EngineDriver, type HostSession, type CommandResult } from './host.js';
 export { SessionOutbox, type OutboxOptions } from './outbox.js';
-export { SessionDriver, startEngineHost, PANELS_FEATURE, RB_FEATURE, HARNESS_FEATURE, DELEGATE_FEATURE, harnessInstallHint, type SessionDriverOptions, type SessionSeed, type EngineQueryFactory, type ImportSpec, type HarnessRegistryLike, type LaunchExtras, type DelegateOptions, type ProfileSource } from './driver.js';
+export { SessionDriver, startEngineHost, PANELS_FEATURE, RB_FEATURE, HARNESS_FEATURE, DELEGATE_FEATURE, ACCOUNTS_FEATURE, harnessInstallHint, type SessionDriverOptions, type SessionSeed, type EngineQueryFactory, type ImportSpec, type HarnessRegistryLike, type LaunchExtras, type DelegateOptions, type ProfileSource } from './driver.js';
 export { FileSeedStore, normalizeSeed, type SeedStore } from './registry.js';
 export { pickForEviction, evictUntilFree, type WarmthOptions, type WarmthCandidate } from './warmth.js';
 export { rssOfPid, pidOfSession, sessionWeight, freeBytes } from './weight.js';
-export { ProfileEnvs, parseEnvFile, parseProfiles, type ProfileView, type DelegateProfiles } from './profiles.js';
+// аккаунты (этап 3.5, ЭП-3 — паритет с бетой): реестр data/profiles.json в единой форме (protocol/profile.ts) — ProfileEnvs читает
+// по mtime, ProfileStore пишет; env-файлы data/profiles/<имя>.env (0600) — только хост; изоляция кредов службы (ACCOUNT_CRED_ENV)
+export {
+  ProfileEnvs, ProfileStore, ProfileFileError, parseEnvFile, envFileText, parseProfiles, normalizeProfile, inheritedEnv, withoutCreds, settingsEnv, sharedSettingsEnv, routingEnvOverlay,
+  gatewayHost, isGatewayEnv, keyVar, keyHint, usesKey, usesSubToken, slugify, randomSlug, defaultClaudeConfigDir, outputTokensFor, isHighEffort,
+  ACCOUNT_CRED_ENV, MODEL_VARS, ROUTING_ENV_KEYS, KEY_TEMPLATES, profileFromTemplate,
+  type ProfileView, type ProfileRecord, type ProfilePatch, type ProfileEnvsOptions, type ProfileStoreOptions, type KeyTemplateDef, type KeyTemplateId, type DelegateProfiles,
+} from './profiles.js';
+// вход в подписку, папки аккаунтов, проверка ключа (копия беты accounts.ts), модели у провайдера и лимиты (usage.ts)
+export {
+  LoginManager, accountsRoot, prepareAccountDir, removeAccountDirIfUnused, resolveClaudeBin, stripAnsi, findLoginUrl, extractCallbackCode, findOAuthToken, parseAuthStatus,
+  loginEnv, authStatus, checkToken, checkKey, SHARED_ITEMS, LOGIN_TIMEOUT_MS,
+  type LoginEvent, type LoginState, type LoginStartOptions, type LoginDeps, type KeyCheckResult,
+} from './accounts.js';
+export { ANTHROPIC_API, providerAccess, providerHeaders, toModel, fetchProviderModels, type ProviderAccess, type FetchLike } from './providerModels.js';
+export { usageFromRateLimit, usageFromUsageApi, usageFromZai, isZaiHost, fetchZaiUsage } from './usage.js';
+// команды аккаунтов в хосте (cmd:profile.*): формы и коды беты, обоим уровням; кадры клиентам — host.broadcast
+export { ProfileService, type ProfileServiceOptions, type ProfileHostBridge } from './profileService.js';
 // делегирование (этап 3.5, ЭП-1) — копия механики беты (supervisor/src/delegate.ts), адаптированная к драйверу: инструмент
 // delegate_to_agent родителю, воркер — сессия с parentSessionId/agentOf, worktree в git / read-only вне git, итог — родителю
 export {
@@ -24,4 +41,4 @@ export { RemoteBrowserManager, chromiumLauncher, findChromium, sweepTmpProfiles,
 // харнесы codex / ACP (этап 3, Э3-6) — копия беты + свои ACP-агенты из <данные>/harness.json; движок на рантайме выбирает SessionDriver по seed.harness
 export { HarnessRegistry, CodexRuntimes, AcpRuntimes, AcpAgentFile, resolveCodexBin, resolveGeminiBin, splitCmd, capsOf, harnessName, type AcpAgentSpec } from './harness/index.js';
 // задачи сессии (этап 3, Э3-7b) — копия беты: TaskCreate/TaskUpdate/TaskList/TaskGet в allowedTools Claude (PERIMETER_TASKS=0 — выключено); launch Claude-сессии — host-main.ts
-export { TASK_TOOLS, TASKS_ENV, taskTools, claudeLaunch, type ClaudeLaunchDeps } from './tasks.js';
+export { TASK_TOOLS, TASKS_ENV, NATIVE_AGENT_TOOLS, taskTools, claudeLaunch, accountLaunchEnv, type ClaudeLaunchDeps } from './tasks.js';

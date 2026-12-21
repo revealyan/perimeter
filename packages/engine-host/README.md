@@ -3,7 +3,7 @@
 Половина supervisor'а v2, которая держит движки сессий. Хаб (`packages/hub`: сеть, реестр, журнал) — другой
 процесс: обновление и падение хаба сессий не обрывают (`docs/design/v2/scope-v1.md` §2).
 
-**Состояние — срез 1, шаги 4–7 (12.12), этап 2 Э2-6 (18.12), этап 3 Э3-1 (18.12), Э3-2 терминал (19.12):** в хосте настоящий движок — `SessionDriver`
+**Состояние — срез 1, шаги 4–7 (12.12), этап 2 Э2-6 (18.12), этап 3 Э3-1 (18.12), Э3-2 терминал (19.12), ЭП-3 аккаунты (21.12):** в хосте настоящий движок — `SessionDriver`
 держит по `SessionEngine` (`@perimeter/engine`) на сессию и исполняет команды клиентов; проверено на настоящем Claude Code
 через подставной шлюз (`scripts/e2e-driver.ts`). Реестр хоста — на диске (`FileSeedStore`): после рестарта хоста сессии
 возвращаются остывшими и возрождаются по `claudeSessionId`. Хост и хаб умеют идти отдельными процессами
@@ -64,6 +64,7 @@ npx tsx packages/engine-host/scripts/e2e-driver.ts            # живая пр�
 npx tsx packages/engine-host/scripts/e2e-two-processes.ts     # то же двумя настоящими процессами: хост и хаб
 npx tsx packages/engine-host/scripts/e2e-panels.ts            # панели двумя процессами: файлы, git, порты, нагрузка — уровни 2 и 1
 npx tsx packages/engine-host/scripts/e2e-terminal.ts          # терминал двумя процессами: open/input/attach/exit/close, SIGTERM по PID
+npx tsx packages/engine-host/scripts/e2e-profiles.ts          # аккаунты двумя процессами: add/list/update/remove, вход, токен, модели — уровни 2 и 1
 ```
 
 ## Два процесса
@@ -401,6 +402,76 @@ CDP: оборона `BAD_REQUEST`, `RB_LIMIT`, отписка до ответа 
   с ней ход; профиль с `delegate: false` — сервера в паспорте нет; hello уровня 1 с воркером; SIGTERM — воркер в `sessions.json`
   (11 проверок).
 
+## Аккаунты — паритет с бетой (этап 3.5, ЭП-3; `profiles.ts`, `profileService.ts`, `accounts.ts`, `providerModels.ts`, `usage.ts`)
+
+В бете аккаунты управляются из окна (`cmd:profile.*` в `supervisor/src/wss.ts`); в v2 до этого этапа профили клал только
+установщик и приложение, хост умел читать env и один тумблер `delegate`. Теперь то же, что в бете, исполняет хост — старое окно
+уровня 1 на хабе v2 управляет аккаунтами без переделок, пульт уровня 2 — через те же команды и `cmd:profile.list`.
+
+**Единая форма записи** `data/profiles.json` — `protocol/profile.ts · ProfileRecord` (её читают и хаб, и хост; пишут
+установщик, приложение и хост): `{ profiles: [{ name, displayName?, description?, model?, models?, modelsAt?, modelsFrom?,
+tasks?, delegate?, nativeAgents?, ultracode?, outputTokens?: { default?, high? }, compactWindow? }] }`. Незнакомые поля записи
+при записи сохраняются. Умолчания — как в бете: `tasks` да, `delegate` да (ЭП-1), `nativeAgents`/`ultracode` — Claude-аккаунтам да,
+шлюзам (`ANTHROPIC_BASE_URL` вне anthropic.com) нет; `outputTokens` — лимит ответа по усилию (`default` обычно, `high` на xhigh и
+выше → `CLAUDE_CODE_MAX_OUTPUT_TOKENS`). Секретов в реестре нет: окружение аккаунта — `data/profiles/<имя>.env` (KEY=VALUE,
+0600), его читает только хост (`ProfileEnvs` — по mtime; `ProfileStore` — запись: атомарно, права сохраняются, битый реестр —
+`ProfileFileError` до изменений). Установщик (`perimeter-v2 account add`) пишет ту же форму и при повторном add сохраняет флаги
+записи (`tasks`, `delegate`, …), правленные из окна. Хаб (`models.ts · AccountProfile`) читает реестр сам — без env: в `event:hello`
+уровня 1 и `cmd:profile.list` (оба уровня) есть флаги, но нет `keyHint`/`auth` — их знает только хост (полные сведения — в ack
+команд и `event:profiles` от хоста).
+
+**Команды хоста** (`ProfileService.command`, маршруты в `SessionDriver.exec`, обоим уровням, права — `rightFor`: чтение моделей и
+лимитов `read`, остальное `admin`; хост объявляет возможность `accounts`, `PERIMETER_ACCOUNTS=0` — выключено):
+
+| Кадр | Ответ | Коды |
+|---|---|---|
+| `cmd:profile.add { name, displayName?, template: anthropic\|zai\|custom\|claude-token, baseUrl?, apiKey, models? }` | `{ profile: profileInfo }`; запись реестра + env-файл 0600 (claude-token — своя папка `data/accounts/tok-*/.claude`, вход проверяется в фоне); без своих моделей — список у провайдера в фоне | `PROFILE_EXISTS`, `PROFILE_ADD_FAILED` |
+| `cmd:profile.update { profile, displayName?, model?, models?, ultracode?, delegate?, nativeAgents?, tasks?, maxOutput?, maxOutputHigh?, compactWindow?, apiKey? }` | `{ profile, restarted?, busy? }`: флаги — в запись; `apiKey` — заменой env-файла (спокойные сессии аккаунта гаснут — следующее сообщение поднимет с новым env; занятые — счёт); `maxOutput*` — живым сессиям сразу (`applyFlags`); null убирает. Поля беты вне записи v2 (`long`, `custom`, `compact`, `defaultEffort`, `autoMode*`, `effortFallback`, `usage`) — молча игнорируются | `UNKNOWN_PROFILE`, `PROFILE_UPDATE_FAILED` |
+| `cmd:profile.remove { profile }` | `{ removed, folder }` — пока у аккаунта есть хоть одна сессия (архив в том числе) нельзя; папка входа внутри `data/accounts/` убирается (`folder: true`), чужая — нет | `PROFILE_IN_USE`, `UNKNOWN_PROFILE`, `PROFILE_REMOVE_FAILED` |
+| `cmd:profile.check { profile? \| template + apiKey (+ baseUrl, model) }` | `{ ok, ms, status?, message? }` — мини-запрос `max_tokens 1`; токен подписки — через сам Claude Code (`-p`, 1 ход) | `NO_KEY`, `NO_URL`, `UNKNOWN_PROFILE` |
+| `cmd:profile.login.start { profile? \| name?, displayName?, width, height }` | `{ loginId, url?, rbId? }` → `event:profile.login` (starting → waiting (url, rbId или rbError) → verifying → done \| failed \| cancelled); новый аккаунт — папка `data/accounts/acc-*/.claude` (симлинки общего из общей папки службы), запись с почтой; над существующим без ключа — вход в его папку (без своей — в общую) | `LOGIN_NOT_NEEDED`, `PROFILE_EXISTS`, `UNKNOWN_PROFILE`, `LOGIN_FAILED` |
+| `cmd:profile.login.code { loginId, code }` / `.cancel { loginId }` | `{}` | `LOGIN_FAILED` |
+| `cmd:profile.token.start` / `.token.take { loginId }` | `{ loginId, url? }` / `{ token }` — `claude setup-token`, вывод перехватывается, токен отдаётся один раз, в событиях его нет | `NO_TOKEN`, `LOGIN_FAILED` |
+| `cmd:profile.models { profile, refresh? }` | `{ profile }`: список записи; `refresh` — у провайдера (`/v1/models`, настоящие id), не ответил — у самого Claude Code (временный процесс с env профиля; у шлюза остаются только подменяемые слоты opus/sonnet/haiku) → в запись с `modelsAt`/`modelsFrom`, всем `event:profiles` | `UNKNOWN_PROFILE`, `MODELS_FAILED` |
+| `cmd:profile.usage { profile, refresh? }` | `{ usage, note? }` — z.ai: квота по ключу; подписка Claude: `/usage` через Claude Code (недоступен — «появятся после первого хода», без повторных походов); ключ API — `usage: null` с пояснением; свежее минуты — из памяти; лимиты из ответов API в сессиях (`rate_limit_event` → `driver.onRateLimit`) — сразу всем `event:usage` | `UNKNOWN_PROFILE` |
+
+Вход — как в бете: `claude auth login --claudeai` в PTY с `CLAUDE_CONFIG_DIR` аккаунта, браузер глушится (`BROWSER=true`:
+ссылку открывает пульт кнопкой), при наличии Chromium на сервере хост сам открывает вкладку (rb) и подписчик ловит адрес
+страницы-ответа Anthropic → код уходит в процесс сам; запасной путь — код руками. Окружение входа — без кредов службы
+(`loginEnv`). Бинарь — `PERIMETER_CLAUDE_BIN` / `PERIMETER_CLI_PATH` / пакет SDK / PATH (`resolveClaudeBin`). Изменилось —
+всем клиентам `event:profiles` / `event:usage` / `event:profile.login` записью канала `host.broadcast` (вне потока и журнала,
+v1, seq 0; хаба нет — кадр пропадает, следующее hello даст текущее). После старта хост в фоне проверяет вход подписок
+(`auth status`) и обновляет устаревшие auto-списки моделей (сутки).
+
+**Запуск с флагами** (`tasks.ts · claudeLaunch`, то же для `host-main` и подставной фабрики): `tasks: false` → без `allowedTools`
+с TaskCreate/TaskUpdate/TaskList/TaskGet (и `PERIMETER_TASKS=0` всем); `nativeAgents: false` → `disallowedTools: ['Task','Agent']`;
+`ultracode: false` → `ultracodeKeyword: false` (флаг сессии не сработает); `outputTokens` по усилию сессии → `CLAUDE_CODE_MAX_OUTPUT_TOKENS`
+оверлеем настроек, при смене усилия на ходу — лимит по новому усилию; окно компакта: сессия → аккаунт; модель по умолчанию —
+запись, если клиент не выбрал; делегирование — как раньше (ЭП-1); `thinkingOption` — в самой фабрике SDK (`PERIMETER_THINKING_DISPLAY`).
+**Изоляция кредов** (`accountLaunchEnv`): `Options.env` SDK заменяет окружение процесса целиком, поэтому наследуем окружение
+хоста и кладём профиль поверх; аккаунт со своим env НЕ наследует ключ и адрес службы (`ACCOUNT_CRED_ENV` — урок 07.12: иначе
+CLI кладёт в запрос оба заголовка и шлёт на адрес службы); аккаунт без своей `CLAUDE_CONFIG_DIR` получает оверлей запуска
+(`routingEnv` → `launchSettings`, файл `data/launch/<id>.json`, 0600): маршрутизирующие ключи чужого `settings.json` общей папки
+гасятся значениями аккаунта (нет — пустой строкой). Профиль с записью, но без env-файла — это аккаунт службы (окружение хоста
+целиком, без оверлея). Временные процессы (модели, лимиты) идут с тем же окружением и оверлеем (`probeOptions`).
+
+- **Проверки**: `profiles.spec.ts` (9: разбор env и записи с флагами, `ProfileEnvs` по mtime, умолчания флагов, шлюз, оверлей,
+  изоляция), `profileStore.spec.ts` (5: запись/правка/удаление/модели/ключ, права, чужие поля, шаблоны), `accounts.spec.ts` (23 —
+  копия беты: вход на поддельном Claude Code, токен, папки, проверка ключа), `providerModels.spec.ts` (5), `usage.spec.ts` (5),
+  `profileService.spec.ts` (15: все команды без сокетов), `profile-driver.spec.ts` (7 — настоящие сокеты и хаб: add/list/update/remove
+  уровнями 2 и 1, `event:profiles` обоим, флаги в `launch` подставной фабрикой, лимит при смене усилия, вход и токен, `profile.models`
+  настоящим Claude Code через подставной шлюз), `tasks.spec.ts`.
+- **Живая проверка** (`scripts/e2e-profiles.ts`, двумя процессами `host-main.ts` + `hub-main.ts`, настоящий Claude Code, шлюз
+  подставной): аккаунты включены; hello уровня 2 с `accounts` и профилями; add/update/list/remove и отказы; уровень 1 — hello с
+  флагами, list/update, `event:profiles`; `login.start` настоящим CLI (ссылка claude.ai, starting → waiting, вкладка rb) → cancel;
+  `token.start` → NO_TOKEN → cancel; `profile.models refresh` настоящим CLI у шлюза; сессия под профилем → `PROFILE_IN_USE`;
+  SIGTERM — вышел сам (13 проверок). `e2e-delegate.ts` по-прежнему зелёный.
+- **Чего нет из беты**: синтетического аккаунта «По умолчанию» в списке (аккаунт службы — без записи; войти в него — `login.start`
+  без profile в общую папку службы — создаёт новый аккаунт с записью, как в бете); полей `long`/`custom`/`compact`/`defaultEffort`/
+  `autoMode*`/`effortFallback`/`usage` в записи (правки из старого окна игнорируются); MCP-команд аккаунта (`cmd:mcp.*`) — не в этом
+  этапе; `keyHint`/`auth` в hello хаба (хаб env не читает — полные сведения в ack и `event:profiles` от хоста); тёплых процессов
+  (`pool.reset`) — их в v2 нет.
+
 ## Теплота по памяти (`warmth.ts`, `weight.ts`)
 
 Принцип 6 (`scope-v1.md`): не по таймеру, а по памяти. Раз в `checkMs` (по умолчанию 30 с) хост смотрит на свободную
@@ -421,7 +492,6 @@ driver: { …, warmth: { idleMs: 600_000, minFreeBytes: 300 * 2 ** 20, minWeight
 «Рестарт хаба посреди хода ничего не обрывает» — проверена (`host.spec.ts`): хаб закрывается посреди хода, движок
 (скриптованный) доходит до конца не перезапускаясь, события за простой доходят из буфера, клиент с курсором
 получает догон, в журнале каждая запись по одному разу. С настоящим движком то же проверено 12.12 (`driver.spec.ts`, `scripts/e2e-driver.ts`, двумя процессами — `scripts/e2e-two-processes.ts`).
-Не сделано: свои бандлы, релизный канал и установщик v2 (юниты — шаблоны из исходников), профили аккаунтов в хосте
-(сейчас аккаунт — окружение процесса), очередь реплик не пишется в реестр на диске (рестарт хоста теряет
+Не сделано: свои бандлы, релизный канал и установщик v2 (юниты — шаблоны из исходников), очередь реплик не пишется в реестр на диске (рестарт хоста теряет
 ждущие реплики; сверки с транскриптом при старте нет), сессии без хоста в реестре хаба, Codex/ACP-харнесы в хосте
 (их рантаймы остались в supervisor'е).

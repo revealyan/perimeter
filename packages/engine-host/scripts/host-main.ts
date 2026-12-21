@@ -12,7 +12,8 @@
 //   PERIMETER_WARM_IDLE_MS    N: после какого простоя сессию можно погасить при нехватке памяти (по умолчанию 600000)
 //   PERIMETER_WARM_MIN_FREE_MB гасить, пока свободно меньше этого (по умолчанию 300)
 //   PERIMETER_WARM_HEAVY_MB   M: легче этого — не кандидат, когда вес известен (по умолчанию 0 — вес не смотрим)
-//   PERIMETER_PROFILES_FILE    реестр профилей аккаунта (по умолчанию data/profiles.json); PERIMETER_PROFILES_DIR — их env (data/profiles)
+//   PERIMETER_PROFILES_FILE    реестр профилей аккаунта (по умолчанию data/profiles.json; единая форма protocol/profile.ts); PERIMETER_PROFILES_DIR — их env (data/profiles)
+//   PERIMETER_ACCOUNTS         0 — команды аккаунтов (cmd:profile.*) выключены: возможность `accounts` не объявляется (ЭП-3; по умолчанию включены)
 //   PERIMETER_TRANSFERS_DIR    файлы ручек переноса сессий (по умолчанию data/transfers; 0700, очищаются на старте и при SIGTERM)
 //   PERIMETER_PROJECTS_ROOT    корень хранилища проектов — где cmd:sys.stats мерит диск без сессии (тот же, что у хаба; по умолчанию ~/projects)
 //   PERIMETER_TASKS            0 — Claude-сессии без списка задач (TaskCreate/TaskUpdate/TaskList/TaskGet в allowedTools, Э3-7b; по умолчанию включено)
@@ -22,7 +23,14 @@
 //   PERIMETER_DELEGATE_WAIT    1 — инструмент ждёт первый ход воркера и возвращает итог в tool_result (до PERIMETER_DELEGATE_WAIT_MS, по
 //                              умолчанию 30 мин; дольше — «задача ещё идёт»); по умолчанию — сразу «запущен», итог сообщением (бета с v0.3.21);
 //   PERIMETER_DELEGATE_WATCH_MS  фоновый предел наблюдения за воркером (по умолчанию 2 ч) — дольше сообщение «работает дольше обычного»
-// Аккаунт — окружение самого процесса (как у службы беты); профиль сессии подменяет его своим env (z.ai и т. п.).
+// Аккаунт — окружение самого процесса (как у службы беты); профиль сессии кладёт свой env (z.ai и т. п.) поверх, причём
+// без кредов и адреса службы (ACCOUNT_CRED_ENV — урок 07.12: иначе Claude Code шлёт оба заголовка на адрес службы), а аккаунт
+// без своей CLAUDE_CONFIG_DIR получает оверлей запуска, гасящий чужой settings.json общей папки (data/launch, 0600).
+// Аккаунты из окна (ЭП-3, parитет с бетой): cmd:profile.add/update/remove/check/login.*/token.*/models/usage исполняет хост —
+// реестр data/profiles.json (пишет атомарно, чужие поля целы), env-файлы data/profiles/<имя>.env (0600), папки входа —
+// data/accounts/<slug>/.claude (симлинки общего из общей папки службы); вход в подписку — процесс Claude Code хоста
+// (PERIMETER_CLAUDE_BIN / пакет SDK / PATH), браузер глушится (BROWSER=true): ссылку открывает пульт кнопкой или вкладкой
+// браузера на сервере (rb); после старта в фоне — вход подписок (auth status) и устаревшие списки auto-моделей.
 // Терминал (Э3-2): снаряд — оболочка пользователя службы; у службы нет login-окружения, поэтому SHELL берётся из
 // /etc/passwd по uid (нет $SHELL в окружении юнита), PATH — службы из юнита.
 // Удалённый браузер (Э3-3): Chromium на машине хоста — Linux с Xvfb: с окном на виртуальном экране (sites за Cloudflare
@@ -34,9 +42,15 @@
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { ensureHostToken, type HarnessRuntime, type HarnessRuntimes } from '@perimeter/engine';
+import { fetchProviderModels, fetchZaiUsage, providerAccess } from '../src/index.js';
+import { fetchSupportedModels, fetchUsageApi, ensureHostToken, writeLaunchSettings, type HarnessRuntime, type HarnessRuntimes } from '@perimeter/engine';
 import { scanTakenMessages, sdkFactory, transcriptPath, type TakenMessage } from '@perimeter/engine';
-import { AcpAgentFile, AcpRuntimes, claudeLaunch, CodexRuntimes, DelegatePrefsStore, FileSeedStore, HarnessRegistry, ProfileEnvs, RemoteBrowserManager, TerminalManager, chromiumLauncher, findChromium, freeBytes, loginShellOf, sessionWeight, startEngineHost, sweepTmpProfiles, type SessionDriver, type SessionSeed } from '../src/index.js';
+import {
+  accountLaunchEnv, AcpAgentFile, AcpRuntimes, claudeLaunch, CodexRuntimes, DelegatePrefsStore, FileSeedStore, HarnessRegistry, ProfileEnvs, ProfileService, ProfileStore, RemoteBrowserManager, TerminalManager,
+  chromiumLauncher, findChromium, freeBytes, loginShellOf, sessionWeight, startEngineHost, sweepTmpProfiles, usageFromUsageApi,
+  type SessionDriver,
+} from '../src/index.js';
+import type { ModelInfoFrame, UsageInfo } from '@perimeter/protocol';
 
 const env = process.env;
 const dataDir = env['PERIMETER_DATA'] ?? join(homedir(), '.perimeter-v2');
@@ -47,7 +61,6 @@ for (const [k, v] of Object.entries(env)) if (v !== undefined) accountEnv[k] = v
 // реестр профилей — как у хаба: PERIMETER_PROFILES_FILE, иначе <данные>/profiles.json (без него делегирование не увидит
 // ни списка аккаунтов, ни тумблера delegate: false — все аккаунты считались бы разрешёнными)
 const profiles = new ProfileEnvs({ registryFile: env['PERIMETER_PROFILES_FILE'] ?? join(dataDir, 'profiles.json'), dir: env['PERIMETER_PROFILES_DIR'] ?? join(dataDir, 'profiles'), log: (l) => console.log(l) });
-const envOf = (seed: SessionSeed): Record<string, string> => ({ ...accountEnv, ...profiles.envFor(seed.profile) });
 /** Папка Claude Code аккаунта сессии (транскрипты): профиль подменяет её своим env, иначе — окружение процесса, иначе ~/.claude. */
 const claudeConfigDir = (profile: string | undefined): string => profiles.envFor(profile)?.['CLAUDE_CONFIG_DIR'] ?? env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude');
 
@@ -66,9 +79,53 @@ const swept = sweepTmpProfiles();
 if (swept > 0) console.log(`[rb] убрано временных профилей браузера прошлых запусков: ${swept}`);
 const rbrowser = new RemoteBrowserManager({ launcher: chromiumLauncher(undefined, rbProfile === 'temp' ? {} : { profileDir: rbProfile }) });
 
-/** Как поднять Claude Code сессии: параметры сессии + окружение процесса (аккаунт) + инструменты списка задач (Э3-7b: PERIMETER_TASKS=0 — без них); resume — по claudeSessionId;
+/** Как поднять Claude Code сессии: параметры сессии + окружение процесса (аккаунт) + env профиля без кредов службы + инструменты
+ *  списка задач (Э3-7b: PERIMETER_TASKS=0 — без них) + флаги профиля (ЭП-3: tasks, nativeAgents, ultracode, лимит ответа по усилию,
+ *  окно компакта, модель по умолчанию; оверлей общей settings.json — файлом в data/launch); resume — по claudeSessionId;
  *  третий аргумент — от драйвера (ЭП-1): инструмент делегирования родителю (mcpServers), read-only воркеру без worktree. */
-const launch = claudeLaunch({ envOf, env });
+const sharedConfigDir = env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude');
+const launchDir = join(dataDir, 'launch');
+const launch = claudeLaunch({ profiles, baseEnv: accountEnv, sharedConfigDir, launchDir, env });
+
+/** Временный процесс аккаунта (список моделей у Claude Code, лимиты подписки) — с тем же окружением и оверлеем, что и сессии (иначе чужой settings.json общей папки уведёт его на чужой аккаунт). */
+const probeOptions = (name: string | undefined): { env?: Record<string, string>; settings?: string } => {
+  const l = accountLaunchEnv({ profiles, baseEnv: accountEnv, sharedConfigDir }, name);
+  return { env: l.env, ...(l.routingEnv !== undefined ? { settings: writeLaunchSettings(launchDir, `probe-${name ?? 'default'}`, { env: l.routingEnv }) } : {}) };
+};
+
+/**
+ * Аккаунты из окна (ЭП-3): реестр и env-файлы — те же, что читает launch; вход в подписку — вкладкой браузера на сервере
+ * (наш подписчик следит за адресом, кадры ему не нужны), проверка ключа — настоящими запросами; модели — у провайдера
+ * (/v1/models), не ответил — у самого Claude Code (временный процесс с env профиля); лимиты — z.ai по ключу, подписка Claude —
+ * /usage через Claude Code. PERIMETER_ACCOUNTS=0 — выключено (хост без реестра профилей — как раньше).
+ */
+const profileStore = new ProfileStore({ registryFile: env['PERIMETER_PROFILES_FILE'] ?? join(dataDir, 'profiles.json'), dir: env['PERIMETER_PROFILES_DIR'] ?? join(dataDir, 'profiles'), log: (l) => console.log(l) });
+const accounts = env['PERIMETER_ACCOUNTS'] === '0' ? undefined : new ProfileService({
+  store: profileStore, envs: profiles, dataDir, sharedConfigDir, baseEnv: accountEnv, log: (l) => console.log(l),
+  login: {
+    openTab: (p) => rbrowser.open({ ...p, ackFrames: true }),
+    closeTab: (rbId) => rbrowser.close(rbId),
+  },
+  modelsFetcher: async (name): Promise<{ models: ModelInfoFrame[]; from: 'provider' | 'claude-code' }> => {
+    const access = providerAccess({ ...accountEnv, ...(profiles.envFor(name) ?? {}) });
+    if (access) {
+      try { return { models: await fetchProviderModels(access), from: 'provider' }; }
+      catch (err) { console.log(`[models] ${name}: у провайдера список не получен (${String((err as Error)?.message ?? err)}) — беру у Claude Code`); }
+    }
+    return { models: await fetchSupportedModels({ ...probeOptions(name), cwd: dataDir }), from: 'claude-code' };
+  },
+  usageFetcher: async (name): Promise<UsageInfo | null> => {
+    const env = profiles.envFor(name);
+    const src = accounts?.usageSource(env);
+    if (src === 'zai' && env) {
+      const access = providerAccess({ ...accountEnv, ...env });
+      if (!access) throw new Error('у аккаунта нет ключа');
+      return fetchZaiUsage(access.baseUrl, access.key);
+    }
+    if (src === 'claude') return usageFromUsageApi(await fetchUsageApi({ ...probeOptions(name), cwd: dataDir }));
+    return null;
+  },
+});
 
 /**
  * Харнесы codex / ACP (Э3-6): реестр — claude/codex/gemini по переменным PERIMETER_*_BIN плюс свои агенты acp:<id> из
@@ -138,6 +195,10 @@ const { host, driver, url } = await startEngineHost({
     rbrowser,
     // харнесы codex / ACP (Э3-6): реестр (probe, судья session.new { harness }) и рантаймы на аккаунт
     harnesses, runtimes,
+    // лимиты подписки приходят с ответами API в сессиях (rate_limit_event) — аккаунты копят и рассылают (event:usage)
+    onRateLimit: (_sid, profile, info) => accounts?.onRateLimit(profile, info),
+    // аккаунты из окна (ЭП-3): cmd:profile.* — маршруты хоста
+    ...(accounts !== undefined ? { accounts } : {}),
     // сабагенты (ЭП-1): настройки — delegate.json, тумблер — PERIMETER_DELEGATE=0 (окружение процесса), инструмент — сразу
     // («запущен», итог — сообщением родителю, как в бете с v0.3.21); PERIMETER_DELEGATE_WAIT=1 — инструмент ждёт первый ход
     delegate: {
@@ -156,6 +217,15 @@ console.log(`[host] сабагенты: ${driver.delegateEnabled ? 'включе
 const chromium = findChromium();
 console.log(chromium ? `[host] браузер: ${chromium} · профиль ${rbProfile === 'temp' ? 'временный' : rbProfile}` : '[host] браузер: Chromium не найден (поставьте chromium и xvfb или укажите PERIMETER_CHROMIUM) — удалённый браузер недоступен');
 console.log(`[host] харнесы: ${harnesses.list().map((h) => `${h.name}${h.installed ? '' : ' (не установлен)'}`).join(' · ')}; свои ACP-агенты — ${agentsFile.load().length} (${env['PERIMETER_HARNESS_FILE'] ?? join(dataDir, 'harness.json')})`);
+console.log(accounts
+  ? `[host] аккаунты: реестр ${env['PERIMETER_PROFILES_FILE'] ?? join(dataDir, 'profiles.json')} · профилей ${profiles.views().length} (${profiles.views().map((p) => p.name).join(', ') || 'только аккаунт службы'}) · команды cmd:profile.* включены`
+  : '[host] аккаунты: управление из окна выключено (PERIMETER_ACCOUNTS=0)');
+// auto-список моделей старше суток — спросим заново (в фоне); вход аккаунтов-подписок («не вошёл · Войти» в настройках) — тоже
+const MODELS_MAX_AGE_MS = 24 * 60 * 60_000;
+if (accounts) {
+  void accounts.refreshAuth().catch(() => undefined);
+  void accounts.refreshStaleModels(MODELS_MAX_AGE_MS).catch(() => undefined);
+}
 
 let stopping = false;
 const stop = async (signal: string) => {

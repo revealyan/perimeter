@@ -7,7 +7,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
-import { HOST_BATCH_MAX, hostLinkFrameSchema, type HostLinkFrame, type HostPanelEvent, type HostRecord, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
+import { HOST_BATCH_MAX, hostLinkFrameSchema, type HostBroadcastEvent, type HostLinkFrame, type HostPanelEvent, type HostRecord, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { SessionOutbox, type HostRecordDraft, type OutboxOptions } from './outbox.js';
 
 export type CommandResult = { ok: true; data?: unknown } | { ok: false; code: string; message: string; data?: unknown };
@@ -153,6 +153,14 @@ export class EngineHost {
    */
   panel(client: string, frame: HostPanelEvent, reliable = false): void {
     this.send({ v: 1, ts: Date.now(), type: 'host.panel', client, frame, ...(reliable ? { reliable: true } : {}) });
+  }
+  /**
+   * Кадр аккаунтов всем клиентам (ЭП-3: event:profiles / event:usage / event:profile.login от profileService): вне потока
+   * сессий и журнала — записью host.broadcast, хаб рассылает её всем прошедшим рукопожатие на обоих уровнях. Хаба нет —
+   * кадр пропадает (следующие hello / cmd:profile.list / event:profiles после переподключения дадут текущее состояние).
+   */
+  broadcast(frame: HostBroadcastEvent): void {
+    this.send({ v: 1, ts: Date.now(), type: 'host.broadcast', frame });
   }
   /** Сводка сессии изменилась (состояние, имя, очередь): хаб и клиенты узнают в порядке потока. */
   meta(sessionId: string, patch: Partial<Omit<SessionSummaryWithQueueV2, 'id'>>): void {

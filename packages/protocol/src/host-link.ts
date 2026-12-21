@@ -17,7 +17,7 @@
 //
 // Транспорт: WebSocket на 127.0.0.1, хост — сервер, хаб — клиент (переподключается сам). Пароль общий.
 import { z } from 'zod';
-import { eventRbExit, eventRbFrame, eventRbState, eventTermExit, eventTermOutput } from './frames.js';
+import { eventProfileLogin, eventProfiles, eventRbExit, eventRbFrame, eventRbState, eventTermExit, eventTermOutput, eventUsage } from './frames.js';
 import { sessionSummaryWithQueueSchemaV2 } from './frames.v2.js';
 
 const base = z.object({ v: z.literal(1), ts: z.number().int().nonnegative() });
@@ -55,6 +55,16 @@ export const hostPanelEventSchema = z.union([
 ]);
 export type HostPanelEvent = z.infer<typeof hostPanelEventSchema>;
 
+/**
+ * Кадр аккаунтов всем клиентам (этап 3.5, ЭП-3): профили изменились (event:profiles), лимиты аккаунта (event:usage),
+ * ход входа в подписку (event:profile.login) — формы v1 с `seq: 0`, вне потока сессий и журнала; хаб рассылает
+ * кадр всем прошедшим рукопожатие на обоих уровнях (старое окно читает их как в бете, пульт уровня 2 — запасным
+ * парсером v1). Таким кадром хост шлёт host.broadcast.
+ */
+const broadcastSeq = { seq: z.literal(0) };
+export const hostBroadcastEventSchema = z.union([eventProfiles.extend(broadcastSeq), eventUsage.extend(broadcastSeq), eventProfileLogin.extend(broadcastSeq)]);
+export type HostBroadcastEvent = z.infer<typeof hostBroadcastEventSchema>;
+
 export const hostLinkFrameSchema = z.discriminatedUnion('type', [
   /** hubId — воплощение хаба (свежее при каждом старте процесса): сменилось — прежних клиентов нет, хост отписывает всех подписчиков панелей */
   base.extend({ type: z.literal('hub.hello'), token: z.string().min(1).max(400), version: z.string().max(80), hubId: z.string().min(1).max(40).optional() }),
@@ -85,6 +95,8 @@ export const hostLinkFrameSchema = z.discriminatedUnion('type', [
    * его не пропускает, как в бете (в пути не больше одного кадра, клиент ждёт именно его)
    */
   base.extend({ type: z.literal('host.panel'), client: id, frame: hostPanelEventSchema, reliable: z.boolean().optional() }),
+  /** кадр аккаунтов всем клиентам (ЭП-3): event:profiles / event:usage / event:profile.login — v1, seq 0 внутри frame */
+  base.extend({ type: z.literal('host.broadcast'), frame: hostBroadcastEventSchema }),
 ]);
 export type HostLinkFrame = z.infer<typeof hostLinkFrameSchema>;
 

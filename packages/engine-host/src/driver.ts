@@ -29,6 +29,10 @@
 // agentOf (переживает рестарт: registry.ts) и editable (в git-проекте — свой worktree, правит свободно; без него —
 // read-only: LaunchExtras.readonly). Итог воркера — родителю репликой internal (send с internal: в ленте свёрнута).
 // cmd:delegate.settings / .set — маршруты хоста (delegate.json в данных), ответ — формы беты, обоим уровням.
+// Аккаунты (этап 3.5, ЭП-3; profileService.ts — копия механики беты): cmd:profile.add/update/remove/check, login.start/
+// code/cancel, token.start/take, models, usage — маршруты хоста обоим уровням (права — rightFor в хабе): реестр
+// data/profiles.json и env-файлы на машине хоста, вход и проверка ключа — процессами Claude Code хоста. Изменилось —
+// event:profiles / event:usage / event:profile.login всем клиентам записью host.broadcast (EngineHost.broadcast).
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -42,6 +46,7 @@ import type { DelegateSettings, HarnessInfo } from '@perimeter/protocol';
 import { delegateSettingsSchema, FEED_QUEUE_TEXT_MAX, TRANSFER_CHUNK_MAX, type EffortLevel, type ExportMeta, type HostPanelEvent, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { createDelegateServerConfig, delegateTool, DELEGATE_ENV, DELEGATE_MODES, DelegatePrefsStore, type DelegateDeps, type DelegateHost, type DelegateProfiles } from './delegate.js';
 import { EngineHost, type CommandContext, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
+import type { ProfileService } from './profileService.js';
 import { findChromium, PanelError, PanelService, type ClientSink, type PanelCmd, type RemoteBrowserManager, type TerminalManager } from './panels/index.js';
 import { Refusal } from './refusal.js';
 import type { SeedStore } from './registry.js';
@@ -138,6 +143,8 @@ export interface SessionDriverOptions {
   profiles?: ProfileSource;
   /** делегирование сабагентов (ЭП-1): настройки, режим ожидания, окружение; нет — включено, настройки «как у родителя» в памяти */
   delegate?: DelegateOptions;
+  /** аккаунты из окна (ЭП-3): cmd:profile.* — реестр, env-файлы, вход, модели, лимиты; нет — команды отвечают UNSUPPORTED (возможность `accounts` не объявляется) */
+  accounts?: ProfileService;
   /** папка Claude Code (<CLAUDE_CONFIG_DIR>) аккаунта сессии: экспорт читает транскрипт оттуда, импорт пишет туда (по умолчанию — env процесса, иначе ~/.claude) */
   claudeConfigDir?: (profile: string | undefined) => string;
   /**
@@ -232,6 +239,8 @@ export const RB_FEATURE = 'rb';
 export const HARNESS_FEATURE = 'harness';
 /** Возможность хоста: делегирование включено (ЭП-1/ЭП-2) — воркеры с parentSessionId/agentOf в сводках, cmd:delegate.settings; пульт по ней показывает раздел «Субагенты» и карточки делегирования. PERIMETER_DELEGATE=0 — не объявляется. */
 export const DELEGATE_FEATURE = 'delegate';
+/** Возможность хоста: управление аккаунтами (ЭП-3) — cmd:profile.* исполняет хост (реестр профилей на машине хоста); пульт по ней показывает раздел «Аккаунты». */
+export const ACCOUNTS_FEATURE = 'accounts';
 
 /** Что драйверу нужно от реестра харнесов (harness/registry.ts): список и один по id, версии по --version (probe). */
 export interface HarnessRegistryLike {
@@ -315,6 +324,14 @@ export class SessionDriver implements EngineDriver {
     this.profileSource = p && typeof p.views === 'function' && typeof p.delegateAllowed === 'function' ? (p as DelegateProfiles) : undefined;
     this.delegateOn = (o.delegate?.env ?? process.env)[DELEGATE_ENV] !== '0';
     this.delegatePrefs = o.delegate?.prefs ?? new DelegatePrefsStore();
+    // аккаунты из окна (ЭП-3): сервису нужны сессии хоста (занятость аккаунта, перезапуск после смены ключа, лимит ответа
+    // живым) и широковещательный кадр клиентам
+    o.accounts?.attach({
+      sessions: () => this.seeds().map((seed) => ({ id: seed.id, ...(seed.profile !== undefined ? { profile: seed.profile } : {}), state: this.stateOf(seed.id) ?? 'dead', ...(seed.effort !== undefined ? { effort: seed.effort } : {}) })),
+      halt: (id) => this.halt(id),
+      setOutputTokens: async (id, n) => { const s = this.sessions.get(id); return s?.engine ? s.engine.applyFlags({ effortLevel: s.seed.effort ?? null, ultracode: s.seed.ultracode === true, outputTokens: n }) : false; },
+      broadcast: (frame) => { this.host?.broadcast(frame); },
+    });
   }
 
   /** Зависимости механики делегирования для инструмента конкретного родителя (callerId знает фабрика — модели не доверяем). */
@@ -389,6 +406,7 @@ export class SessionDriver implements EngineDriver {
       ...(this.o.harnesses !== undefined ? [HARNESS_FEATURE] : []),
       ...(this.panels.rbrowser !== undefined && (this.o.rbAvailable ?? (() => findChromium() !== null))() ? [RB_FEATURE] : []),
       ...(this.delegateOn ? [DELEGATE_FEATURE] : []),
+      ...(this.o.accounts !== undefined ? [ACCOUNTS_FEATURE] : []),
     ];
   }
 
@@ -488,6 +506,8 @@ export class SessionDriver implements EngineDriver {
     this.transfers.clear();
     await this.panels.stop();
     await this.o.runtimes?.stop().catch(() => undefined);
+    // идущие входы в подписку — погасить (процессы Claude Code хоста)
+    await this.o.accounts?.loginManager.stopAll().catch(() => undefined);
   }
 
   /** Клиент хаба ушёл (hub.detach): отписать от всех терминалов и браузеров — они живут дальше. */
@@ -528,6 +548,21 @@ export class SessionDriver implements EngineDriver {
       // сабагенты (ЭП-1): настройки delegate.json — маршруты хоста, форма ответа беты (wss.ts) обоим уровням
       case 'cmd:delegate.settings': return this.delegateSettings(f);
       case 'cmd:delegate.settings.set': return this.delegateSettings(f);
+      // аккаунты из окна (ЭП-3): форма и коды — беты, обоим уровням; сервиса нет (хост без реестра) — UNSUPPORTED
+      case 'cmd:profile.add':
+      case 'cmd:profile.update':
+      case 'cmd:profile.remove':
+      case 'cmd:profile.check':
+      case 'cmd:profile.login.start':
+      case 'cmd:profile.login.code':
+      case 'cmd:profile.login.cancel':
+      case 'cmd:profile.token.start':
+      case 'cmd:profile.token.take':
+      case 'cmd:profile.models':
+      case 'cmd:profile.usage': {
+        if (!this.o.accounts) throw new Refusal('UNSUPPORTED', 'управление аккаунтами на этом сервере не настроено (нет реестра профилей)');
+        return this.o.accounts.command(f);
+      }
       // харнесы (Э3-6): способности и версии бинарников — на месте (--version), harness задан — только он
       case 'cmd:harness.probe': {
         const registry = this.harnessRegistry();
@@ -742,8 +777,10 @@ export class SessionDriver implements EngineDriver {
     if (f['effort'] !== undefined || f['ultracode'] !== undefined) {
       const effort = f['effort'] === null ? undefined : f['effort'] !== undefined ? (f['effort'] as EffortLevel) : s.seed.effort;
       const ultracode = f['ultracode'] === true;
-      // остывшей сессии — только в реестр: возьмёт следующий процесс
-      if (e && !(await e.applyFlags({ effortLevel: effort ?? null, ultracode }))) throw new Refusal('UNSUPPORTED', 'харнес не меняет усилие на лету');
+      // остывшей сессии — только в реестр: возьмёт следующий процесс; лимит ответа аккаунта меняется вместе с усилием
+      // (настройка «на xhigh и выше» — как в бете); аккаунтов нет — только усилие и ultracode
+      const limit = this.o.accounts?.envs.outputTokens(s.seed.profile, effort);
+      if (e && !(await e.applyFlags({ effortLevel: effort ?? null, ultracode, ...(limit !== undefined ? { outputTokens: limit } : {}) }))) throw new Refusal('UNSUPPORTED', 'харнес не меняет усилие на лету');
       if (effort === undefined) delete s.seed.effort; else s.seed.effort = effort;
       if (ultracode) s.seed.ultracode = true; else delete s.seed.ultracode;
     }

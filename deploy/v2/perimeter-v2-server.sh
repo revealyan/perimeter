@@ -780,14 +780,17 @@ account_add() {
   install -m 600 "$envfile" "$BASE/data/profiles/$pname.env"
   if [ "$modelfile" != - ]; then install -m 644 "$modelfile" "$BASE/data/profiles/$pname.models.json"; else rm -f "$BASE/data/profiles/$pname.models.json"; fi
   chown -R "$SVC:" "$BASE/data/profiles" 2>/dev/null || true
-  # реестр — без секретов: имя, описание, модель по умолчанию и модели (из файла моделей)
+  # реестр — без секретов: имя, описание, модель по умолчанию и модели (из файла моделей); флаги записи (tasks, delegate,
+  # nativeAgents, ultracode, outputTokens, compactWindow — правились из окна, cmd:profile.update) при повторном add сохраняются
   "$(any_node || true)" - "$BASE/data/profiles.json" "$pname" "$desc" "$BASE/data/profiles/$pname.models.json" <<'NODE' || fail "не получилось записать реестр профилей"
 const [,, file, name, desc, modelsFile] = process.argv;
 const fs = require('fs');
 let reg = { profiles: [] };
 try { reg = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* реестра ещё нет */ }
 if (!reg || !Array.isArray(reg.profiles)) reg = { profiles: [] };
-const entry = { name, ...(desc ? { displayName: desc.slice(0, 60), description: desc.slice(0, 200) } : {}), models: [] };
+const prev = reg.profiles.find((p) => p && p.name === name) || {};
+const entry = { ...prev, name, ...(desc ? { displayName: desc.slice(0, 60), description: desc.slice(0, 200) } : {}), models: [] };
+delete entry.model; delete entry.modelsAt; delete entry.modelsFrom;
 if (fs.existsSync(modelsFile)) {
   const m = JSON.parse(fs.readFileSync(modelsFile, 'utf8'));
   if (Array.isArray(m.models)) {

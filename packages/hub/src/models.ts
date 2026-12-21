@@ -1,10 +1,13 @@
 // Аккаунт сервера для сессий — то, что хаб отдаёт пульту в рукопожатии (без секретов):
 //   модели по умолчанию — файл установщика (perimeter-v2 account <env> <модели>) → { default?, models: [{ id, label?, … }] };
-//   профили — реестр data/profiles.json → { profiles: [{ name, displayName?, description?, model?, models?, delegate? }] };
-//   env каждого профиля лежит в data/profiles/<имя>.env (0600) и читается только хостом движков при запуске сессии.
+//   профили — реестр data/profiles.json → { profiles: [ProfileRecord…] } — единая форма записи (protocol/profile.ts,
+//   ЭП-3): имя, подпись, описание, модель, модели и флаги (tasks, delegate, nativeAgents, ultracode, outputTokens,
+//   compactWindow) — их читают и хаб, и хост, пишет установщик, приложение и хост (cmd:profile.*);
+//   env каждого профиля лежит в data/profiles/<имя>.env (0600) и читается только хостом движков при запуске сессии
+//   (хаб его не читает — потому здесь нет keyHint и состояния входа: их знает только хост).
 // Нет файлов или битые — пусто (пульт не предлагает выбор, сессия заводится с окружением службы).
 import { readFileSync, statSync } from 'node:fs';
-import { modelInfoSchema, type ModelInfoFrame } from '@perimeter/protocol';
+import { modelInfoSchema, parseProfileRecords, type ModelInfoFrame, type ProfileRecord } from '@perimeter/protocol';
 
 export interface AccountModels {
   models: ModelInfoFrame[];
@@ -12,19 +15,11 @@ export interface AccountModels {
   defaultModel?: string;
 }
 
-/** Профиль аккаунта сервера: имя (слаг), подпись, модели; env — не здесь. delegate: false — делегирование с аккаунта выключено записью реестра (ЭП-1; пульт показывает флаг только чтением — ЭП-2). */
-export interface AccountProfile {
-  name: string;
-  displayName?: string;
-  description?: string;
-  model?: string;
-  models: ModelInfoFrame[];
-  delegate?: boolean;
-}
+/** Профиль аккаунта сервера: запись реестра (protocol/profile.ts) с моделями всегда списком. delegate: false — делегирование выключено (ЭП-1); флаги — как в записи, отсутствие — умолчание. */
+export type AccountProfile = ProfileRecord & { models: ModelInfoFrame[] };
 
 const MODELS_MAX = 200;
 const PROFILES_MAX = 50;
-const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -53,24 +48,10 @@ export function parseModels(raw: unknown, log: (line: string) => void = () => {}
   return { models, ...(def ? { defaultModel: def } : {}) };
 }
 
-/** Реестр профилей: { profiles: [{ name, displayName?, description?, model?, models?, delegate? }] }; битые записи — пропуск. */
+/** Реестр профилей: { profiles: [ProfileRecord…] } — единый разбор protocol/profile.ts (битые записи и дубли — пропуск); модели — всегда списком. */
 export function parseProfiles(raw: unknown, log: (line: string) => void = () => {}): AccountProfile[] {
-  if (!isObj(raw) || !Array.isArray(raw.profiles)) { if (raw !== undefined) log('[hub] реестр профилей не той формы: нужен объект { profiles }'); return []; }
-  const out: AccountProfile[] = [];
-  for (const p of raw.profiles) {
-    if (!isObj(p) || typeof p.name !== 'string' || !NAME_RE.test(p.name) || out.some((x) => x.name === p.name)) { log('[hub] профиль не той формы или дубль — пропуск'); continue; }
-    out.push({
-      name: p.name,
-      ...(typeof p.displayName === 'string' && p.displayName.trim() ? { displayName: p.displayName } : {}),
-      ...(typeof p.description === 'string' && p.description.trim() ? { description: p.description.slice(0, 200) } : {}),
-      ...(typeof p.model === 'string' && p.model.trim() ? { model: p.model } : {}),
-      models: parseModelList(p.models, log),
-      // делегирование выключено записью delegate: false (ЭП-1) — пульту нужно знать (чекбокс «делегирование», ЭП-2); true/мусор — как «включено»
-      ...(p.delegate === false ? { delegate: false } : {}),
-    });
-    if (out.length >= PROFILES_MAX) break;
-  }
-  return out;
+  const out = parseProfileRecords(raw, (l) => log(`[hub] ${l}`));
+  return out.slice(0, PROFILES_MAX).map((p) => ({ ...p, models: p.models ?? [] }));
 }
 
 export function loadProfilesFile(path: string, log: (line: string) => void = () => {}): AccountProfile[] | undefined {
