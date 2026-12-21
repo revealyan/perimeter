@@ -136,10 +136,12 @@ SDK Claude Code даёт эти инструменты только старым
   `detachAll`. Остановка/удаление сессии гасят её терминалы, `stop()` — все (`terminals.stopAll()`).
 - **Команды клиента** (хаб передаёт чужие ему команды хосту): `cmd:session.new`, `message.send`, `permission.respond`,
   `interrupt`, `session.settings` (модель, режим, усилие, окно; смена аккаунта — `UNSUPPORTED`), `session.context`,
-  `session.wake` (`woken` | `alive`), `session.stop`, `session.rename`, `session.unqueue`, `session.delete`
+  `session.runtime` (чем запущена — ЭП-7), `session.wake` (`woken` | `alive`), `session.stop`, `session.rename`,
+  `session.archive` (ЭП-7), `session.fork` (ЭП-7), `transcript.image` (ЭП-7), `session.unqueue`, `session.delete`
   (запись `x`: хаб снимает сессию с реестра и убирает журнал), перенос сессий — `session.export` / `session.import`
   (v1) и `session.export.begin|read|release` / `session.import.begin|chunk|commit` (v2, см. ниже), панели —
-  `cmd:fs.list`, `cmd:fs.read`, `cmd:git.status`, `cmd:net.ports`, `cmd:sys.stats` (см. ниже). Остальное —
+  `cmd:fs.list`, `cmd:fs.read`, `cmd:git.status`, `cmd:net.ports`, `cmd:sys.stats` (см. ниже), «С сервера» и «Окружение» —
+  `cmd:keys.list|create|check`, `cmd:env.probe` (ЭП-7, см. ниже). Остальное —
   `UNSUPPORTED`, чужая сессия — `SESSION_NOT_FOUND`, занятая — `SESSION_BUSY`.
 - **Порядок.** Записи, родившиеся командой, уходят хабу сразу, не дожидаясь окна батча (16 мс): ответ клиенту идёт
   после них — подписка вслед за `session.new` не получает `SESSION_NOT_FOUND`, очередь в ответе на реплику уже в
@@ -585,6 +587,70 @@ const { host, driver } = await startEngineHost({ …, driver: { …, pool } }); 
 `makeRoom` — гашение давно не тронутых простаивающих), `wakeIdleMs` (разбуженная без хода гасится раньше), `minFreeBytes`
 при wake. В v2 теплота по памяти (`warmth.ts`), wake без лимита — как было до пула; пул ограничен размером и свободной
 памятью (`PERIMETER_POOL_MIN_FREE_MB`).
+
+## Мелкое от беты — паритет с бетой (этап 3.5, ЭП-7; `serverKeys.ts`, `envProbe.ts`, `dockerEnv.ts`, `transcript.ts`)
+
+Шесть команд беты, которых хост v2 не знал (хаб отвечал `UNSUPPORTED`), — маршруты драйвера обоим уровням; формы и коды —
+`supervisor/src/wss.ts`, чтобы старое окно (уровень 1) на хабе v2 работало без переделок. Права — как в протоколе
+(`rightFor`: `keys.*` — admin, `env.probe` / `transcript.image` / `session.runtime` — read, `session.fork` / `archive` — write).
+Хаб не менялся, кроме таймаутов медленным командам (`hostlink.ts · SLOW_COMMANDS_MS`: `env.probe` 60 с, `keys.check` 45 с,
+`transcript.image` 120 с — клиент ждёт их столько же).
+
+| команда | что делает хост | ответ / коды |
+|---|---|---|
+| `cmd:keys.list` | `~/.ssh` пользователя службы (`homedir()` процесса хоста): только `*.pub` с ключом; метка `github` — у того, что ssh возьмёт (`ssh -G github.com`) и у кого есть приватная часть; первым — он | `{ keys: SshKeyInfo[] }` |
+| `cmd:keys.create` | `ssh-keygen -t ed25519 -N '' -C perimeter@<хост>`: `id_ed25519`, занят — `id_ed25519_perimeter`; каталог 0700 | `{ key }`; любая ошибка — `KEYS_FAILED` |
+| `cmd:keys.check` | github.com нет в known_hosts — дописываем опубликованные ключи хоста (`GITHUB_HOST_KEYS`, не вслепую), `ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes git@github.com` | `{ ok, login?, message, hostKeysAdded }`; `KEYS_FAILED` |
+| `cmd:session.fork` | новая сессия «форк · <имя>» с полями источника (папка, модель, режим, аккаунт, усилие, ultracode, окно, проект), `forkOf` = `claudeSessionId` источника, без своего id; поднимается сразу — `forkFactory` (host-main: `sdkFactory({ …launch(seed), resume: seed.forkOf, forkSession: true })`); новый `claudeSessionId` приходит с `system/init` | `{ sessionId }`; `FORK_IMPOSSIBLE` — сессии нет, у неё ещё нет `claudeSessionId`, нет `forkFactory`, харнес не Claude |
+| `cmd:session.archive` | флаг `archived` в реестре, процесс не трогаем; вернуть из архива = отменить несостоявшийся переезд (`movedTo` уходит) | `{ session }` (как бета; уровень 2 — ещё и `event:session.updated` записью `m`); `SESSION_NOT_FOUND` |
+| `cmd:transcript.image` | транскрипт профиля сессии (`transcriptPath(<CLAUDE_CONFIG_DIR аккаунта>, cwd, claudeSessionId)`) построчно до записи с `tool_use_id` — картинка результата инструмента (`tool_result.content[].source.base64` или дубль `toolUseResult.file.base64`) | `{ src }` data URL; нет истории / картинки — `{}`; чужая — `SESSION_NOT_FOUND` |
+| `cmd:env.probe` | программы машины хоста (`claude --version` — тот же бинарь, что вход, `git`, `ssh -V`, `python3`, `gcc`/`make` (Linux), `docker --version` + `docker info` по сокету rootless, `chromium --version`, Xvfb в PATH, node-pty), ресурсы (`os`), `live { count, max }` — живые процессы сессий драйвера, лимита в v2 нет (`max: null`) | `EnvProbe` (`protocol/env.ts`); ошибка — `PROBE_FAILED` |
+| `cmd:session.runtime` | чем запущена сессия — те же правила, что `claudeLaunch`: модель (сессия → запись аккаунта), окно автокомпакта (сессия → аккаунт → решает Claude Code), лимит ответа по усилию (`outputTokensFor`, xhigh и выше — `high`), размышления (`thinkingOption`: adaptive/summarized по `PERIMETER_THINKING_DISPLAY`), усилие (`null` — по умолчанию; в v2 у записи аккаунта нет `defaultEffort` беты), `ultracode` (включён **и** разрешён аккаунтом — `ProfileEnvs.ultracodeAllowed`), режим разрешений | `{ runtime: SessionRuntime }`; `SESSION_NOT_FOUND` |
+
+Что важно знать:
+
+- **Ключи — не в установщике.** Как в бете: ключ живёт в `~/.ssh` пользователя службы, установщик v2 ничего не делает;
+  «С сервера» в настройках показывает открытые ключи, создаёт и проверяет вход в GitHub. Приватная часть хост не покидает
+  (в ответах только `.pub`). Тесты подставляют `keys: { home, run }` (временная папка, фейк `ssh`/`ssh-keygen`).
+- **Форк — холодно.** Тёплый слот пула форк не берёт (claim не умеет resume), как возобновление. Пока у форка нет своего
+  `claudeSessionId` (процесс не дожил до `init`), остывшая возрождается снова форком (`forkOf` переживает рестарт хоста —
+  `registry.ts`); с id — обычным resume. Codex/ACP-сессии не форкаются (`FORK_IMPOSSIBLE`): в бете такой форк ушёл бы
+  в SDK с чужим id — не повторяем.
+- **Запись `m` — слияние**, поэтому `publishSeed` шлёт необязательные поля, которых в seed больше нет, явно `undefined`
+  (иначе после возврата из архива в сводке оставалось бы `archived` / `movedTo`; то же для сброшенных усилия и окна).
+  Заодно поправлено (нашёл тест `session.runtime`): `cmd:session.settings { effort }` без поля `ultracode` сбрасывал
+  ultracode сессии — теперь как в бете (`f.ultracode ?? cur.ultracode`).
+- **Исходящий кадр хаба не ограничен** (проверено: `Conn.send` — только `JSON.stringify`; `BULKY_COMMANDS` — про входящие
+  кадры до 16 МиБ; канал хост→хаб — `host.reply.data: unknown`, `maxPayload` ws-клиента хаба 100 МиБ по умолчанию;
+  жёсткий порог 8 МиБ — лишь для буфера медленного клиента, разовый кадр не задевает). Картинка (`src`, base64) едет
+  одним ack-кадром, как в бете; добавки не понадобились.
+- Тексты подсказок пробы окружения — про v2 («обновляется вместе с хостом движков», «установщик Perimeter v2»), а не про
+  supervisor'а беты; формы (`EnvTool`, `EnvProbe`) — те же.
+
+```ts
+// host-main.ts
+driver: { …,
+  forkFactory: (seed, extra) => { const opts = launch(seed, false, extra); return seed.forkOf === undefined ? sdkFactory(opts) : sdkFactory({ ...opts, resume: seed.forkOf, forkSession: true }); },
+  // keys и probe — умолчания: ~/.ssh процесса хоста, настоящие ssh/ssh-keygen и программы машины (tests: keys: { home, run }, probe: { run, platform, has, pty, chromium, dockerHost })
+}
+```
+
+- **Проверки**: `serverKeys.spec.ts` (5 — копия спеки беты: отпечаток как у `ssh-keygen -l`, список, создание, разбор
+  ответа GitHub, known_hosts); `envProbe.spec.ts` (3 — копия: Linux-сервер с warn по Xvfb/docker, rootless docker,
+  Windows без возможностей установщика); `transcript.spec.ts` (3 — `findToolResultImage`: блок в `tool_result` и дубль
+  в `toolUseResult`, только `toolUseResult.file`, нет вызова / файла / картинки / битая строка — буквенная base64-заглушка);
+  `parity-driver.spec.ts` (8 — сокеты, настоящий хаб, клиенты уровней 1 и 2, подставная фабрика: `keys.*` — пустой список
+  без `~/.ssh`, создание `id_ed25519` → `id_ed25519_perimeter` → `KEYS_FAILED`, `keys.check` с дописанными ключами хоста и
+  повторно без, приватная часть не в кадрах, ack проходит схему v1; `env.probe` — инструменты и `live.count` 0 → 1 → 0
+  вокруг stop, `PROBE_FAILED`; `session.runtime` — аккаунт/свои/сброс/аккаунт службы/ultracode: false, чужая; `transcript.image`
+  — до хода `{}`, после — `{ src }`, нет картинки — `{}`, чужая; `archive` — туда/обратно, `hello` уровня 1 с `archived`,
+  `event:session.updated` уровню 2, export → возврат из архива снимает `movedTo`; `fork` — поля источника и `forkOf`,
+  created обоим уровням, свой id из init, реестр на диске, отказы одним кодом (нет фабрики / нет истории / чужая / codex),
+  пул: обычная берёт слот, форк — нет; форк без id после stop → wake — снова форком, с id — resume); `hub/src/hostlink.spec.ts`
+  (+1 — таймауты трёх команд). Без маршрутов в драйвере все 8 драйверных — красные (`UNSUPPORTED`).
+- **Не перенесено / не проверено**: `ensureDockerHost` (выставить `DOCKER_HOST` процессу — сессиям v2 никто не выставляет),
+  `live.max` (лимит живых процессов беты), `defaultEffort` аккаунта; живой прогон с настоящим Claude Code (форк с
+  настоящим `resume + forkSession`, `keys.check` против настоящего GitHub) — не делал, только подставные фабрики и фейки.
 
 ## Теплота по памяти (`warmth.ts`, `weight.ts`)
 

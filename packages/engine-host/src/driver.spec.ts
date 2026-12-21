@@ -439,7 +439,7 @@ describe('SessionDriver: команды клиентов и поток сесс�
     await c.hello();
     expect((await c.cmd({ type: 'cmd:message.send', sessionId: '11111111-1111-4111-8111-111111111111', text: 'эй' }))['code']).toBe('SESSION_NOT_FOUND');
     expect((await c.cmd({ type: 'cmd:session.settings', sessionId: '11111111-1111-4111-8111-111111111111', model: 'm' }))['code']).toBe('SESSION_NOT_FOUND');
-    expect((await c.cmd({ type: 'cmd:env.probe' }))['code']).toBe('UNSUPPORTED'); // команда не движка (хост её не знает)
+    expect((await c.cmd({ type: 'cmd:migrate.inventory' }))['code']).toBe('UNSUPPORTED'); // команда не движка (хост её не знает; cmd:env.probe с ЭП-7 хост исполняет — parity-driver.spec)
     // браузер (Э3-3) хост знает, но на хосте без браузера (опция rbrowser не задана) — RB_UNAVAILABLE, не UNSUPPORTED
     expect((await c.cmd({ type: 'cmd:rb.list' }))['code']).toBe('RB_UNAVAILABLE');
     const sid = await newSession(r, c);

@@ -52,6 +52,11 @@
 // умолчанию 30 мин) — читает panels/rbrowser.ts. Профиль: PERIMETER_RB_PROFILE (постоянный: входы/куки переживают
 // закрытие; по умолчанию <данные>/rb-profile — профиль беты ~/.perimeter/rb-profile не трогается), «temp» — временный.
 // Установщик v2 ставит chromium и xvfb (status: packages_missing). Юнит DISPLAY не пишет: Xvfb поднимает сам хост.
+// Мелкое от беты (ЭП-7, паритет): cmd:keys.list/create/check — ключи ~/.ssh пользователя службы (homedir() процесса, как
+// бета; установщик ничего не делает), cmd:env.probe — программы этой машины (claude --version, git, ssh, python, gcc, make,
+// docker, chromium, Xvfb, node-pty; live — живые процессы сессий, лимита в v2 нет), cmd:session.fork — forkFactory (SDK
+// resume + forkSession: копия истории источника в новую сессию; тот же launch, что холодный старт), cmd:session.archive,
+// cmd:transcript.image (транскрипт из папки Claude Code аккаунта сессии — claudeConfigDir), cmd:session.runtime.
 import { mkdirSync } from 'node:fs';
 import { freemem, homedir } from 'node:os';
 import { join } from 'node:path';
@@ -203,6 +208,12 @@ const { host, driver, url } = await startEngineHost({
   driver: {
     factory: (seed, extra) => sdkFactory(launch(seed, false, extra)),
     resumeFactory: (seed, extra) => sdkFactory(launch(seed, true, extra)),
+    // форк (ЭП-7): та же claudeLaunch, что холодный старт, + resume источника с forkSession (новый id придёт в init);
+    // оверлей общей settings.json — своим файлом по id форка (launch задаёт key: seed.id), как у любой сессии
+    forkFactory: (seed, extra) => {
+      const opts = launch(seed, false, extra);
+      return seed.forkOf === undefined ? sdkFactory(opts) : sdkFactory({ ...opts, resume: seed.forkOf, forkSession: true });
+    },
     idleTimeoutMs: Number(env['PERIMETER_IDLE_MS'] ?? 0),
     // теплота по памяти (принцип 6): занятые не гасим, спокойных — LRU, тяжелее M, простоявших не меньше N
     warmth: {

@@ -49,6 +49,13 @@ describe('таймауты команд хосту', () => {
     expect(hostCommandTimeoutMs('cmd:mcp.list', 45_000)).toBe(120_000); // медленной — её таймаут, не общий
   });
 
+  it('мелкое от беты (ЭП-7): команды, где хост ждёт программы машины или читает большой транскрипт, — дольше общего (env.probe 60 с, keys.check 45 с, transcript.image 120 с); keys.list/create, fork, archive, runtime — общий', () => {
+    expect(hostCommandTimeoutMs('cmd:env.probe', 30_000)).toBe(60_000);
+    expect(hostCommandTimeoutMs('cmd:keys.check', 30_000)).toBe(45_000);
+    expect(hostCommandTimeoutMs('cmd:transcript.image', 30_000)).toBe(120_000);
+    for (const t of ['cmd:keys.list', 'cmd:keys.create', 'cmd:session.fork', 'cmd:session.archive', 'cmd:session.runtime']) expect(hostCommandTimeoutMs(t, 30_000)).toBe(30_000);
+  });
+
   it('молчащий хост: обычная команда — HOST_TIMEOUT по общему таймауту; MCP — ждёт дольше (её таймаут), ответ позже общего — доходит', async () => {
     const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await new Promise<void>((r) => wss.once('listening', () => r()));

@@ -59,3 +59,10 @@ export {
   PrewarmPool, ProfilePools, LaunchPool, launchPool, poolProfiles, spareClaimFactory, claimSettings, claimParamsOf,
   type PoolLike, type PoolSlot, type ClaimParams, type PrewarmPoolExtra, type LaunchFn, type LaunchPoolDeps,
 } from './pool.js';
+// мелкое от беты (этап 3.5, ЭП-7 — «паритет с бетой»): копии supervisor/src/{serverKeys,envProbe,transcript}.ts — ключи ssh
+// пользователя службы (cmd:keys.*), проба окружения (cmd:env.probe), картинка результата инструмента из транскрипта (cmd:transcript.image);
+// команды — маршруты драйвера обоим уровням (там же cmd:session.fork / archive / runtime)
+export { listKeys, createKey, checkGithub, parseGithubAuth, parsePub, fingerprintOf, identityFiles, runCmd, GITHUB_HOST_KEYS, type SshKeyInfo, type Runner as SshRunner } from './serverKeys.js';
+export { probeEnv, inPath, type ProbeDeps } from './envProbe.js';
+export { rootlessDockerHost } from './dockerEnv.js';
+export { findToolResultImage } from './transcript.js';

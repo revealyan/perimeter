@@ -48,11 +48,15 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 /**
  * Команды, где хост ждёт Claude Code (ЭП-5: `claude mcp list` проверяет каждый сервер — до минуты; набор z.ai и
  * «добавить всем» — по каждому аккаунту), — свои таймауты, как в бете (supervisor/src/wss.ts ждал без посредника).
+ * Мелкое от беты (ЭП-7): хост ждёт программы машины — cmd:env.probe (claude --version до 15 с, остальные по 6 с,
+ * chromium и docker info следом), cmd:keys.check (ssh-keygen -F 5 с + ssh -T 20 с), cmd:transcript.image (читает
+ * транскрипт построчно до первой записи с toolUseId — файлы по 100+ МБ); клиент ждёт их 60 / 40 / 120 с.
  */
 export const SLOW_COMMANDS_MS: Readonly<Record<string, number>> = {
   'cmd:mcp.list': 120_000, 'cmd:mcp.add': 120_000, 'cmd:mcp.remove': 120_000, 'cmd:mcp.toggle': 120_000,
   'cmd:mcp.shared': 180_000, 'cmd:mcp.preset': 300_000, 'cmd:mcp.shared.add': 300_000, 'cmd:mcp.shared.remove': 300_000,
   'cmd:mcp.login.start': 60_000, 'cmd:mcp.catalog.search': 45_000,
+  'cmd:env.probe': 60_000, 'cmd:keys.check': 45_000, 'cmd:transcript.image': 120_000,
 };
 /** Таймаут команды хосту: медленной — свой из таблицы, остальным — общий (commandTimeoutMs, по умолчанию 30 с). */
 export function hostCommandTimeoutMs(type: unknown, base: number): number { return SLOW_COMMANDS_MS[String(type ?? '')] ?? base; }

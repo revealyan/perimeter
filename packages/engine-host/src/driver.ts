@@ -41,25 +41,39 @@
 // окно компакта, родитель с инструментом делегирования, воркер без ветки — холодно, как в бете. Сводка {warm, target} —
 // хабу в host.attach / host.pool (hello) и в cmd:sys.stats; смена ключа/инструментов профиля — reset (мост сервису
 // аккаунтов, resetWarm); остановка хоста гасит пул. PERIMETER_POOL_SIZE=0 (по умолчанию) — пула нет, все стартуют холодно.
+//
+// Мелкое от беты (этап 3.5, ЭП-7 — «паритет с бетой»; копии supervisor/src/{serverKeys,envProbe,transcript}.ts): шесть команд,
+// которых хост v2 не знал (хаб отвечал UNSUPPORTED), — маршруты драйвера обоим уровням, формы и коды — беты, чтобы старое окно
+// на хабе v2 работало: cmd:keys.list/create/check (ключи ~/.ssh пользователя службы: GitHub для клонов; только публичные части),
+// cmd:session.fork (новая сессия с копией истории: seed.forkOf → forkFactory с resume+forkSession; инициализация — как у новой,
+// новый claudeSessionId придёт в event:session.init; тёплый слот не берёт — claim не умеет resume), cmd:session.archive (флаг
+// archived; вернуть из архива = снять пометку «переехала → …»; форма ответа — { session }, как в бете; уровень 2 — session.updated
+// записью m), cmd:transcript.image (картинка результата инструмента из транскрипта профиля сессии по toolUseId; ack { src }),
+// cmd:env.probe (что стоит на машине хоста и ресурсы; live — живые процессы сессий, лимита в v2 нет), cmd:session.runtime
+// (чем запущена сессия: модель, окно, лимит ответа, размышления, усилие, ultracode, режим — то же, что считает claudeLaunch).
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  canTransition, retargetTranscript, retargetTranscriptFile, DELEGATE_SERVER, SessionEngine, takenHas, transcriptPath,
+  canTransition, retargetTranscript, retargetTranscriptFile, DELEGATE_SERVER, SessionEngine, takenHas, thinkingOption, transcriptPath,
   type EngineHooks, type EngineOptions, type EventDraft, type HarnessRuntime, type HarnessRuntimes, type PermissionAnswer, type SdkSessionOptions, type SpawnInfo, type TakenMessage,
 } from '@perimeter/engine';
-import type { DelegateSettings, HarnessInfo, PoolStats } from '@perimeter/protocol';
+import type { DelegateSettings, HarnessInfo, PoolStats, SessionRuntime } from '@perimeter/protocol';
 import { delegateSettingsSchema, FEED_QUEUE_TEXT_MAX, TRANSFER_CHUNK_MAX, type EffortLevel, type ExportMeta, type HostPanelEvent, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { createDelegateServerConfig, delegateTool, DELEGATE_ENV, DELEGATE_MODES, DelegatePrefsStore, type DelegateDeps, type DelegateHost, type DelegateProfiles } from './delegate.js';
+import { probeEnv, type ProbeDeps } from './envProbe.js';
 import { EngineHost, type CommandContext, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
 import type { McpService } from './mcpService.js';
 import type { ProfileService } from './profileService.js';
 import { findChromium, PanelError, PanelService, type ClientSink, type PanelCmd, type RemoteBrowserManager, type TerminalManager } from './panels/index.js';
 import type { PoolLike } from './pool.js';
+import { outputTokensFor, type ProfileEnvs } from './profiles.js';
 import { Refusal } from './refusal.js';
 import type { SeedStore } from './registry.js';
+import { checkGithub, createKey, listKeys, runCmd, type Runner as SshRunner } from './serverKeys.js';
+import { findToolResultImage } from './transcript.js';
 import { Transfers, decodeChunk, readTranscriptWhole } from './transfer.js';
 import type { GitRunner } from './git.js';
 import { evictUntilFree, type WarmthOptions } from './warmth.js';
@@ -84,6 +98,12 @@ export interface SessionSeed extends SpawnInfo {
   agentOf?: string;
   /** воркеру разрешено менять файлы (своя копия-ветка worktree); нет — read-only в общей папке */
   editable?: boolean;
+  /**
+   * Форк (ЭП-7): из чьей истории копия — claudeSessionId сессии-источника. Процесс поднимает forkFactory (SDK resume +
+   * forkSession: история до текущего момента, новый id придёт в event:session.init); пока своего claudeSessionId нет —
+   * остывшая возрождается снова форком, с ним — обычным resume. Переживает рестарт хоста (registry.ts).
+   */
+  forkOf?: string;
 }
 
 /** Фабрика запроса движка: вход-очередь и хуки → QueryLike (адаптер Claude — @perimeter/engine, sdkFactory). */
@@ -167,6 +187,24 @@ export interface SessionDriverOptions {
   pool?: PoolLike;
   /** папка Claude Code (<CLAUDE_CONFIG_DIR>) аккаунта сессии: экспорт читает транскрипт оттуда, импорт пишет туда (по умолчанию — env процесса, иначе ~/.claude) */
   claudeConfigDir?: (profile: string | undefined) => string;
+  /**
+   * Форк (ЭП-7; бета: forkFactory менеджера): поднять новую сессию с копией истории — seed с forkOf (claudeSessionId источника)
+   * и без claudeSessionId; host-main — sdkFactory({ …launch(seed), resume: seed.forkOf, forkSession: true }). Нет —
+   * cmd:session.fork отвечает FORK_IMPOSSIBLE («форк не сконфигурирован»), как бета без фабрики.
+   */
+  forkFactory?: (seed: SessionSeed, extra?: LaunchExtras) => EngineQueryFactory;
+  /**
+   * «С сервера»: ключи ssh пользователя службы (ЭП-7; cmd:keys.list/create/check) — ~/.ssh (home, по умолчанию homedir()
+   * процесса хоста — пользователь службы) и запускатор ssh/ssh-keygen (по умолчанию настоящий, без shell). Тесты подставляют
+   * временную домашнюю папку и фейк.
+   */
+  keys?: { home?: () => string; run?: SshRunner };
+  /**
+   * «Окружение» (ЭП-7; cmd:env.probe): что можно подставить — запускатель программ, платформа, есть ли программа в PATH,
+   * браузер, node-pty, адрес rootless docker (по умолчанию — как в бете: настоящие запуски на машине хоста). live (живые
+   * процессы сессий) считает драйвер. Ошибка пробы — PROBE_FAILED, как в бете.
+   */
+  probe?: Omit<ProbeDeps, 'live'>;
   /**
    * Панели (Э3-1: cmd:fs.list/read, cmd:git.status, cmd:net.ports, cmd:sys.stats; Э3-2: терминал). По умолчанию —
    * PanelService с cwd сессий драйвера (чужая сессия → SESSION_NOT_FOUND, без cwd → NO_CWD); тесты подставляют своё
@@ -318,6 +356,8 @@ export class SessionDriver implements EngineDriver {
   private readonly observers = new Map<string, Set<(draft: EventDraft) => void>>();
   /** реестр профилей, если он умеет записи и тумблер (ProfileEnvs); иначе — делегирование без списка аккаунтов */
   private readonly profileSource: DelegateProfiles | undefined;
+  /** тот же реестр, если умеет флаги запуска (ultracodeAllowed и пр.): cmd:session.runtime считает как claudeLaunch */
+  private readonly profileEnvs: ProfileEnvs | undefined;
   /** делегирование включено (PERIMETER_DELEGATE ≠ 0) */
   private readonly delegateOn: boolean;
   /** настройки сабагентов: из опций или в памяти («как у родителя») */
@@ -344,6 +384,8 @@ export class SessionDriver implements EngineDriver {
     });
     const p = o.profiles;
     this.profileSource = p && typeof p.views === 'function' && typeof p.delegateAllowed === 'function' ? (p as DelegateProfiles) : undefined;
+    // реестр с флагами запуска (ЭП-7: cmd:session.runtime считает ultracode так же, как claudeLaunch, — через ProfileEnvs)
+    this.profileEnvs = p && typeof (p as Partial<ProfileEnvs>).ultracodeAllowed === 'function' ? (p as ProfileEnvs) : undefined;
     this.delegateOn = (o.delegate?.env ?? process.env)[DELEGATE_ENV] !== '0';
     this.delegatePrefs = o.delegate?.prefs ?? new DelegatePrefsStore();
     // аккаунты из окна (ЭП-3): сервису нужны сессии хоста (занятость аккаунта, перезапуск после смены ключа, лимит ответа
@@ -680,6 +722,30 @@ export class SessionDriver implements EngineDriver {
         this.persist();
         return undefined;
       }
+      // ─── мелкое от беты (ЭП-7): формы и коды — supervisor/src/wss.ts, обоим уровням ───
+      case 'cmd:session.archive': return this.archive(id, f['archived'] === true);
+      case 'cmd:session.fork': return this.fork(id);
+      // картинка результата инструмента: в transcript.get её нет (вес), здесь — одна штука по toolUseId
+      case 'cmd:transcript.image': {
+        const s = this.require(id);
+        const toolUseId = str(f['toolUseId']);
+        if (!toolUseId) throw new Refusal('BAD_REQUEST', 'нужен toolUseId — вызов инструмента, чья картинка нужна');
+        if (!s.seed.claudeSessionId || !s.seed.cwd) return {};
+        const src = await findToolResultImage(this.transcriptOf(s), toolUseId);
+        return src ? { src } : {};
+      }
+      case 'cmd:session.runtime': return { runtime: this.sessionRuntime(id) };
+      case 'cmd:env.probe': {
+        try {
+          return await probeEnv({ ...(this.o.probe ?? {}), live: { count: [...this.sessions.values()].filter((s) => s.engine?.isRunning === true).length, max: null } });
+        } catch (err) {
+          throw new Refusal('PROBE_FAILED', String((err as Error)?.message ?? err));
+        }
+      }
+      // «С сервера»: ключи пользователя службы — только открытые части; любая ошибка — KEYS_FAILED, как бета
+      case 'cmd:keys.list':
+      case 'cmd:keys.create':
+      case 'cmd:keys.check': return this.keys(f);
       // ─── перенос сессий (transfer.ts; семантика — бета) ───
       case 'cmd:session.export': return this.exportV1(id, f);
       case 'cmd:session.import': return this.importV1(f);
@@ -830,7 +896,8 @@ export class SessionDriver implements EngineDriver {
     }
     if (f['effort'] !== undefined || f['ultracode'] !== undefined) {
       const effort = f['effort'] === null ? undefined : f['effort'] !== undefined ? (f['effort'] as EffortLevel) : s.seed.effort;
-      const ultracode = f['ultracode'] === true;
+      // как в бете (f.ultracode ?? cur.ultracode): кадр без ultracode (например, только effort) его не трогает
+      const ultracode = f['ultracode'] === undefined ? s.seed.ultracode === true : f['ultracode'] === true;
       // остывшей сессии — только в реестр: возьмёт следующий процесс; лимит ответа аккаунта меняется вместе с усилием
       // (настройка «на xhigh и выше» — как в бете); аккаунтов нет — только усилие и ultracode
       const limit = this.o.accounts?.envs.outputTokens(s.seed.profile, effort);
@@ -1045,6 +1112,107 @@ export class SessionDriver implements EngineDriver {
     return { sessionId: id, session: this.host!.session(id)!.summary };
   }
 
+  // ─── мелкое от беты (ЭП-7) ────────────────────────────────────────────────
+
+  /**
+   * «С сервера» (форма и коды — бета): список открытых ключей → { keys }, новый ключ → { key }, проверка входа в GitHub →
+   * { ok, login?, message, hostKeysAdded }. Домашняя папка и запускатель — опции keys (по умолчанию ~/.ssh пользователя
+   * процесса и настоящие ssh/ssh-keygen). Любая ошибка — KEYS_FAILED: окно показывает текст.
+   */
+  private async keys(f: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const home = this.o.keys?.home ?? homedir;
+    const run = this.o.keys?.run ?? runCmd;
+    try {
+      if (f['type'] === 'cmd:keys.list') return { keys: await listKeys(home(), run) };
+      if (f['type'] === 'cmd:keys.create') return { key: await createKey(home(), run) };
+      return checkGithub(home(), run);
+    } catch (err) {
+      throw new Refusal('KEYS_FAILED', String((err as Error)?.message ?? err));
+    }
+  }
+
+  /** Поля сеанса, которые форк копирует у источника (бета: spawnInfo) — без id, имени, состояния, пометок архива/переезда, воркера. */
+  private static spawnInfoOf(seed: SessionSeed): Pick<SessionSeed, 'cwd' | 'model' | 'permissionMode' | 'profile' | 'effort' | 'ultracode' | 'compactWindow' | 'provider' | 'harness'> {
+    return {
+      cwd: seed.cwd,
+      ...(seed.model !== undefined ? { model: seed.model } : {}),
+      ...(seed.permissionMode !== undefined ? { permissionMode: seed.permissionMode } : {}),
+      ...(seed.profile !== undefined ? { profile: seed.profile } : {}),
+      ...(seed.effort !== undefined ? { effort: seed.effort } : {}),
+      ...(seed.ultracode === true ? { ultracode: true } : {}),
+      ...(seed.compactWindow !== undefined ? { compactWindow: seed.compactWindow } : {}),
+      ...(seed.provider !== undefined ? { provider: seed.provider } : {}),
+      ...(seed.harness !== undefined ? { harness: seed.harness } : {}),
+    };
+  }
+
+  /**
+   * Форк (бета: manager.fork): новая сессия с копией истории до текущего момента — та же папка, модель, режим, аккаунт,
+   * усилие, окно и проект, имя «форк · <имя>», без claudeSessionId и с forkOf; поднимается сразу (initializing → idle),
+   * новый claudeSessionId придёт в event:session.init. Отказ — FORK_IMPOSSIBLE (один код на все случаи, как бета): сессии нет,
+   * у неё ещё нет claudeSessionId, форк не сконфигурирован (нет forkFactory) либо это не Claude-харнес (историю Codex/ACP
+   * так скопировать нельзя; в бете такой форк ушёл бы в SDK с чужим id). Работающая сессия форкается, как в бете.
+   */
+  private fork(id: string): { sessionId: string } {
+    const src = this.sessions.get(id);
+    const why = new Refusal('FORK_IMPOSSIBLE', 'сессия не найдена, ещё без claudeSessionId или форк не сконфигурирован');
+    if (!src || !this.host?.session(id)) throw why;
+    if (!src.seed.claudeSessionId || !this.o.forkFactory || !isClaude(src.seed)) throw why;
+    const forkOf = src.seed.claudeSessionId;
+    const newId = randomUUID();
+    this.open({
+      id: newId,
+      name: `форк · ${summaryOf(src.seed, this.stateOf(id) ?? 'dead').name}`,
+      ...SessionDriver.spawnInfoOf(src.seed),
+      ...(src.seed.projectId !== undefined ? { projectId: src.seed.projectId } : {}),
+      forkOf,
+    });
+    return { sessionId: newId };
+  }
+
+  /**
+   * Архив (бета: manager.setArchived): сессия уезжает вниз сайдбара, из архива возвращается без потерь — флаг в реестре,
+   * процесс не трогаем. Вернуть из архива = отменить несостоявшийся переезд: пометка «переехала → …» (movedTo) уходит.
+   * Ответ — { session } как в бете (старое окно читает его из ack); уровень 2 узнаёт записью m (event:session.updated).
+   */
+  private archive(id: string, archived: boolean): { session: SessionSummaryWithQueueV2 } {
+    const s = this.require(id);
+    if (archived) s.seed.archived = true;
+    else { delete s.seed.archived; delete s.seed.movedTo; }
+    this.persist();
+    this.publishSeed(id);
+    return { session: this.host!.session(id)!.summary };
+  }
+
+  /**
+   * Чем запущена сессия (бета: cmd:session.runtime; форма sessionRuntimeSchema): то, что уйдёт в Claude Code при старте
+   * процесса — модель (своя или аккаунта), окно автокомпакта (сессия → аккаунт → решает Claude Code), лимит ответа по
+   * усилию (число через CLAUDE_CODE_MAX_OUTPUT_TOKENS; null — дефолт Claude Code), режим размышлений (PERIMETER_THINKING_DISPLAY),
+   * усилие (null — по умолчанию), ultracode (включён и разрешён аккаунтом), режим разрешений. Считается теми же правилами,
+   * что claudeLaunch (tasks.ts) — одно место правды о запуске; в v2 у записи профиля нет defaultEffort (бета брала его) — null.
+   */
+  private sessionRuntime(id: string): SessionRuntime {
+    const s = this.require(id);
+    const name = s.seed.profile;
+    const envs = this.o.profiles;
+    const view = envs?.views?.().find((p) => p.name === name);
+    const model = s.seed.model ?? view?.model;
+    const window = s.seed.compactWindow ?? view?.compactWindow;
+    // лимит ответа: как claudeLaunch — ProfileEnvs.outputTokens (та же формула outputTokensFor), без реестра — по записи или null
+    const out = outputTokensFor(view, s.seed.effort);
+    const th = thinkingOption();
+    return {
+      ...(model !== undefined ? { model } : {}),
+      ...(window !== undefined ? { window } : {}),
+      outputTokens: typeof out === 'number' ? out : null,
+      thinking: th?.type === 'adaptive' ? 'adaptive' : th?.type === 'enabled' ? 'enabled' : 'default',
+      ...(th && 'display' in th && th.display !== undefined ? { thinkingDisplay: th.display } : {}),
+      effort: s.seed.effort ?? null,
+      ultracode: s.seed.ultracode === true && (this.profileEnvs?.ultracodeAllowed(name) ?? view?.ultracode ?? true),
+      ...(s.seed.permissionMode !== undefined ? { permissionMode: s.seed.permissionMode } : {}),
+    };
+  }
+
   // ─── реплики и очередь ─────────────────────────────────────────────────────
 
   /**
@@ -1212,11 +1380,14 @@ export class SessionDriver implements EngineDriver {
       const fresh = !(resume && s.seed.claudeSessionId !== undefined);
       // делегирование (ЭП-1): родителю — MCP-сервер инструмента, воркеру без ветки — read-only; фабрика применяет сама
       const seed = { ...s.seed };
-      const cold = (): EngineQueryFactory => (fresh ? this.o.factory : this.o.resumeFactory ?? this.o.factory)(seed, extra);
+      // форк (ЭП-7): своя история ещё не начиналась (нет claudeSessionId), есть forkOf и фабрика форка — поднимает её
+      // (resume + forkSession: копия истории источника); остывшую после рестарта без фабрики форка поднимет обычная фабрика
+      const fork = fresh && s.seed.forkOf !== undefined;
+      const cold = (): EngineQueryFactory => (fork && this.o.forkFactory ? this.o.forkFactory : fresh ? this.o.factory : this.o.resumeFactory ?? this.o.factory)(seed, extra);
       // пул (ЭП-6): новая Claude-сессия без делегирования (in-process MCP фиксируется на prewarm) и без read-only (контракт
       // холодной фабрики) забирает тёплый слот своего аккаунта; cold — только при отказе claim: сессия стартует ею, реплики
-      // не теряются. Возобновление (wake/respawn с claudeSessionId) — холодно: claim не умеет resume
-      const warm = fresh && extra.mcpServers === undefined && extra.readonly === undefined ? this.o.pool?.take(seed, cold) : null;
+      // не теряются. Возобновление (wake/respawn с claudeSessionId) и форк (ЭП-7) — холодно: claim не умеет resume
+      const warm = fresh && !fork && extra.mcpServers === undefined && extra.readonly === undefined ? this.o.pool?.take(seed, cold) : null;
       engine = this.makeEngine(id, { factory: warm ?? cold() });
     }
     s.engine = engine;
@@ -1378,13 +1549,20 @@ export class SessionDriver implements EngineDriver {
     this.host?.meta(id, { state: to, needs: cur.needs ?? null });
   }
 
-  /** Сведения из реестра хоста — в сводку (имя, модель, усилие…): состояние и очередь не трогаем. */
+  /**
+   * Сведения из реестра хоста — в сводку (имя, модель, усилие…): состояние и очередь не трогаем. Запись m — слияние
+   * (host.meta), поэтому необязательные поля, которых в seed больше нет (усилие сброшено, архив снят, movedTo ушёл при
+   * возврате из архива — ЭП-7), приходят явно с undefined: иначе в сводке оставалось бы старое значение.
+   */
   private publishSeed(id: string): void {
     const cur = this.host?.session(id)?.summary;
     const s = this.sessions.get(id);
     if (!cur || !s) return;
     const { state: _s, needs: _n, queue: _q, ...rest } = summaryOf(s.seed, cur.state);
-    this.host?.meta(id, { ...rest, needs: cur.needs ?? null });
+    const optional: Array<keyof typeof rest> = ['model', 'permissionMode', 'profile', 'projectId', 'effort', 'ultracode', 'compactWindow', 'provider', 'harness', 'archived', 'movedTo', 'movedFrom', 'parentSessionId', 'agentOf'];
+    const patch: Record<string, unknown> = { ...rest };
+    for (const k of optional) if (!(k in rest)) patch[k] = undefined;
+    this.host?.meta(id, { ...patch, needs: cur.needs ?? null } as Partial<Omit<SessionSummaryWithQueueV2, 'id'>>);
   }
 
   /** Таймер простоя: спокойную живую сессию останавливаем — сообщение поднимет через resume. */

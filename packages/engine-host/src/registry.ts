@@ -38,6 +38,7 @@ export function normalizeSeed(raw: unknown): SessionSeed | null {
   const movedFrom = str(r['movedFrom']);
   const parentSessionId = str(r['parentSessionId']);
   const agentOf = str(r['agentOf']);
+  const forkOf = str(r['forkOf']);
   return {
     id,
     cwd,
@@ -57,6 +58,9 @@ export function normalizeSeed(raw: unknown): SessionSeed | null {
     ...(r['archived'] === true ? { archived: true } : {}),
     ...(movedTo !== undefined ? { movedTo } : {}),
     ...(movedFrom !== undefined ? { movedFrom } : {}),
+    // форк (ЭП-7): из чьей истории копия (справочно; без своего claudeSessionId — процесс не дожил до init — остывшая
+    // возрождается снова форком, с ним — обычным resume)
+    ...(forkOf !== undefined ? { forkOf } : {}),
     ...(r['ultracode'] === true ? { ultracode: true } : {}),
     ...(typeof r['compactWindow'] === 'number' && Number.isInteger(r['compactWindow']) ? { compactWindow: r['compactWindow'] } : {}),
     ...(provider !== undefined ? { provider: provider as ProviderId } : {}),
