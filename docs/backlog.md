@@ -612,9 +612,11 @@ CLI — `claude` пользователя), проекты в хабе и пул
   общий `data/mcp-shared.json`, набор z.ai, каталог, вход OAuth вкладкой браузера, крючки), `event:mcp` (сверх беты),
   предупреждение делегирования о недостающих серверах родителя; раздел «MCP» пульта, телефон — чтение. Не проверено:
   OAuth живьём с настоящим сервером.
-- [ ] **ЭП-6. Пул тёплых процессов.** `pool.ts` беты → engine-host: прогрев Claude по профилям, claim при новой
-  сессии и wake, `PERIMETER_POOL_SIZE`/`POOL_PROFILES`, сброс при смене инструментов; `pool: {warm, target}` в hello
-  и в строке статуса пульта.
+- [x] **ЭП-6. Пул тёплых процессов — сделан 21.12 (журнал).** `pool.ts` в хосте (prewarm/claim по аккаунту,
+  `PERIMETER_POOL_SIZE` — по умолчанию выкл), reset по `profile.update`, `pool {warm,target}` в hello/ack/`sys.stats`;
+  холодно 323 → тёпло 72 мс. **Нюанс:** в v2 делегирование включено по умолчанию → родитель с in-process MCP стартует
+  холодно (как в бете); пул для обычных сессий работает только с `PERIMETER_DELEGATE=0`/`delegate:false`. Открыто:
+  prewarm с делегирующим MCP (динамический `callerId`) — улучшение поверх беты; `liveLimits` перенесён минимумом.
 - [ ] **ЭП-7. Мелкое от беты — сервер.** `keys.*` (ключи GitHub для клонов по ssh — `serverKeys.ts`), `session.fork`,
   `session.archive`/разархив, `cmd:transcript.image` (картинки из транскрипта), `env.probe`, `session.runtime`.
 - [ ] **ЭП-8. Взять сессию и поиск по транскриптам.** `sessionSearch.ts` беты → хост: `cmd:sessions.search` в форме
