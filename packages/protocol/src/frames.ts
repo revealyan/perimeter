@@ -882,6 +882,10 @@ export const errFrame = z.object({
 
 // ─── События (supervisor → UI) ─────────────────────────────────────────────
 
+/** Пул тёплых процессов (ЭП-6): сколько готово / целевой размер — hello уровня 1, ack hello уровня 2, cmd:sys.stats, host.attach / host.pool. */
+export const poolStatsSchema = z.object({ warm: z.number().int(), target: z.number().int() });
+export type PoolStats = z.infer<typeof poolStatsSchema>;
+
 export const eventHello = eventBase.extend({
   type: z.literal('event:hello'),
   server: z.object({ version: z.string(), uptimeMs: z.number().int().nonnegative() }),
@@ -891,7 +895,7 @@ export const eventHello = eventBase.extend({
   /** проекты (папки с дефолтами) */
   projects: z.array(projectInfoSchema).optional(),
   /** пул тёплых процессов: сколько готово / целевой размер */
-  pool: z.object({ warm: z.number().int(), target: z.number().int() }).optional(),
+  pool: poolStatsSchema.optional(),
   /** хранилище проектов среды */
   storage: storageInfoSchema.optional(),
   /** харнесы сервера и их способности (H0.3): окно не решает «что умеет провайдер» по зашитой таблице; нет — старый supervisor, таблица у клиента */

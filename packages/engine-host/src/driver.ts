@@ -36,6 +36,11 @@
 // MCP (этап 3.5, ЭП-5; mcpService.ts — копия механики беты wss.ts · cmd:mcp.*): список/добавить/убрать у аккаунта, общий
 // список среды (mcp-shared.json), набор z.ai, каталог, вход OAuth — маршруты хоста обоим уровням (право — admin);
 // изменилось — event:mcp записью host.broadcast. Делегированию сервис отдаёт имена серверов аккаунта (mcpNamesOf).
+// Пул тёплых процессов (этап 3.5, ЭП-6; pool.ts — копия механики беты): новая Claude-сессия без делегирования и без
+// read-only забирает тёплый слот своего аккаунта (SessionDriverOptions.pool.take) — init без старта процесса; возобновление,
+// окно компакта, родитель с инструментом делегирования, воркер без ветки — холодно, как в бете. Сводка {warm, target} —
+// хабу в host.attach / host.pool (hello) и в cmd:sys.stats; смена ключа/инструментов профиля — reset (мост сервису
+// аккаунтов, resetWarm); остановка хоста гасит пул. PERIMETER_POOL_SIZE=0 (по умолчанию) — пула нет, все стартуют холодно.
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -45,13 +50,14 @@ import {
   canTransition, retargetTranscript, retargetTranscriptFile, DELEGATE_SERVER, SessionEngine, takenHas, transcriptPath,
   type EngineHooks, type EngineOptions, type EventDraft, type HarnessRuntime, type HarnessRuntimes, type PermissionAnswer, type SdkSessionOptions, type SpawnInfo, type TakenMessage,
 } from '@perimeter/engine';
-import type { DelegateSettings, HarnessInfo } from '@perimeter/protocol';
+import type { DelegateSettings, HarnessInfo, PoolStats } from '@perimeter/protocol';
 import { delegateSettingsSchema, FEED_QUEUE_TEXT_MAX, TRANSFER_CHUNK_MAX, type EffortLevel, type ExportMeta, type HostPanelEvent, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { createDelegateServerConfig, delegateTool, DELEGATE_ENV, DELEGATE_MODES, DelegatePrefsStore, type DelegateDeps, type DelegateHost, type DelegateProfiles } from './delegate.js';
 import { EngineHost, type CommandContext, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
 import type { McpService } from './mcpService.js';
 import type { ProfileService } from './profileService.js';
 import { findChromium, PanelError, PanelService, type ClientSink, type PanelCmd, type RemoteBrowserManager, type TerminalManager } from './panels/index.js';
+import type { PoolLike } from './pool.js';
 import { Refusal } from './refusal.js';
 import type { SeedStore } from './registry.js';
 import { Transfers, decodeChunk, readTranscriptWhole } from './transfer.js';
@@ -154,6 +160,11 @@ export interface SessionDriverOptions {
    * команды отвечают UNSUPPORTED (возможность `mcp` не объявляется), предупреждение делегирования о серверах родителя — нет.
    */
   mcp?: McpService;
+  /**
+   * Пул тёплых процессов (ЭП-6; pool.ts · launchPool в host-main): новая Claude-сессия без делегирования и без read-only
+   * забирает тёплый слот своего аккаунта (take); нет — каждая новая сессия и возрождение без claudeSessionId стартуют холодно.
+   */
+  pool?: PoolLike;
   /** папка Claude Code (<CLAUDE_CONFIG_DIR>) аккаунта сессии: экспорт читает транскрипт оттуда, импорт пишет туда (по умолчанию — env процесса, иначе ~/.claude) */
   claudeConfigDir?: (profile: string | undefined) => string;
   /**
@@ -342,7 +353,16 @@ export class SessionDriver implements EngineDriver {
       halt: (id) => this.halt(id),
       setOutputTokens: async (id, n) => { const s = this.sessions.get(id); return s?.engine ? s.engine.applyFlags({ effortLevel: s.seed.effort ?? null, ultracode: s.seed.ultracode === true, outputTokens: n }) : false; },
       broadcast: (frame) => { this.host?.broadcast(frame); },
+      resetWarm: (profile) => { this.o.pool?.reset?.(profile); },
     });
+    // пул (ЭП-6): тёплый готов / забран / пересоздан — хабу запись host.pool (hello и ack уровня 2 покажут свежее)
+    o.pool?.watch?.(() => { const p = this.pool; if (p) this.host?.pool(p); });
+  }
+
+  /** Пул тёплых процессов на сейчас: для host.attach и cmd:sys.stats; пула нет (PERIMETER_POOL_SIZE=0) или все слоты закрыты — undefined. */
+  get pool(): PoolStats | undefined {
+    const p = this.o.pool;
+    return p && p.target > 0 ? { warm: p.warm, target: p.target } : undefined;
   }
 
   /** Зависимости механики делегирования для инструмента конкретного родителя (callerId знает фабрика — модели не доверяем). */
@@ -507,7 +527,7 @@ export class SessionDriver implements EngineDriver {
     );
   }
 
-  /** Хост останавливается: погасить движки (висящие карточки харнес гасит с отказом сам), убрать файлы переносов, остановить панели (терминалы, браузеры). */
+  /** Хост останавливается: погасить движки (висящие карточки харнес гасит с отказом сам), пул тёплых, убрать файлы переносов, остановить панели (терминалы, браузеры). */
   async stop(): Promise<void> {
     this.warmthOn = false;
     if (this.warmthTimer !== null) { clearTimeout(this.warmthTimer); this.warmthTimer = null; }
@@ -516,6 +536,7 @@ export class SessionDriver implements EngineDriver {
       if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
       await s.engine?.stop().catch(() => undefined);
     }
+    this.o.pool?.stop();
     this.o.store?.flush();
     this.transfers.clear();
     await this.panels.stop();
@@ -703,8 +724,13 @@ export class SessionDriver implements EngineDriver {
         if (!client) throw new Refusal('BAD_REQUEST', 'команды браузера идут от клиента: хаб не прислал id соединения');
         return this.panel(f, this.panels.sinkOf(client));
       }
-      // нагрузка машины: сессия в шапке — диск там, где её cwd; без сессии — корень хранилища или рабочая папка хоста
-      case 'cmd:sys.stats': return this.panels.stats(this.diskRootOf(id));
+      // нагрузка машины: сессия в шапке — диск там, где её cwd; без сессии — корень хранилища или рабочая папка хоста;
+      // пул тёплых (ЭП-6) — добавкой pool {warm, target}, когда пул есть (уровень 2 читает её для «Общие»)
+      case 'cmd:sys.stats': {
+        const stats = await this.panels.stats(this.diskRootOf(id));
+        const pool = this.pool;
+        return pool ? { ...stats, pool } : stats;
+      }
       default:
         throw new Refusal('UNSUPPORTED', `хост движков не исполняет ${String(f['type'] ?? '—')}`);
     }
@@ -1182,9 +1208,16 @@ export class SessionDriver implements EngineDriver {
       const { harness: _h, ...spawn } = s.seed;
       engine = this.makeEngine(id, { runtime, spawn });
     } else {
-      const make = resume && s.seed.claudeSessionId !== undefined ? (this.o.resumeFactory ?? this.o.factory) : this.o.factory;
+      const extra = this.launchExtras(s.seed);
+      const fresh = !(resume && s.seed.claudeSessionId !== undefined);
       // делегирование (ЭП-1): родителю — MCP-сервер инструмента, воркеру без ветки — read-only; фабрика применяет сама
-      engine = this.makeEngine(id, { factory: make({ ...s.seed }, this.launchExtras(s.seed)) });
+      const seed = { ...s.seed };
+      const cold = (): EngineQueryFactory => (fresh ? this.o.factory : this.o.resumeFactory ?? this.o.factory)(seed, extra);
+      // пул (ЭП-6): новая Claude-сессия без делегирования (in-process MCP фиксируется на prewarm) и без read-only (контракт
+      // холодной фабрики) забирает тёплый слот своего аккаунта; cold — только при отказе claim: сессия стартует ею, реплики
+      // не теряются. Возобновление (wake/respawn с claudeSessionId) — холодно: claim не умеет resume
+      const warm = fresh && extra.mcpServers === undefined && extra.readonly === undefined ? this.o.pool?.take(seed, cold) : null;
+      engine = this.makeEngine(id, { factory: warm ?? cold() });
     }
     s.engine = engine;
     void engine.start().catch(() => undefined);

@@ -513,6 +513,79 @@ CLI кладёт в запрос оба заголовка и шлёт на ад
 - **Чего нет из беты**: переезда пакета с `mcpShared` (`migrate.*` — ЭП-9); hello хаба возможностей `mcp` не знает до
   подключения хоста (как `accounts`).
 
+## Пул тёплых процессов — паритет с бетой (этап 3.5, ЭП-6; `pool.ts`)
+
+Копия `supervisor/src/pool.ts` (`PrewarmPool`, `ProfilePools`, `poolProfiles`), адаптированная к хосту: SDK `prewarm` /
+`SpareProcess` (перепродажа из `@perimeter/engine`, АДР 002). По аккаунту греем N процессов заранее; новая Claude-сессия
+забирает тёплый (`claim`) — init без старта процесса. Замер 21.12 на машине разработки (`scripts/e2e-pool.ts`, настоящий
+Claude Code, шлюз подставной): от `cmd:session.new` до готовой сессии холодно ~305–325 мс → тёпло ~70–85 мс (4–5×);
+на VPS холодный старт — секунды, выигрыш больше.
+
+**Что где фиксируется.** На prewarm — то же, что холодный путь (`claudeLaunch` → `sdkOptions`, tasks.ts / engine): окружение
+аккаунта (своя — без кредов службы), `TASK_TOOLS`, спрятанные нативные субагенты, режим размышлений, оверлей общей
+`settings.json` (файл `launch/pool-<имя>.json`), путь к CLI, флаги стрима; `canUseTool` спэра — переходник, привязывается
+к хукам движка в момент claim. На claim — параметры сессии из того же `claudeLaunch`: cwd, модель (по умолчанию —
+аккаунта), режим разрешений, оверлей настроек (усилие, ultracode, лимит ответа).
+
+**Холодно, как в бете** (`LaunchPool.take` → null, драйвер не зовёт пул): возобновление (wake/respawn с `claudeSessionId`
+— claim не умеет resume; тёплый начал бы новую сессию без истории), окно компакта (своё или аккаунта — Claude Code берёт
+его только при старте процесса), `bypassPermissions` (нужен `allowDangerouslySkipPermissions` на prewarm), родитель с
+инструментом делегирования (in-process MCP фиксируется на prewarm, claim его не переустанавливает), воркер без ветки
+(`read-only` — контракт холодной фабрики; в бета-пуле воркер брал тёплый слот без read-only — не повторяем).
+**Внимание: в v2 делегирование включено по умолчанию для всех аккаунтов (в бете — выключено), поэтому при умолчаниях
+каждая новая сессия — родитель с MCP и стартует холодно; тёплый путь для обычных сессий виден с `PERIMETER_DELEGATE=0`
+или `delegate: false` у аккаунта.** Дальше — prewarm с сервером делегирования, чей `callerId` читается при вызове (в
+`delegateTool` он читается в момент вызова — объект с геттером подошёл бы), и `setMcpPermissionModeOverride` на claim.
+
+**Отказ claim** (нет папки, настройки проекта задают env/модель, режим не берётся, спэр умер) — SDK велит стартовать
+`query()`: сессия стартует холодной фабрикой того же seed, реплики не теряются — вход движка уходит процессу через врата
+(`AsyncQueue`), которые открываются только после принятого claim. `option_not_applied` (модель не принята, сессия идёт) —
+сессия остаётся на спэре. Стоп во время claim — ждущие развязываются сразу, ничего не поднимается.
+
+| переменная | по умолчанию | что значит |
+|---|---|---|
+| `PERIMETER_POOL_SIZE` | `0` (выкл) | тёплых процессов аккаунта службы; на VPS рекомендуем 1–2, каждый ~250 МБ |
+| `PERIMETER_POOL_PROFILE_SIZE` | `1` | тёплых процессов на профиль (независимо от `POOL_SIZE`, как в бете) |
+| `PERIMETER_POOL_PROFILES` | аккаунт службы | `all` — все из `profiles.json` (и добавленные позже: `profile.add` → слот), или список через запятую |
+| `PERIMETER_POOL_MIN_FREE_MB` | `300` | liveLimits (будим заранее — держим в узде): свободно меньше — не греем, повтор через 30 с; сессии тем временем стартуют холодно |
+
+`reset` слота профиля (`ProfileService` → мост `resetWarm`): смена ключа (`profile.update { apiKey }`), инструментов
+(`tasks` / `nativeAgents` — фиксируются на старте процесса), `profile.add` (завести, если спецификация покрывает),
+`profile.remove` (убрать). Имя, модель, лимит ответа, ultracode, окно — слот живёт (claim или холодный путь).
+Остановка хоста гасит пул. Умерший запаркованный — заменяется; `prewarm` недоступен (старый CLI без `--await-claim`) —
+одна строка журнала, новые сессии холодно, без горячего цикла.
+
+**Сводка** `pool { warm, target }` (добавки по правилам §2): хост → хаб в `host.attach.pool` и записью `host.pool`
+(изменилось); хаб отдаёт в `event:hello` уровня 1 (как бета) и в ack hello уровня 2; `cmd:sys.stats` хоста дополняет
+`pool` (свежее). Пульт: «Настройки → Общие» — маленькая строка «Пул тёплых процессов: 1 из 2 готово» под сервером
+(из ack hello, дальше `cmd:sys.stats` раз в 10 с, пока страница открыта); страницы статуса (ЭП-10) пока нет.
+
+```ts
+// host-main.ts
+const pool = launchPool({ launch, profiles, size: Number(env['PERIMETER_POOL_SIZE'] ?? 0), profileSize: Number(env['PERIMETER_POOL_PROFILE_SIZE'] ?? 1), profileSpec: env['PERIMETER_POOL_PROFILES'], freeMem: freemem, minFreeBytes: 300 * 2 ** 20, log: console.log });
+const { host, driver } = await startEngineHost({ …, driver: { …, pool } }); pool?.fill();
+```
+
+- **Проверки**: `pool.spec.ts` (22 — копия спеки беты: дозаправка, отказ prewarm, stop, canUseTool спэра, close забранного,
+  дефолты claim, пул по аккаунтам, reset, `poolProfiles`; новое: оверлей claim (усилие/ultracode/лимит), памяти мало — не
+  греем и пробуем позже, наблюдатель warm/target, врата и холодный fallback при отказе claim, `option_not_applied`, стоп во
+  время claim, `launchPool` поверх claudeLaunch — host-level опции на prewarm, параметры сессии в claim, resume/окно/bypass —
+  холодно, профили all/список); `pool-driver.spec.ts` (8 — сокеты, настоящий хаб, подставные пул и фабрика: тёплый слот
+  при `session.new`, холодная фабрика не звалась, пула нет — холодно и без поля pool, пул опустел — холодно, `pool` в ack
+  hello / `event:hello` уровня 1 / `cmd:sys.stats`, `host.pool` обновляет, родитель с делегированием и воркер без ветки —
+  холодно, wake с историей — холодно, остывшая без `claudeSessionId` — тёплый слот, `profile.update/add/remove` → reset,
+  stop гасит); `hub/src/hostlink.spec.ts` (2 — `host.attach.pool`/`host.pool` → hello уровней 1 и 2, обрыв канала — поля
+  нет); `protocol/src/{host-link,frames.v2}.spec.ts` (кадры и ack с pool); пульт: `client.spec.ts` (pool из ack),
+  `lib/panels.spec.ts` (`parseSysStats` с pool), `views/liveMode.spec.tsx` («Общие» — строка пула).
+- **Живая проверка** (`scripts/e2e-pool.ts`, двумя процессами, настоящий Claude Code, шлюз подставной, два прохода — база
+  `POOL_SIZE=0` и пул): хост поднял тёплые (строки `[pool] … тёплый процесс готов`: аккаунт службы и профиль zai из
+  `POOL_PROFILES=all`), `pool {warm: 2, target: 2}` в ack hello и `cmd:sys.stats`; слот забран — следующая холодно (~314 мс),
+  после дозаправки — тёпло (~71 мс); окно компакта — холодно; `profile.update { tasks: false }` → слот zai пересоздан.
+- **Не перенесено из беты** (`liveLimits.ts` / `manager.ts`): лимит живых процессов при wake (`maxLive` по памяти машины,
+`makeRoom` — гашение давно не тронутых простаивающих), `wakeIdleMs` (разбуженная без хода гасится раньше), `minFreeBytes`
+при wake. В v2 теплота по памяти (`warmth.ts`), wake без лимита — как было до пула; пул ограничен размером и свободной
+памятью (`PERIMETER_POOL_MIN_FREE_MB`).
+
 ## Теплота по памяти (`warmth.ts`, `weight.ts`)
 
 Принцип 6 (`scope-v1.md`): не по таймеру, а по памяти. Раз в `checkMs` (по умолчанию 30 с) хост смотрит на свободную

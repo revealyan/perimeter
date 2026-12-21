@@ -39,6 +39,11 @@ export interface ProfileHostBridge {
   setOutputTokens(id: string, n: number | null): Promise<boolean>;
   /** кадр всем клиентам хаба (event:profiles / event:usage / event:profile.login) */
   broadcast(frame: HostBroadcastEvent): void;
+  /**
+   * тёплый процесс профиля (ЭП-6, пул) пересоздать: новый ключ, инструменты (tasks/nativeAgents) фиксируются на prewarm;
+   * профиль добавлен — завести (если PERIMETER_POOL_PROFILES его покрывает), удалён — убрать. Пула нет — ничего.
+   */
+  resetWarm?(profile: string | undefined): void;
 }
 
 export interface ProfileServiceOptions {
@@ -295,6 +300,8 @@ export class ProfileService {
     this.broadcastProfiles();
     // общие MCP (затем у z.ai — его стандартный набор всем), как в бете: фон, не ценой ответа
     this.mcp?.accountAdded(name, template);
+    // новый аккаунт — греть, если PERIMETER_POOL_PROFILES его покрывает (ЭП-6: пул per profile; «all» — и добавленные позже)
+    this.bridge?.resetWarm?.(name);
     if (template === 'claude-token') void this.refreshAuth([name]).catch(() => undefined);
     if (!Array.isArray(f['models'])) void this.refreshModels(name).catch((err: unknown) => this.log(`[models] ${name}: список моделей не получен — ${String((err as Error)?.message ?? err)}`));
     return { profile: this.info(name)! };
@@ -340,6 +347,8 @@ export class ProfileService {
         else busy++;
       }
       this.log(`[profile] ${name}: ключ API заменён; остановлено простаивающих сессий ${restarted}, занятых ${busy} — перезапустятся в конце хода`);
+      // тёплый процесс профиля прогрет со старым env (ЭП-6) — пересоздать
+      this.bridge?.resetWarm?.(name);
     }
     // лимит ответа — идущим сессиям аккаунта сразу (env на ходу); снят совсем — «по умолчанию» явно
     if (f['maxOutput'] !== undefined || f['maxOutputHigh'] !== undefined) {
@@ -348,6 +357,8 @@ export class ProfileService {
         void this.bridge?.setOutputTokens(s.id, this.o.envs.outputTokens(name, s.effort) ?? null).catch(() => undefined);
       }
     }
+    // инструменты (задачи, нативные субагенты) фиксируются на старте процесса — тёплый процесс профиля пересоздать (ЭП-6)
+    if (f['tasks'] !== undefined || f['nativeAgents'] !== undefined) this.bridge?.resetWarm?.(name);
     this.broadcastProfiles();
     return { profile: this.info(name), ...(apiKey !== undefined ? { restarted, busy } : {}) };
   }
@@ -373,6 +384,8 @@ export class ProfileService {
       try { rmSync(dir, { recursive: true, force: true }); folder = true; } catch (err) { this.log(`[profile] папка ${dir} не убралась: ${String((err as Error)?.message ?? err)}`); }
     }
     this.log(`[profile] удалён аккаунт ${name}${folder ? ' (с папкой)' : ''}`);
+    // тёплый процесс аккаунта больше не нужен (ЭП-6)
+    this.bridge?.resetWarm?.(name);
     this.broadcastProfiles();
     return { removed: name, folder };
   }

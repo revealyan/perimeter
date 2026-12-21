@@ -30,7 +30,7 @@
 // ленты каких сессий — чужой поток открытую ленту не трогает. История — страницами (cmd:feed.page) кверху по курсору
 // снапшота; обрезанное до превью — кусками cmd:feed.item (feedPart); очередь реплик — по статусу элемента user.
 import { delegateSettingsSchema, deviceListDataSchema, devicePairDataSchema, rbInputSchema, type DelegateSettings, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type FeedItemOf, type ProjectInfoFrame, type QueuedMessageV2, type RbInput, type SearchData, type SearchKind as HubSearchKind, type SessionSummaryV2, type UsageInfo } from '@perimeter/protocol';
-import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, ProfileInfo, ServerInfo, HarnessInfo } from '../lib/client';
+import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, PoolStats, ProfileInfo, ServerInfo, HarnessInfo } from '../lib/client';
 import { ACCOUNTS_FEATURE, parseKeyCheck, parseLoginEvent, parseProfileList, parseProfileOf, parseUsage, parseUsageData, type AddDraft, type KeyCheck, type KeyDraft, type LoginEvent, type ProfilePatch } from '../lib/accounts';
 import { MCP_FEATURE, parseMcpCatalog, parseMcpPreset, parseMcpServers, parseMcpShared, parseResults, type McpCatalogEntry, type McpConfig, type McpServer, type McpShared, type McpSharedResult } from '../lib/mcp';
 import { keepKnownStatuses } from '../lib/mcpStatus';
@@ -46,7 +46,7 @@ import { diffOf, previewText, sec, stepResult, stepResultText, stepTarget, toolL
 import { contentText, delegateArgsOf, delegatePhase, delegateWorkerId, DELEGATE_FEATURE, DELEGATE_TOOL, parseWorkerResult } from '../lib/delegate';
 import type { Token } from '../lib/markdown';
 
-type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'> & Partial<Pick<HubClient, 'state' | 'onState' | 'rights' | 'device' | 'features' | 'server' | 'models' | 'defaultModel' | 'profiles' | 'harnesses'>>;
+type Transport = Pick<HubClient, 'cmd' | 'subscribe' | 'unsubscribe' | 'lastSeq'> & Partial<Pick<HubClient, 'state' | 'onState' | 'rights' | 'device' | 'features' | 'server' | 'pool' | 'models' | 'defaultModel' | 'profiles' | 'harnesses'>>;
 
 /** Клон git может идти минутами — создание проекта ждёт дольше обычной команды (хаб даёт клону 10 минут). */
 export const PROJECT_CREATE_TIMEOUT_MS = 11 * 60_000;
@@ -452,6 +452,8 @@ export class LiveSource {
   get device(): HelloDevice | undefined { return this.client.device; }
   /** Сервер — версия и время в работе из event:hello; до рукопожатия — undefined. */
   get server(): ServerInfo | undefined { return this.client.server; }
+  /** Пул тёплых процессов хоста из ack на hello (ЭП-6): «Общие» показывают строку и освежают командой sysStats(); нет пула — undefined. */
+  get pool(): PoolStats | undefined { return this.client.pool; }
   /** Модели аккаунта сервера (из ack на hello): что предложить для новой сессии; пусто — выбора нет. */
   get models(): readonly ModelInfo[] { return this.client.models ?? []; }
   /** Модель по умолчанию (id), если клиент не выбрал. */

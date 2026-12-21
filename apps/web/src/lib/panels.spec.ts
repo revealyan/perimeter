@@ -35,6 +35,10 @@ describe('разбор ответов панелей', () => {
     expect(parseSysStats({ load1: 0.5, cores: 4, memTotal: 1000, memFree: 400, uptimeSec: 7, diskFree: 123 })).toEqual({ load1: 0.5, cores: 4, memTotal: 1000, memFree: 400, uptimeSec: 7, diskFree: 123 });
     expect(parseSysStats({ load1: null, cores: 1 })).toEqual({ load1: null, cores: 1, memTotal: 0, memFree: 0, uptimeSec: 0 });
     expect(parseSysStats({ diskFree: 'x' }).diskFree).toBeUndefined();
+    // пул тёплых процессов хоста (ЭП-6) — добавкой, когда пул есть; битый — как нет
+    expect(parseSysStats({ load1: null, cores: 1, pool: { warm: 1, target: 2 } })).toEqual({ load1: null, cores: 1, memTotal: 0, memFree: 0, uptimeSec: 0, pool: { warm: 1, target: 2 } });
+    expect(parseSysStats({ load1: null, cores: 1, pool: { warm: 'x', target: 2 } }).pool).toBeUndefined();
+    expect(parseSysStats({ load1: null, cores: 1 }).pool).toBeUndefined();
   });
 });
 

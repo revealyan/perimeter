@@ -18,8 +18,8 @@ export interface GitFile { path: string; status: string; xy: string; from?: stri
 export interface GitStatus { root: string; branch: string | null; detached?: boolean; upstream?: string; ahead?: number; behind?: number; files: GitFile[]; truncated?: boolean }
 /** Слушающий порт машины хоста (cmd:net.ports): только loopback и «все интерфейсы». */
 export interface ListenPort { port: number; host: string; process?: string; pid?: number }
-/** Нагрузка машины (cmd:sys.stats): как в бете. */
-export interface SysStats { load1: number | null; cores: number; memTotal: number; memFree: number; uptimeSec: number; diskFree?: number }
+/** Нагрузка машины (cmd:sys.stats): как в бете; pool (ЭП-6) — пул тёплых процессов хоста, когда он есть. */
+export interface SysStats { load1: number | null; cores: number; memTotal: number; memFree: number; uptimeSec: number; diskFree?: number; pool?: { warm: number; target: number } }
 
 /** Терминал хоста (cmd:term.open/attach/list, формы беты): mode pipe — эхо и правку строки делает хост, клиенту — только писать в xterm. */
 export type TermMode = 'pty' | 'pipe';
@@ -115,6 +115,8 @@ export function parseSysStats(d: unknown): SysStats {
   return {
     load1: typeof r['load1'] === 'number' ? r['load1'] : null, cores: num(r['cores']), memTotal: num(r['memTotal']), memFree: num(r['memFree']), uptimeSec: num(r['uptimeSec']),
     ...(typeof r['diskFree'] === 'number' ? { diskFree: r['diskFree'] as number } : {}),
+    ...(typeof r['pool'] === 'object' && r['pool'] !== null && typeof (r['pool'] as { warm?: unknown }).warm === 'number' && typeof (r['pool'] as { target?: unknown }).target === 'number'
+      ? { pool: { warm: (r['pool'] as { warm: number }).warm, target: (r['pool'] as { target: number }).target } } : {}),
   };
 }
 

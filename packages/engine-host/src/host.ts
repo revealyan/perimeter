@@ -7,7 +7,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
-import { HOST_BATCH_MAX, hostLinkFrameSchema, type HostBroadcastEvent, type HostLinkFrame, type HostPanelEvent, type HostRecord, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
+import { HOST_BATCH_MAX, hostLinkFrameSchema, type HostBroadcastEvent, type HostLinkFrame, type HostPanelEvent, type HostRecord, type PoolStats, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { SessionOutbox, type HostRecordDraft, type OutboxOptions } from './outbox.js';
 
 export type CommandResult = { ok: true; data?: unknown } | { ok: false; code: string; message: string; data?: unknown };
@@ -28,6 +28,8 @@ export interface EngineDriver {
   stop?(): Promise<void>;
   /** возможности уровня 2, которые держит движок (session.transfer…): хост объявляет их хабу в host.attach */
   readonly features?: readonly string[];
+  /** пул тёплых процессов движка (ЭП-6): тёплые/целевые на сейчас — хост отдаёт хабу в host.attach и host.pool; нет — undefined */
+  readonly pool?: PoolStats | null;
 }
 
 export interface HostSession {
@@ -162,6 +164,13 @@ export class EngineHost {
   broadcast(frame: HostBroadcastEvent): void {
     this.send({ v: 1, ts: Date.now(), type: 'host.broadcast', frame });
   }
+  /**
+   * Пул тёплых процессов изменился (ЭП-6: тёплый готов, забран сессией, пересоздан): запись host.pool — хаб запоминает
+   * и показывает свежее в hello уровня 1 и ack уровня 2. Хаба нет — кадр пропадает (attach понесёт текущее).
+   */
+  pool(stats: PoolStats): void {
+    this.send({ v: 1, ts: Date.now(), type: 'host.pool', pool: stats });
+  }
   /** Сводка сессии изменилась (состояние, имя, очередь): хаб и клиенты узнают в порядке потока. */
   meta(sessionId: string, patch: Partial<Omit<SessionSummaryWithQueueV2, 'id'>>): void {
     const s = this.sessions.get(sessionId);
@@ -242,9 +251,11 @@ export class EngineHost {
     // другое воплощение хаба (рестарт): id его клиентов начинаются заново — прежние подписчики панелей уже не те
     if (this.hubId !== null && this.hubId !== hubId) this.o.driver.detachAll?.();
     this.hubId = hubId ?? null;
+    const pool = this.o.driver.pool ?? undefined;
     this.send({
       v: 1, ts: Date.now(), type: 'host.attach', hostId: this.hostId, version: this.o.version ?? '0.0.0',
       features: [...(this.o.driver.features ?? [])],
+      ...(pool ? { pool } : {}),
       sessions: [...this.sessions.values()].filter((s) => !s.removed).map((s) => ({ session: s.summary, ...(s.outbox.oldestN !== null ? { buffered: s.outbox.oldestN } : {}) })),
     });
   }

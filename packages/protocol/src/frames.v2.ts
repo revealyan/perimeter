@@ -12,8 +12,8 @@
 import { z } from 'zod';
 // Имена своих экспортов не пересекаются с frames.ts: index.ts перепродаёт оба файла через `export *`.
 import {
-  PROTOCOL_VERSION, EffortLevelSchema, eventHello, eventPermissionRequest, eventSessionCreated, harnessInfoSchema, modelInfoSchema, permissionDiffSchema, permissionOptionSchema, profileInfo, projectInfoSchema, sanitizeLastSeq,
-  type HarnessInfo, type ModelInfoFrame,
+  PROTOCOL_VERSION, EffortLevelSchema, eventHello, eventPermissionRequest, eventSessionCreated, harnessInfoSchema, modelInfoSchema, permissionDiffSchema, permissionOptionSchema, poolStatsSchema, profileInfo, projectInfoSchema, sanitizeLastSeq,
+  type HarnessInfo, type ModelInfoFrame, type PoolStats,
 } from './frames.js';
 
 // ─── Уровень протокола ─────────────────────────────────────────────────────
@@ -429,13 +429,15 @@ export const helloAckDataSchema = z.object({
   profiles: z.array(profileInfo).max(50).optional(),
   /** харнесы сервера (Э3-6): возможности, версии, установленность — выбор для новой сессии cmd:session.new { harness }; то же даёт cmd:harness.probe */
   harnesses: z.array(harnessInfoSchema).max(20).optional(),
+  /** пул тёплых процессов хоста (ЭП-6): на момент рукопожатия; свежее — cmd:sys.stats; нет пула — поля нет */
+  pool: poolStatsSchema.optional(),
 });
 export type HelloAckData = z.infer<typeof helloAckDataSchema>;
 /** Профиль аккаунта сервера в рукопожатии (та же форма, что profileInfo уровня 1). */
 export type ProfileInfo = z.infer<typeof profileInfo>;
 
 /** Данные ack на hello: пустой или битый ack — старый сервер (возможностей нет, уровень 1). */
-export function helloAck(data: unknown): { level: number; features: string[]; device?: HelloDevice; models?: ModelInfoFrame[]; defaultModel?: string; profiles?: ProfileInfo[]; harnesses?: HarnessInfo[] } {
+export function helloAck(data: unknown): { level: number; features: string[]; device?: HelloDevice; models?: ModelInfoFrame[]; defaultModel?: string; profiles?: ProfileInfo[]; harnesses?: HarnessInfo[]; pool?: PoolStats } {
   const parsed = helloAckDataSchema.safeParse(data);
   if (!parsed.success) return { level: MIN_PROTOCOL_LEVEL, features: [] };
   return {
@@ -443,6 +445,7 @@ export function helloAck(data: unknown): { level: number; features: string[]; de
     ...(parsed.data.models && parsed.data.models.length ? { models: parsed.data.models } : {}), ...(parsed.data.defaultModel ? { defaultModel: parsed.data.defaultModel } : {}),
     ...(parsed.data.profiles && parsed.data.profiles.length ? { profiles: parsed.data.profiles } : {}),
     ...(parsed.data.harnesses && parsed.data.harnesses.length ? { harnesses: parsed.data.harnesses } : {}),
+    ...(parsed.data.pool ? { pool: parsed.data.pool } : {}),
   };
 }
 

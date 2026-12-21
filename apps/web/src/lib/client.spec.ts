@@ -111,6 +111,30 @@ describe('HubClient', () => {
     expect(ready[1]).not.toHaveProperty('defaultModel');
     c2.close();
   });
+  it('ack на hello с пулом тёплых процессов (ЭП-6): pool {warm, target} — клиенту для «Общие»; нет поля или битый — undefined', async () => {
+    const sockets: FakeSocket[] = [];
+    const client = new HubClient({ url: 'ws://hub', retryMs: [5, 20], cmdTimeoutMs: 2000, socket: () => { const s = new FakeSocket(); sockets.push(s); setTimeout(() => s.serverAccept(), 1); return s; } });
+    client.open();
+    await until(() => sockets[0]!.sent.length > 0);
+    sockets[0]!.push({ v: 1, ts: 1, id: sockets[0]!.frame(0)['id'], ok: true, data: { proto: 2, features: ['subscribe'], pool: { warm: 1, target: 2 } } });
+    await until(() => client.ready);
+    expect(client.pool).toEqual({ warm: 1, target: 2 });
+    client.close();
+    const c2 = new HubClient({ url: 'ws://hub', socket: () => { const s = new FakeSocket(); sockets.push(s); setTimeout(() => s.serverAccept(), 1); return s; } });
+    c2.open();
+    await until(() => sockets[1]!.sent.length > 0);
+    sockets[1]!.push({ v: 1, ts: 1, id: sockets[1]!.frame(0)['id'], ok: true, data: { proto: 2, features: [] } });
+    await until(() => c2.ready);
+    expect(c2.pool).toBeUndefined(); // PERIMETER_POOL_SIZE=0 — строки пула в «Общие» нет
+    c2.close();
+    const c3 = new HubClient({ url: 'ws://hub', socket: () => { const s = new FakeSocket(); sockets.push(s); setTimeout(() => s.serverAccept(), 1); return s; } });
+    c3.open();
+    await until(() => sockets[2]!.sent.length > 0);
+    sockets[2]!.push({ v: 1, ts: 1, id: sockets[2]!.frame(0)['id'], ok: true, data: { proto: 2, features: [], pool: { warm: 'x' } } });
+    await until(() => c3.ready);
+    expect(c3.pool).toBeUndefined();
+    c3.close();
+  });
   it('команда: ответ по id; отказ сервера — ClientError с кодом; до готовности команда ждёт рукопожатия', async () => {
     const r = rig();
     r.client.open();

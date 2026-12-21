@@ -40,6 +40,17 @@ describe('канал хост↔хаб: кадры', () => {
     expect(batch.type === 'host.batch' && batch.items[0]!.k).toBe('gap');
   });
 
+  it('пул тёплых процессов (ЭП-6): host.attach с pool — добавка (без неё — как раньше); host.pool {pool} — отдельный кадр; битный pool — кадр мимо', () => {
+    const attach = ok({ v: 1, ts, type: 'host.attach', hostId: 'h', version: '1', sessions: [], pool: { warm: 1, target: 2 } });
+    expect(attach.type === 'host.attach' && attach.pool).toEqual({ warm: 1, target: 2 });
+    const plain = ok({ v: 1, ts, type: 'host.attach', hostId: 'h', version: '1', sessions: [] });
+    expect(plain.type === 'host.attach' && plain.pool).toBeUndefined();
+    expect(ok({ v: 1, ts, type: 'host.pool', pool: { warm: 0, target: 2 } })).toEqual({ v: 1, ts, type: 'host.pool', pool: { warm: 0, target: 2 } });
+    expect(bad({ v: 1, ts, type: 'host.pool', pool: { warm: 'x', target: 2 } })).toBe(true);
+    expect(bad({ v: 1, ts, type: 'host.pool' })).toBe(true);
+    expect(bad({ v: 1, ts, type: 'host.attach', hostId: 'h', version: '1', sessions: [], pool: { warm: 'x', target: 2 } })).toBe(true);
+  });
+
   it('команда и ответ: hub.command {id, frame} с необязательным client (подписчик панели); host.reply ok/err', () => {
     const cmd = ok({ v: 1, ts, type: 'hub.command', id: 'h1', frame: { type: 'cmd:term.open', sessionId: 'x', cols: 80, rows: 24 } });
     expect(cmd).toMatchObject({ type: 'hub.command', id: 'h1', frame: { type: 'cmd:term.open', cols: 80 } });

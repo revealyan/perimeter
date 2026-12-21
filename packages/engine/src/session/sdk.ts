@@ -20,6 +20,11 @@ export const DELEGATE_SERVER = 'perimeter';
  * supervisor беты и хост v2 берут фабрику и типы отсюда, а не из пакета SDK напрямую.
  */
 export { createSdkMcpServer, type McpServerConfig, type McpSdkServerConfigWithInstance, type SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
+/**
+ * Пул тёплых процессов (ЭП-6): prewarm / SpareProcess из SDK — тоже только здесь (АДР 002); хост v2 берёт отсюда.
+ * Что фиксируется на prewarm, а что — на claim, см. pool.ts хоста.
+ */
+export { prewarm, type ClaimOptions, type Options, type SpareProcess } from '@anthropic-ai/claude-agent-sdk/core';
 
 /** Наш ответ на карточку → контракт canUseTool SDK (общий для холодного пути и пула). */
 export function toSdkPermission(r: PermissionResult): SdkPermissionResult {
@@ -145,38 +150,48 @@ export function assertCwd(cwd: string | undefined): void {
   if (!ok) throw new Error(`папки ${cwd} нет на этой машине — сессию не запустить (создайте папку или поменяйте путь проекта)`);
 }
 
+/**
+ * Options SDK из параметров сессии — одно место для холодного запуска (sdkFactory) и прогрева тёплого процесса
+ * (пул хоста, ЭП-6): тот же набор — флаги стрима, окружение аккаунта, инструменты, оверлей настроек, путь к CLI.
+ * canUseTool — хук движка: холодный путь замыкает на хуки этой сессии (read-only воркер — через wrapReadonly),
+ * тёплый — привязывается к сессии в момент claim (pool.ts хоста).
+ */
+export function sdkOptions(sess: SdkSessionOptions, canUseTool: Options['canUseTool']): Options {
+  // путь к CLI (старт сессии — здесь же явные ошибки: папки нет, Claude Code не найден → ENGINE_CRASH с внятным текстом)
+  const claudeCli = resolveClaudeCli();
+  const settings = settingsOption(sess);
+  return {
+    includePartialMessages: sess.includePartialMessages ?? true,
+    forwardSubagentText: sess.forwardSubagentText ?? true,
+    // signal: SDK отменяет запрос (interrupt) — движок гасит карточку, иначе она висит в UI вечно
+    canUseTool,
+    ...(sess.onStderr ? { stderr: sess.onStderr } : {}),
+    ...(sess.cwd !== undefined ? { cwd: sess.cwd } : {}),
+    ...(sess.model !== undefined ? { model: sess.model } : {}),
+    ...(sess.permissionMode !== undefined ? { permissionMode: sess.permissionMode } : {}),
+    ...(sess.resume !== undefined ? { resume: sess.resume } : {}),
+    ...(sess.forkSession ? { forkSession: true } : {}),
+    ...(sess.allowedTools !== undefined ? { allowedTools: sess.allowedTools } : {}),
+    ...(sess.maxTurns !== undefined ? { maxTurns: sess.maxTurns } : {}),
+    ...(sess.env !== undefined ? { env: sess.env } : {}),
+    ...(sess.mcpServers !== undefined ? { mcpServers: sess.mcpServers } : {}),
+    ...(sess.disallowedTools !== undefined ? { disallowedTools: sess.disallowedTools } : {}),
+    ...(sess.effort !== undefined ? { effort: sess.effort } : {}),
+    ...(thinkingOption() !== undefined ? { thinking: thinkingOption()! } : {}),
+    ...(settings !== undefined ? { settings } : {}),
+    // путь к CLI: packaged-бета (PERIMETER_CLI_PATH — бинарь в докачанном node_modules, сам SDK его из бандла не
+    // разрезолвит), PERIMETER_CLAUDE_BIN или claude пользователя из PATH (бандл v2 в приложении); undefined —
+    // платформенный пакет рядом с SDK, SDK найдёт сам (claude-cli.ts)
+    ...(claudeCli !== undefined ? { pathToClaudeCodeExecutable: claudeCli } : {}),
+  };
+}
+
 export function sdkFactory(sess: SdkSessionOptions) {
   return (input: AsyncIterable<SdkUserInput>, hooks: EngineHooks): QueryLike => {
     assertCwd(sess.cwd);
-    // путь к CLI (старт сессии — здесь же явные ошибки: папки нет, Claude Code не найден → ENGINE_CRASH с внятным текстом)
-    const claudeCli = resolveClaudeCli();
-    const settings = settingsOption(sess);
-    const options: Options = {
-      includePartialMessages: sess.includePartialMessages ?? true,
-      forwardSubagentText: sess.forwardSubagentText ?? true,
-      // signal: SDK отменяет запрос (interrupt) — движок гасит карточку, иначе она висит в UI вечно
+    const options = sdkOptions(sess, async (toolName, toolInput, { signal }): Promise<SdkPermissionResult> =>
       // read-only воркер: write-инструменты не доходят до карточек — отказ с причиной (wrapReadonly)
-      canUseTool: async (toolName, toolInput, { signal }): Promise<SdkPermissionResult> =>
-        toSdkPermission(await (sess.readonly === true ? wrapReadonly(hooks.canUseTool) : hooks.canUseTool)(toolName, toolInput, { signal })),
-      ...(sess.onStderr ? { stderr: sess.onStderr } : {}),
-      ...(sess.cwd !== undefined ? { cwd: sess.cwd } : {}),
-      ...(sess.model !== undefined ? { model: sess.model } : {}),
-      ...(sess.permissionMode !== undefined ? { permissionMode: sess.permissionMode } : {}),
-      ...(sess.resume !== undefined ? { resume: sess.resume } : {}),
-      ...(sess.forkSession ? { forkSession: true } : {}),
-      ...(sess.allowedTools !== undefined ? { allowedTools: sess.allowedTools } : {}),
-      ...(sess.maxTurns !== undefined ? { maxTurns: sess.maxTurns } : {}),
-      ...(sess.env !== undefined ? { env: sess.env } : {}),
-      ...(sess.mcpServers !== undefined ? { mcpServers: sess.mcpServers } : {}),
-      ...(sess.disallowedTools !== undefined ? { disallowedTools: sess.disallowedTools } : {}),
-      ...(sess.effort !== undefined ? { effort: sess.effort } : {}),
-      ...(thinkingOption() !== undefined ? { thinking: thinkingOption()! } : {}),
-      ...(settings !== undefined ? { settings } : {}),
-      // путь к CLI: packaged-бета (PERIMETER_CLI_PATH — бинарь в докачанном node_modules, сам SDK его из бандла не
-      // разрезолвит), PERIMETER_CLAUDE_BIN или claude пользователя из PATH (бандл v2 в приложении); undefined —
-      // платформенный пакет рядом с SDK, SDK найдёт сам (claude-cli.ts)
-      ...(claudeCli !== undefined ? { pathToClaudeCodeExecutable: claudeCli } : {}),
-    };
+      toSdkPermission(await (sess.readonly === true ? wrapReadonly(hooks.canUseTool) : hooks.canUseTool)(toolName, toolInput, { signal })));
     const q = query({
       // вход движка (наша очередь) отдаём как стриминговый prompt SDK
       prompt: input as unknown as AsyncIterable<SDKUserMessage>,

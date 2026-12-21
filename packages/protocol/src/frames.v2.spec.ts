@@ -159,6 +159,10 @@ describe('v2: конверт и выбор уровня в hello', () => {
   it('новой сервер объявляет уровень в ack; незнакомые возможности не роняют; ping остаётся для уровня 1', () => {
     expect(helloAck({ features: ['ping', 'subscribe', 'из-будущего'], proto: 2 })).toEqual({ level: 2, features: ['ping', 'subscribe', 'из-будущего'] });
     expect(helloAck({ proto: 2, features: 'oops' })).toEqual({ level: 1, features: [] }); // битый ack целиком — как старый сервер: безопасный путь
+    // пул тёплых процессов хоста (ЭП-6) — добавка: нет поля — как раньше, есть — ушёл клиенту
+    expect(helloAck({ proto: 2, features: ['ping'], pool: { warm: 1, target: 1 } })).toEqual({ level: 2, features: ['ping'], pool: { warm: 1, target: 1 } });
+    expect('pool' in helloAck({ proto: 2, features: ['ping'] })).toBe(false);
+    expect(helloAck({ proto: 2, features: ['ping'], pool: { warm: 1 } })).toEqual({ level: 1, features: [] }); // битый pool — битый ack
     expect(SERVER_FEATURES[0]).toBe('ping');
     expect(new Set(SERVER_FEATURES).size).toBe(SERVER_FEATURES.length);
   });

@@ -25,6 +25,14 @@
 //   PERIMETER_DELEGATE_WAIT    1 — инструмент ждёт первый ход воркера и возвращает итог в tool_result (до PERIMETER_DELEGATE_WAIT_MS, по
 //                              умолчанию 30 мин; дольше — «задача ещё идёт»); по умолчанию — сразу «запущен», итог сообщением (бета с v0.3.21);
 //   PERIMETER_DELEGATE_WATCH_MS  фоновый предел наблюдения за воркером (по умолчанию 2 ч) — дольше сообщение «работает дольше обычного»
+//   Пул тёплых процессов (ЭП-6, паритет с бетой): новая Claude-сессия забирает прогретый процесс своего аккаунта (SDK prewarm/claim) — init без
+//   старта процесса. Холодно, как в бете: возобновление (wake/resume), окно компакта, родитель с делегированием, воркер без ветки.
+//   PERIMETER_POOL_SIZE        тёплых процессов аккаунта службы (по умолчанию 0 — выкл; на VPS рекомендуем 1–2, каждый ~250 МБ)
+//   PERIMETER_POOL_PROFILE_SIZE тёплых процессов на профиль (по умолчанию 1)
+//   PERIMETER_POOL_PROFILES    какие аккаунты греть: «all» или список через запятую (по умолчанию — только аккаунт службы);
+//                              смена ключа/инструментов профиля (cmd:profile.update) пересоздаёт его слот
+//   PERIMETER_POOL_MIN_FREE_MB не греть, пока свободно меньше (по умолчанию 300; liveLimits беты — «будим заранее, держим в узде»)
+//   Сводка pool {warm, target} — в hello (уровень 1), ack hello (уровень 2) и cmd:sys.stats; пульт показывает в «Общие».
 // Аккаунт — окружение самого процесса (как у службы беты); профиль сессии кладёт свой env (z.ai и т. п.) поверх, причём
 // без кредов и адреса службы (ACCOUNT_CRED_ENV — урок 07.12: иначе Claude Code шлёт оба заголовка на адрес службы), а аккаунт
 // без своей CLAUDE_CONFIG_DIR получает оверлей запуска, гасящий чужой settings.json общей папки (data/launch, 0600).
@@ -45,13 +53,13 @@
 // закрытие; по умолчанию <данные>/rb-profile — профиль беты ~/.perimeter/rb-profile не трогается), «temp» — временный.
 // Установщик v2 ставит chromium и xvfb (status: packages_missing). Юнит DISPLAY не пишет: Xvfb поднимает сам хост.
 import { mkdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { freemem, homedir } from 'node:os';
 import { join } from 'node:path';
 import { fetchProviderModels, fetchZaiUsage, providerAccess } from '../src/index.js';
 import { fetchSupportedModels, fetchUsageApi, ensureHostToken, writeLaunchSettings, type HarnessRuntime, type HarnessRuntimes } from '@perimeter/engine';
 import { scanTakenMessages, sdkFactory, transcriptPath, type TakenMessage } from '@perimeter/engine';
 import {
-  accountLaunchEnv, AcpAgentFile, AcpRuntimes, claudeLaunch, CodexRuntimes, DelegatePrefsStore, FileSeedStore, HarnessRegistry, McpService, ProfileEnvs, ProfileService, ProfileStore, RemoteBrowserManager, TerminalManager,
+  accountLaunchEnv, AcpAgentFile, AcpRuntimes, claudeLaunch, CodexRuntimes, DelegatePrefsStore, FileSeedStore, HarnessRegistry, launchPool, McpService, ProfileEnvs, ProfileService, ProfileStore, RemoteBrowserManager, TerminalManager,
   chromiumLauncher, findChromium, freeBytes, loginShellOf, sessionWeight, startEngineHost, sweepTmpProfiles, usageFromUsageApi,
   type SessionDriver,
 } from '../src/index.js';
@@ -178,6 +186,18 @@ const queueTakenProbe = (sessionId: string, fromTs: number, full = false): Taken
 /** Настройки сабагентов (ЭП-1): delegate.json в данных хоста (рядом с profiles.json) — аккаунт и режим воркера по умолчанию; нет файла — «как у родителя». */
 const delegatePrefs = new DelegatePrefsStore(env['PERIMETER_DELEGATE_FILE'] ?? join(dataDir, 'delegate.json'), (l) => console.log(l));
 
+/**
+ * Пул тёплых процессов (ЭП-6): та же claudeLaunch, что холодный путь — слот профиля греется с окружением аккаунта, TASK_TOOLS,
+ * спрятанными нативными субагентами и оверлеем общей settings.json; claim задаёт cwd/модель/режим/усилие. PERIMETER_POOL_SIZE=0
+ * (по умолчанию) и без профилей — null: каждая новая сессия стартует холодно, как раньше. Памяти мало — не греем (freemem).
+ */
+const pool = launchPool({
+  launch, profiles, size: Number(env['PERIMETER_POOL_SIZE'] ?? 0), profileSize: Number(env['PERIMETER_POOL_PROFILE_SIZE'] ?? 1),
+  ...(env['PERIMETER_POOL_PROFILES'] !== undefined ? { profileSpec: env['PERIMETER_POOL_PROFILES'] } : {}),
+  freeMem: freemem, minFreeBytes: Number(env['PERIMETER_POOL_MIN_FREE_MB'] ?? 300) * 1024 * 1024,
+  log: (l) => console.log(l),
+});
+
 const { host, driver, url } = await startEngineHost({
   port, token, version: env['PERIMETER_VERSION'] ?? 'v2-dev',
   driver: {
@@ -214,6 +234,8 @@ const { host, driver, url } = await startEngineHost({
     // аккаунты из окна (ЭП-3): cmd:profile.* — маршруты хоста; MCP (ЭП-5): cmd:mcp.*
     ...(accounts !== undefined ? { accounts } : {}),
     ...(mcp !== undefined ? { mcp } : {}),
+    // пул тёплых процессов (ЭП-6): PERIMETER_POOL_SIZE=0 — нет
+    ...(pool !== null ? { pool } : {}),
     // сабагенты (ЭП-1): настройки — delegate.json, тумблер — PERIMETER_DELEGATE=0 (окружение процесса), инструмент — сразу
     // («запущен», итог — сообщением родителю, как в бете с v0.3.21); PERIMETER_DELEGATE_WAIT=1 — инструмент ждёт первый ход
     delegate: {
@@ -238,6 +260,11 @@ console.log(accounts
 console.log(mcp
   ? `[host] MCP: команды cmd:mcp.* включены · общий список ${join(dataDir, 'mcp-shared.json')}`
   : `[host] MCP: управление из окна выключено (${accounts ? 'PERIMETER_MCP=0' : 'нет управления аккаунтами'})`);
+// пул тёплых (ЭП-6): греем в фоне сразу; сводка warm/target — хабу (hello, cmd:sys.stats)
+console.log(pool
+  ? `[host] пул тёплых: цели ${pool.target} (${pool.keys().map((k) => k === '' ? 'аккаунт службы' : k).join(', ') || 'никто'}) · не греем, пока свободно меньше ${Math.round(Number(env['PERIMETER_POOL_MIN_FREE_MB'] ?? 300))} МБ (сейчас ${Math.round(freemem() / (1024 * 1024))} МБ)`
+  : '[host] пул тёплых: выключен (PERIMETER_POOL_SIZE=0) — новые сессии стартуют холодно');
+pool?.fill();
 // auto-список моделей старше суток — спросим заново (в фоне); вход аккаунтов-подписок («не вошёл · Войти» в настройках) — тоже
 const MODELS_MAX_AGE_MS = 24 * 60 * 60_000;
 if (accounts) {

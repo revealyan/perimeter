@@ -100,8 +100,23 @@ describe('окно сессии и «Новая сессия» в живом р�
     expect(html).toContain('abc123.185.119.17.62.sslip.io');
     expect(html).toContain('Телефон · PWA');
     expect(html).toContain('Разрешение, запись и чтение');
-    for (const fake of ['Запускать при входе', 'Обновления', 'Звук уведомлений', 'Язык']) expect(html).not.toContain(fake);
+    for (const fake of ['Запускать при входе', 'Обновления', 'Звук уведомлений', 'Язын']) expect(html).not.toContain(fake);
+    expect(html).not.toContain('data-live="pool"'); // пула нет (PERIMETER_POOL_SIZE=0) — строки нет
     expect(render(false, <General />)).toContain('Запускать при входе');
+  });
+  it('«Настройки → Общие»: пул тёплых процессов (ЭП-6) — маленькой строкой под сервером, warm из target из ack hello; без пула — строки нет', async () => {
+    const { General } = await import('./settings/General');
+    const withPool = new LiveSource({
+      cmd: async () => ({}), subscribe: async () => ({}), unsubscribe: async () => ({}), lastSeq: () => -1,
+      state: { ready: true, generation: 1, blocked: null },
+      server: { version: '2.0.0-pre.7', uptimeMs: 3_600_000, at: Date.now() }, pool: { warm: 1, target: 2 },
+    } as never, { keyed: false });
+    const html = renderToString(<ConsoleProvider live={withPool}><General /></ConsoleProvider>);
+    expect(html).toContain('data-live="pool"');
+    expect(html).toContain('data-warm="1"');
+    expect(html).toContain('data-target="2"');
+    expect(html).toContain('1 из 2');
+    expect(html).toContain('Пул тёплых процессов');
   });
   it('«Настройки → Общие → Уведомления» (Э3-7c): три правила в обоих режимах; вне приложения — разрешение браузера (кнопка «Разрешить», пока не решено), в приложении — «окно приложения»', async () => {
     const { General } = await import('./settings/General');

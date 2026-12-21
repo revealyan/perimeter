@@ -140,6 +140,8 @@ export class HostLink {
           if (this.ws !== ws) return;
           this.ws = null;
           this.resumed = false;
+          // хоста нет — его тёплых процессов нет (ЭП-6): hello больше не показывает пул, пока хост не вернётся
+          this.hub.poolOf(undefined);
           this.failPending(HOST_LINK_ERRORS.HOST_UNAVAILABLE, 'связь с хостом оборвалась');
           if (!this.stopped) setTimeout(() => void this.connect(), this.retry[0]).unref?.();
         });
@@ -157,7 +159,7 @@ export class HostLink {
     let frame: HostLinkFrame;
     try { frame = hostLinkFrameSchema.parse(JSON.parse(raw)); } catch { return; /* битый кадр канала — молча */ }
     switch (frame.type) {
-      case 'host.attach': return this.attached(frame.hostId, frame.sessions, frame.features ?? []);
+      case 'host.attach': return this.attached(frame.hostId, frame.sessions, frame.features ?? [], frame.pool);
       case 'host.batch': {
         const n = this.apply(frame.sessionId, frame.items, frame.live);
         if (this.o.ack !== false && n >= 0) this.send({ v: 1, ts: Date.now(), type: 'hub.ack', sessionId: frame.sessionId, n });
@@ -180,14 +182,19 @@ export class HostLink {
       case 'host.broadcast':
         this.hub.broadcast({ ...frame.frame });
         return;
+      // пул тёплых процессов изменился (ЭП-6): тёплый готов / забран / пересоздан — запоминаем для hello
+      case 'host.pool':
+        this.hub.poolOf(frame.pool);
+        return;
       default: return;
     }
   }
 
   /** Хост показал живые сессии и свои возможности: сводки — в реестр, возможности — в ack на hello, хосту — курсоры из наших журналов. */
-  private attached(hostId: string, sessions: Array<{ session: SessionSummaryWithQueueV2; buffered?: number }>, features: readonly string[] = []): void {
+  private attached(hostId: string, sessions: Array<{ session: SessionSummaryWithQueueV2; buffered?: number }>, features: readonly string[] = [], pool?: { warm: number; target: number }): void {
     this.hostId = hostId;
     this.hub.hostFeaturesOf(features);
+    this.hub.poolOf(pool);
     // хост перезапустился при живом хабе: его номера источника снова идут с 1 — «уже применённое» прошлого
     // воплощения к ним не относится (иначе записи нового хоста молча пропускались бы до прежнего номера)
     if (this.appliedHostId !== hostId) {

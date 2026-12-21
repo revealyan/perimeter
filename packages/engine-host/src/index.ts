@@ -54,3 +54,8 @@ export { RemoteBrowserManager, chromiumLauncher, findChromium, sweepTmpProfiles,
 export { HarnessRegistry, CodexRuntimes, AcpRuntimes, AcpAgentFile, resolveCodexBin, resolveGeminiBin, splitCmd, capsOf, harnessName, type AcpAgentSpec } from './harness/index.js';
 // задачи сессии (этап 3, Э3-7b) — копия беты: TaskCreate/TaskUpdate/TaskList/TaskGet в allowedTools Claude (PERIMETER_TASKS=0 — выключено); launch Claude-сессии — host-main.ts
 export { TASK_TOOLS, TASKS_ENV, NATIVE_AGENT_TOOLS, taskTools, claudeLaunch, accountLaunchEnv, type ClaudeLaunchDeps } from './tasks.js';
+// пул тёплых процессов (этап 3.5, ЭП-6 — паритет с бетой, supervisor/src/pool.ts): prewarm/claim SDK, по аккаунту; launchPool — поверх claudeLaunch
+export {
+  PrewarmPool, ProfilePools, LaunchPool, launchPool, poolProfiles, spareClaimFactory, claimSettings, claimParamsOf,
+  type PoolLike, type PoolSlot, type ClaimParams, type PrewarmPoolExtra, type LaunchFn, type LaunchPoolDeps,
+} from './pool.js';

@@ -18,7 +18,7 @@
 import {
   CLOSE_CODES, DEVICE_RIGHTS, ENVELOPE_VERSION, FEED_QUEUE_TEXT_MAX, HELLO_FEATURES, PROTOCOL_LEVEL, SERVER_FEATURES, SUBSCRIPTION_MAX,
   negotiateLevel, parseFrame, parseFrameV2, rightFor, verifyDeviceNonce,
-  type Cmd, type CmdHello, type DeviceRight, type SearchKind, type SessionSummaryV2, type SessionSummaryWithQueueV2, type SubscribeMode,
+  type Cmd, type CmdHello, type DeviceRight, type PoolStats, type SearchKind, type SessionSummaryV2, type SessionSummaryWithQueueV2, type SubscribeMode,
 } from '@perimeter/protocol';
 import { SessionStream, type Draft, type EmitResult, type HubClient } from './stream.js';
 import { SearchIndex } from './search.js';
@@ -158,6 +158,8 @@ export class Hub {
   private readonly own: readonly string[];
   /** что объявил подключённый хост (host.attach.features): panels, rb, session.transfer */
   private hostFeatures: readonly string[] = [];
+  /** пул тёплых процессов хоста (ЭП-6: host.attach.pool, дальше host.pool): отдаём в hello уровня 1 и ack уровня 2; хоста/пула нет — undefined */
+  private hostPool: PoolStats | null = null;
   /** поиск по своим сессиям (Э3-7a): инвертированный индекс по журналам ленты и именам реестра */
   private readonly search: SearchIndex;
   private readonly startedAt: number;
@@ -180,6 +182,10 @@ export class Hub {
   features(): string[] { return [...new Set([...this.own, ...(this.o.features ?? []), ...this.hostFeatures])]; }
   /** Хост представился (host.attach): его возможности — в ack на hello; переподключился другой хост — список его. */
   hostFeaturesOf(features: readonly string[]): void { this.hostFeatures = [...features]; }
+  /** Пул тёплых процессов хоста (host.attach.pool / host.pool; канал оборван — undefined): тёплые/целевые, как сказал хост. */
+  poolOf(pool: PoolStats | undefined): void { this.hostPool = pool ?? null; }
+  /** Пул тёплых процессов хоста на сейчас; нет хоста или пула — undefined. */
+  get pool(): PoolStats | undefined { return this.hostPool ?? undefined; }
   /** Потоки, у которых были события (создаётся лениво — первым событием или подпиской). */
   sessions(): SessionStream[] { return [...this.streams.values()]; }
   connected(): number { return this.ready.size; }
@@ -630,8 +636,10 @@ export class Hub {
     // списков в hello не получает: проекты — cmd:project.list и event:projects
     const projects = this.o.projects?.list() ?? [];
     const storage = this.o.projects?.storageInfo();
+    // пул тёплых процессов хоста (ЭП-6, как в бете): уровням 1 и 2, когда пул есть; изменилось — клиент переспросит cmd:sys.stats
+    const pool = this.hostPool ?? undefined;
     client.send(level === 1
-      ? { v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:hello', server, sessions, ...(profiles?.length ? { profiles } : {}), ...(projects.length ? { projects } : {}), ...(storage ? { storage } : {}) }
+      ? { v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:hello', server, sessions, ...(profiles?.length ? { profiles } : {}), ...(projects.length ? { projects } : {}), ...(storage ? { storage } : {}), ...(pool ? { pool } : {}) }
       : { v: ENVELOPE_VERSION, ts, seq: 0, type: 'event:hello', server });
     if (level === 1) {
       this.catchUp(client, cmd.lastSeq ?? {});
@@ -644,7 +652,7 @@ export class Hub {
     const accProfiles = acc?.profiles.length ? { profiles: acc.profiles } : {};
     // уровню 1 — как в v1 (ping, delegate-settings) плюс возможности хоста (panels, rb, session.transfer — их кадры v1 идут
     // и по уровню 1): старое окно незнакомые строки игнорирует (helloFeatures), панели шлёт не глядя
-    client.send(level === 2 ? ack(ts, cmd.id, { proto: level, features: this.features(), ...me, ...models, ...accProfiles }) : ack(ts, cmd.id, { features: [...HELLO_FEATURES, ...this.hostFeatures] }));
+    client.send(level === 2 ? ack(ts, cmd.id, { proto: level, features: this.features(), ...me, ...models, ...accProfiles, ...(pool ? { pool } : {}) }) : ack(ts, cmd.id, { features: [...HELLO_FEATURES, ...this.hostFeatures] }));
   }
 
   /** Список сессий в форме уровня: уровню 1 — с очередью, как в v1 (окно 0.3.x читает очередь из списка). */

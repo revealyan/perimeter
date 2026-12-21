@@ -82,3 +82,81 @@ describe('таймауты команд хосту', () => {
     } finally { host.sock?.close(); await new Promise<void>((r) => wss.close(() => r())); }
   });
 });
+
+// Пул тёплых процессов (ЭП-6): хост говорит pool в host.attach и записью host.pool; хаб отдаёт его в event:hello уровня 1
+// (как бета) и в ack hello уровня 2 (добавка); канал оборван — поля нет. Подставной хост — WebSocket-сервер канала.
+describe('пул тёплых процессов: host.attach.pool / host.pool → hello', () => {
+  /** Подставной хост: отвечает host.attach с pool, шлёт host.pool по команде теста, рвёт канал по команде. */
+  async function fakeHost(attachPool?: { warm: number; target: number }): Promise<{ port: number; push: (pool: { warm: number; target: number }) => void; cut: () => void; close: () => Promise<void> }> {
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((r) => wss.once('listening', () => r()));
+    const port = (wss.address() as { port: number }).port;
+    let sock: WebSocket | null = null;
+    wss.on('connection', (ws) => {
+      sock = ws;
+      ws.on('message', (raw) => {
+        const m = JSON.parse(String(raw)) as { type: string };
+        if (m.type === 'hub.hello') ws.send(JSON.stringify({ v: 1, ts: 1, type: 'host.attach', hostId: 'h1', version: 't', sessions: [], ...(attachPool ? { pool: attachPool } : {}) }));
+      });
+    });
+    return {
+      port,
+      push: (pool) => { sock?.send(JSON.stringify({ v: 1, ts: 1, type: 'host.pool', pool })); },
+      // канал оборван и хост не вернётся: сервер канала закрыт — переподключения хаба мимо
+      cut: async () => { sock?.terminate(); sock = null; await new Promise<void>((r) => wss.close(() => r())); },
+      close: async () => { for (const c of wss.clients) c.terminate(); if (wss.address()) await new Promise<void>((r) => wss.close(() => r())); },
+    };
+  }
+
+  it('уровень 2: pool из host.attach — в ack hello; host.pool обновляет — следующий ack с новым; уровень 1 — в event:hello', async () => {
+    const host = await fakeHost({ warm: 1, target: 2 });
+    try {
+      const { server, link } = await startHub({ port: 0, feedsDir: feedDir(), version: '0.0.0-test', engine: { url: `ws://127.0.0.1:${host.port}`, token: 't' }, link: { retryMs: [20, 50] } });
+      try {
+        await vi.waitFor(() => expect(link.connected).toBe(true));
+        const a = await Peer.open(server.url);
+        try {
+          expect(((await a.hello())['data'] as { pool?: unknown })['pool']).toEqual({ warm: 1, target: 2 });
+          host.push({ warm: 0, target: 2 }); // слот забрали сессией
+          await vi.waitFor(() => expect(server.hub.pool).toEqual({ warm: 0, target: 2 }));
+          expect(((await a.hello())['data'] as { pool?: unknown })['pool']).toEqual({ warm: 0, target: 2 });
+          // уровень 1 (старое окно): pool — в event:hello, как в бете
+          const frames: Record<string, unknown>[] = [];
+          const old = await new Promise<WebSocket>((res, rej) => { const ws = new WebSocket(server.url); ws.once('open', () => res(ws)); ws.once('error', rej); });
+          old.on('message', (d) => frames.push(JSON.parse(String(d)) as Record<string, unknown>));
+          old.send(JSON.stringify({ v: 1, ts: 1, id: 'h1', type: 'cmd:hello', lastSeq: {} }));
+          await vi.waitFor(() => expect(frames.some((f) => f['type'] === 'event:hello')).toBe(true));
+          expect(frames.find((f) => f['type'] === 'event:hello')!['pool']).toEqual({ warm: 0, target: 2 });
+          old.close();
+          // канал оборван и хост не вернулся — тёплых процессов хоста больше нет для hello (снова появятся с новым attach)
+          await host.cut();
+          await vi.waitFor(() => expect(link.connected).toBe(false));
+          expect(server.hub.pool).toBeUndefined();
+          expect(((await a.hello())['data'] as { pool?: unknown })['pool']).toBeUndefined();
+        } finally { a.close(); }
+      } finally { await server.close().catch(() => undefined); }
+    } finally { await host.close(); }
+  });
+
+  it('хост без пула (PERIMETER_POOL_SIZE=0): в ack hello и event:hello поля pool нет — как раньше', async () => {
+    const host = await fakeHost();
+    try {
+      const { server, link } = await startHub({ port: 0, feedsDir: feedDir(), version: '0.0.0-test', engine: { url: `ws://127.0.0.1:${host.port}`, token: 't' } });
+      try {
+        await vi.waitFor(() => expect(link.connected).toBe(true));
+        const a = await Peer.open(server.url);
+        try {
+          const ack = (await a.hello())['data'] as Record<string, unknown>;
+          expect('pool' in ack).toBe(false);
+        } finally { a.close(); }
+        const frames: Record<string, unknown>[] = [];
+        const old = await new Promise<WebSocket>((res, rej) => { const ws = new WebSocket(server.url); ws.once('open', () => res(ws)); ws.once('error', rej); });
+        old.on('message', (d) => frames.push(JSON.parse(String(d)) as Record<string, unknown>));
+        old.send(JSON.stringify({ v: 1, ts: 1, id: 'h1', type: 'cmd:hello', lastSeq: {} }));
+        await vi.waitFor(() => expect(frames.some((f) => f['type'] === 'event:hello')).toBe(true));
+        expect('pool' in frames.find((f) => f['type'] === 'event:hello')!).toBe(false);
+        old.close();
+      } finally { await server.close().catch(() => undefined); }
+    } finally { await host.close(); }
+  });
+});
