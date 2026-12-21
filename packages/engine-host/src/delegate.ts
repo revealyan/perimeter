@@ -99,7 +99,13 @@ export interface DelegateDeps {
   watchMs?: number;
   /** версия MCP-сервера делегирования (в createSdkMcpServer) */
   version?: string;
+  /** имена серверов (MCP) аккаунта в user scope — чтобы сказать, чего у воркера на другом аккаунте нет (ЭП-5: mcpService.names;
+   *  undefined — аккаунт службы). Нет — предупреждать не о чем */
+  mcpNamesOf?: (profile: string | undefined) => string[];
 }
+
+/** Ссылка на настройку, где включаются серверы аккаунтов (кликабельна в ленте старого окна: Markdown → perimeter://settings/env). */
+export const SETTINGS_MCP_LINK = 'perimeter://settings/env';
 
 /** Worktree воркера: своя копия рабочей папки на отдельной ветке — воркер может править файлы,
  *  не мешая родителю (его незакоммиченные правки в копию НЕ попадают — честная изоляция от HEAD).
@@ -394,11 +400,17 @@ export async function delegateRun(
   deliverLater();
 
   const who = accountLabel(deps, profile);
-  // серверов (MCP) аккаунтов в v2 — окружение профиля, общего user-scope нет: предупреждать не о чем (в бете — mcpNamesOf)
+  // другой аккаунт: чего у воркера нет из серверов родителя (MCP, user scope — ЭП-5) — сказать явно и со ссылкой на настройку
+  const parentServers = !sameAccount && deps.mcpNamesOf ? deps.mcpNamesOf(caller.profile) : [];
+  const missing = parentServers.filter((n) => !deps.mcpNamesOf!(profile).includes(n));
+  const lack = missing.length > 0
+    ? `У аккаунта ${who} нет серверов родителя: ${missing.join(', ')} — воркер работает без них. Скажи об этом человеку прямо в своём ответе и дай ссылку на настройку, где это включается: [Настройки → MCP, аккаунт «${who}»](${SETTINGS_MCP_LINK}). `
+    : '';
   return {
     content: [{
       type: 'text',
       text: `Воркер «${args.name ?? 'сабагент'}» запущен ${sameAccount ? 'под аккаунтом этой сессии' : `на аккаунте ${who}`}${wt !== null ? ` в своей ветке ${wt.branch}` : ' — вне git: только чтение, команды с спроса'} — сессия ${childId}. `
+        + lack
         + 'Не жди его в этом ходе: продолжай свою работу. С воркером можно говорить напрямую (его сессия в списке). '
         + 'Когда он закончит, результат придёт сюда отдельным сообщением.',
     }],

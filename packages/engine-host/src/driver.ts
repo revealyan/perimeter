@@ -33,6 +33,9 @@
 // code/cancel, token.start/take, models, usage — маршруты хоста обоим уровням (права — rightFor в хабе): реестр
 // data/profiles.json и env-файлы на машине хоста, вход и проверка ключа — процессами Claude Code хоста. Изменилось —
 // event:profiles / event:usage / event:profile.login всем клиентам записью host.broadcast (EngineHost.broadcast).
+// MCP (этап 3.5, ЭП-5; mcpService.ts — копия механики беты wss.ts · cmd:mcp.*): список/добавить/убрать у аккаунта, общий
+// список среды (mcp-shared.json), набор z.ai, каталог, вход OAuth — маршруты хоста обоим уровням (право — admin);
+// изменилось — event:mcp записью host.broadcast. Делегированию сервис отдаёт имена серверов аккаунта (mcpNamesOf).
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -46,6 +49,7 @@ import type { DelegateSettings, HarnessInfo } from '@perimeter/protocol';
 import { delegateSettingsSchema, FEED_QUEUE_TEXT_MAX, TRANSFER_CHUNK_MAX, type EffortLevel, type ExportMeta, type HostPanelEvent, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { createDelegateServerConfig, delegateTool, DELEGATE_ENV, DELEGATE_MODES, DelegatePrefsStore, type DelegateDeps, type DelegateHost, type DelegateProfiles } from './delegate.js';
 import { EngineHost, type CommandContext, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
+import type { McpService } from './mcpService.js';
 import type { ProfileService } from './profileService.js';
 import { findChromium, PanelError, PanelService, type ClientSink, type PanelCmd, type RemoteBrowserManager, type TerminalManager } from './panels/index.js';
 import { Refusal } from './refusal.js';
@@ -145,6 +149,11 @@ export interface SessionDriverOptions {
   delegate?: DelegateOptions;
   /** аккаунты из окна (ЭП-3): cmd:profile.* — реестр, env-файлы, вход, модели, лимиты; нет — команды отвечают UNSUPPORTED (возможность `accounts` не объявляется) */
   accounts?: ProfileService;
+  /**
+   * MCP-серверы аккаунтов (ЭП-5): cmd:mcp.* — user scope Claude Code аккаунтов, общий список, каталог, вход OAuth; нет —
+   * команды отвечают UNSUPPORTED (возможность `mcp` не объявляется), предупреждение делегирования о серверах родителя — нет.
+   */
+  mcp?: McpService;
   /** папка Claude Code (<CLAUDE_CONFIG_DIR>) аккаунта сессии: экспорт читает транскрипт оттуда, импорт пишет туда (по умолчанию — env процесса, иначе ~/.claude) */
   claudeConfigDir?: (profile: string | undefined) => string;
   /**
@@ -241,6 +250,8 @@ export const HARNESS_FEATURE = 'harness';
 export const DELEGATE_FEATURE = 'delegate';
 /** Возможность хоста: управление аккаунтами (ЭП-3) — cmd:profile.* исполняет хост (реестр профилей на машине хоста); пульт по ней показывает раздел «Аккаунты». */
 export const ACCOUNTS_FEATURE = 'accounts';
+/** Возможность хоста: MCP-серверы аккаунтов (ЭП-5) — cmd:mcp.* исполняет хост (mcpService.ts); пульт по ней показывает раздел «MCP». */
+export const MCP_FEATURE = 'mcp';
 
 /** Что драйверу нужно от реестра харнесов (harness/registry.ts): список и один по id, версии по --version (probe). */
 export interface HarnessRegistryLike {
@@ -345,6 +356,8 @@ export class SessionDriver implements EngineDriver {
       ...(this.o.delegate?.waitMs !== undefined ? { waitMs: this.o.delegate.waitMs } : {}),
       ...(this.o.delegate?.watchMs !== undefined ? { watchMs: this.o.delegate.watchMs } : {}),
       ...(this.o.delegate?.version !== undefined ? { version: this.o.delegate.version } : {}),
+      // серверы аккаунтов в user scope (ЭП-5): воркеру на другом аккаунте — предупреждение о недостающих серверах родителя
+      ...(this.o.mcp !== undefined ? { mcpNamesOf: (profile: string | undefined) => this.o.mcp!.names(profile) } : {}),
     };
   }
 
@@ -407,6 +420,7 @@ export class SessionDriver implements EngineDriver {
       ...(this.panels.rbrowser !== undefined && (this.o.rbAvailable ?? (() => findChromium() !== null))() ? [RB_FEATURE] : []),
       ...(this.delegateOn ? [DELEGATE_FEATURE] : []),
       ...(this.o.accounts !== undefined ? [ACCOUNTS_FEATURE] : []),
+      ...(this.o.mcp !== undefined ? [MCP_FEATURE] : []),
     ];
   }
 
@@ -562,6 +576,20 @@ export class SessionDriver implements EngineDriver {
       case 'cmd:profile.usage': {
         if (!this.o.accounts) throw new Refusal('UNSUPPORTED', 'управление аккаунтами на этом сервере не настроено (нет реестра профилей)');
         return this.o.accounts.command(f);
+      }
+      // MCP-серверы аккаунтов (ЭП-5): форма и коды — беты, обоим уровням; сервиса нет — UNSUPPORTED
+      case 'cmd:mcp.list':
+      case 'cmd:mcp.add':
+      case 'cmd:mcp.remove':
+      case 'cmd:mcp.login.start':
+      case 'cmd:mcp.catalog.search':
+      case 'cmd:mcp.shared':
+      case 'cmd:mcp.toggle':
+      case 'cmd:mcp.shared.add':
+      case 'cmd:mcp.shared.remove':
+      case 'cmd:mcp.preset': {
+        if (!this.o.mcp) throw new Refusal('UNSUPPORTED', 'MCP-серверы на этом сервере не настроены (нет управления аккаунтами)');
+        return this.o.mcp.command(f);
       }
       // харнесы (Э3-6): способности и версии бинарников — на месте (--version), harness задан — только он
       case 'cmd:harness.probe': {

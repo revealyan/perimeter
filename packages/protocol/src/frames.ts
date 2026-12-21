@@ -1171,6 +1171,17 @@ export const eventProfileLogin = eventBase.extend({
   error: z.string().optional(),
 });
 
+/**
+ * MCP-серверы изменились (этап 3.5, ЭП-5): добавили, убрали, включили/выключили у аккаунта, общий список, вход
+ * выполнен — всем клиентам, seq 0, мимо ринга. profile — у какого аккаунта (нет — общий список или несколько);
+ * name — какой сервер. Сам список кадр не несёт: клиент перечитывает (cmd:mcp.list / cmd:mcp.shared).
+ */
+export const eventMcp = eventBase.extend({
+  type: z.literal('event:mcp'),
+  profile: z.string().optional(),
+  name: z.string().optional(),
+});
+
 export const eventError = eventBase.extend({
   type: z.literal('event:error'),
   code: z.string(), // RESYNC_NEEDED | INTERNAL | ...
@@ -1349,7 +1360,7 @@ export const EventSchema = z.discriminatedUnion('type', [
   eventTurnResult, eventSubagentStart, eventSubagentMessage, eventSubagentStop, eventError,
   eventTermOutput, eventTermExit, eventProfiles, eventApiRetry, eventContextCompact,
   eventRbFrame, eventRbState, eventRbExit, eventProfileLogin, eventUsage,
-  eventSessionUsage,
+  eventSessionUsage, eventMcp,
 ]);
 export type Event = z.infer<typeof EventSchema>;
 
@@ -1367,7 +1378,7 @@ export const KNOWN_EVENT_TYPES: readonly string[] = [
   'event:error',
   'event:term.output', 'event:term.exit', 'event:profiles', 'event:api.retry', 'event:context.compact',
   'event:rb.frame', 'event:rb.state', 'event:rb.exit', 'event:profile.login', 'event:usage',
-  'event:session.usage',
+  'event:session.usage', 'event:mcp',
 ] as const;
 
 export const KNOWN_CMD_TYPES: readonly string[] = [

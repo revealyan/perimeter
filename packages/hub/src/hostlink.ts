@@ -45,6 +45,18 @@ const RETRY: [number, number] = [100, 3000];
 const COMMAND_TIMEOUT_MS = 30_000;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Команды, где хост ждёт Claude Code (ЭП-5: `claude mcp list` проверяет каждый сервер — до минуты; набор z.ai и
+ * «добавить всем» — по каждому аккаунту), — свои таймауты, как в бете (supervisor/src/wss.ts ждал без посредника).
+ */
+export const SLOW_COMMANDS_MS: Readonly<Record<string, number>> = {
+  'cmd:mcp.list': 120_000, 'cmd:mcp.add': 120_000, 'cmd:mcp.remove': 120_000, 'cmd:mcp.toggle': 120_000,
+  'cmd:mcp.shared': 180_000, 'cmd:mcp.preset': 300_000, 'cmd:mcp.shared.add': 300_000, 'cmd:mcp.shared.remove': 300_000,
+  'cmd:mcp.login.start': 60_000, 'cmd:mcp.catalog.search': 45_000,
+};
+/** Таймаут команды хосту: медленной — свой из таблицы, остальным — общий (commandTimeoutMs, по умолчанию 30 с). */
+export function hostCommandTimeoutMs(type: unknown, base: number): number { return SLOW_COMMANDS_MS[String(type ?? '')] ?? base; }
+
 interface Pending { resolve: (r: ReplyData) => void; timer: NodeJS.Timeout }
 
 export class HostLink {
@@ -96,7 +108,7 @@ export class HostLink {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         resolve({ ok: false, code: HOST_LINK_ERRORS.HOST_TIMEOUT, message: 'хост не ответил на команду' });
-      }, this.o.commandTimeoutMs ?? COMMAND_TIMEOUT_MS);
+      }, hostCommandTimeoutMs(frame['type'], this.o.commandTimeoutMs ?? COMMAND_TIMEOUT_MS));
       this.pending.set(id, { resolve, timer });
       this.ws!.send(JSON.stringify({ v: 1, ts: Date.now(), type: 'hub.command', id, frame, client: client.id }));
     });

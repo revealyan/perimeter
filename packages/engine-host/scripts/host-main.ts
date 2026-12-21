@@ -14,6 +14,8 @@
 //   PERIMETER_WARM_HEAVY_MB   M: легче этого — не кандидат, когда вес известен (по умолчанию 0 — вес не смотрим)
 //   PERIMETER_PROFILES_FILE    реестр профилей аккаунта (по умолчанию data/profiles.json; единая форма protocol/profile.ts); PERIMETER_PROFILES_DIR — их env (data/profiles)
 //   PERIMETER_ACCOUNTS         0 — команды аккаунтов (cmd:profile.*) выключены: возможность `accounts` не объявляется (ЭП-3; по умолчанию включены)
+//   PERIMETER_MCP              0 — команды MCP (cmd:mcp.*) выключены: возможность `mcp` не объявляется (ЭП-5; по умолчанию включены,
+//                              вместе с аккаунтами). Общий список — <данные>/mcp-shared.json (0600)
 //   PERIMETER_TRANSFERS_DIR    файлы ручек переноса сессий (по умолчанию data/transfers; 0700, очищаются на старте и при SIGTERM)
 //   PERIMETER_PROJECTS_ROOT    корень хранилища проектов — где cmd:sys.stats мерит диск без сессии (тот же, что у хаба; по умолчанию ~/projects)
 //   PERIMETER_TASKS            0 — Claude-сессии без списка задач (TaskCreate/TaskUpdate/TaskList/TaskGet в allowedTools, Э3-7b; по умолчанию включено)
@@ -31,6 +33,9 @@
 // data/accounts/<slug>/.claude (симлинки общего из общей папки службы); вход в подписку — процесс Claude Code хоста
 // (PERIMETER_CLAUDE_BIN / пакет SDK / PATH), браузер глушится (BROWSER=true): ссылку открывает пульт кнопкой или вкладкой
 // браузера на сервере (rb); после старта в фоне — вход подписок (auth status) и устаревшие списки auto-моделей.
+// MCP (ЭП-5, паритет с бетой): cmd:mcp.* исполняет хост — user scope Claude Code аккаунтов (`claude mcp add-json/remove/list`,
+// тот же бинарь, что вход), общий список <данные>/mcp-shared.json, набор z.ai, каталог реестра, вход OAuth вкладкой браузера
+// на сервере; изменилось — event:mcp всем клиентам. PERIMETER_MCP=0 — выключено.
 // Терминал (Э3-2): снаряд — оболочка пользователя службы; у службы нет login-окружения, поэтому SHELL берётся из
 // /etc/passwd по uid (нет $SHELL в окружении юнита), PATH — службы из юнита.
 // Удалённый браузер (Э3-3): Chromium на машине хоста — Linux с Xvfb: с окном на виртуальном экране (sites за Cloudflare
@@ -46,7 +51,7 @@ import { fetchProviderModels, fetchZaiUsage, providerAccess } from '../src/index
 import { fetchSupportedModels, fetchUsageApi, ensureHostToken, writeLaunchSettings, type HarnessRuntime, type HarnessRuntimes } from '@perimeter/engine';
 import { scanTakenMessages, sdkFactory, transcriptPath, type TakenMessage } from '@perimeter/engine';
 import {
-  accountLaunchEnv, AcpAgentFile, AcpRuntimes, claudeLaunch, CodexRuntimes, DelegatePrefsStore, FileSeedStore, HarnessRegistry, ProfileEnvs, ProfileService, ProfileStore, RemoteBrowserManager, TerminalManager,
+  accountLaunchEnv, AcpAgentFile, AcpRuntimes, claudeLaunch, CodexRuntimes, DelegatePrefsStore, FileSeedStore, HarnessRegistry, McpService, ProfileEnvs, ProfileService, ProfileStore, RemoteBrowserManager, TerminalManager,
   chromiumLauncher, findChromium, freeBytes, loginShellOf, sessionWeight, startEngineHost, sweepTmpProfiles, usageFromUsageApi,
   type SessionDriver,
 } from '../src/index.js';
@@ -128,6 +133,15 @@ const accounts = env['PERIMETER_ACCOUNTS'] === '0' ? undefined : new ProfileServ
 });
 
 /**
+ * MCP-серверы аккаунтов (ЭП-5): тот же бинарь Claude Code, что вход (PERIMETER_CLAUDE_BIN / пакет SDK / PATH), общий список —
+ * <данные>/mcp-shared.json, каталог — настоящий реестр и команды машины хоста (npx/uvx/docker); вход OAuth — вкладкой браузера
+ * на сервере (как вход в подписку). PERIMETER_MCP=0 или без аккаунтов — выключено (возможность `mcp` не объявляется).
+ */
+const mcp = accounts && env['PERIMETER_MCP'] !== '0' ? new McpService({ accounts, sharedFile: join(dataDir, 'mcp-shared.json'), baseEnv: accountEnv, serviceConfigDir: sharedConfigDir, log: (l) => console.log(l) }) : undefined;
+// новый аккаунт получает общие серверы (и набор z.ai), смена ключа — старый ключ в серверах заменяется (крючки ProfileService)
+if (accounts && mcp) accounts.mcp = mcp;
+
+/**
  * Харнесы codex / ACP (Э3-6): реестр — claude/codex/gemini по переменным PERIMETER_*_BIN плюс свои агенты acp:<id> из
  * harness.json (перечитывается по mtime — правка файла не требует рестарта); рантаймы — по одному процессу на аккаунт:
  * Codex на CODEX_HOME аккаунта (<данные>/codex/<профиль>, папка создаётся), ACP-агенты — с окружением аккаунта.
@@ -197,8 +211,9 @@ const { host, driver, url } = await startEngineHost({
     harnesses, runtimes,
     // лимиты подписки приходят с ответами API в сессиях (rate_limit_event) — аккаунты копят и рассылают (event:usage)
     onRateLimit: (_sid, profile, info) => accounts?.onRateLimit(profile, info),
-    // аккаунты из окна (ЭП-3): cmd:profile.* — маршруты хоста
+    // аккаунты из окна (ЭП-3): cmd:profile.* — маршруты хоста; MCP (ЭП-5): cmd:mcp.*
     ...(accounts !== undefined ? { accounts } : {}),
+    ...(mcp !== undefined ? { mcp } : {}),
     // сабагенты (ЭП-1): настройки — delegate.json, тумблер — PERIMETER_DELEGATE=0 (окружение процесса), инструмент — сразу
     // («запущен», итог — сообщением родителю, как в бете с v0.3.21); PERIMETER_DELEGATE_WAIT=1 — инструмент ждёт первый ход
     delegate: {
@@ -220,6 +235,9 @@ console.log(`[host] харнесы: ${harnesses.list().map((h) => `${h.name}${h.
 console.log(accounts
   ? `[host] аккаунты: реестр ${env['PERIMETER_PROFILES_FILE'] ?? join(dataDir, 'profiles.json')} · профилей ${profiles.views().length} (${profiles.views().map((p) => p.name).join(', ') || 'только аккаунт службы'}) · команды cmd:profile.* включены`
   : '[host] аккаунты: управление из окна выключено (PERIMETER_ACCOUNTS=0)');
+console.log(mcp
+  ? `[host] MCP: команды cmd:mcp.* включены · общий список ${join(dataDir, 'mcp-shared.json')}`
+  : `[host] MCP: управление из окна выключено (${accounts ? 'PERIMETER_MCP=0' : 'нет управления аккаунтами'})`);
 // auto-список моделей старше суток — спросим заново (в фоне); вход аккаунтов-подписок («не вошёл · Войти» в настройках) — тоже
 const MODELS_MAX_AGE_MS = 24 * 60 * 60_000;
 if (accounts) {

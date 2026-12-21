@@ -20,6 +20,9 @@
 // login.start/code/cancel, token.start/take, models, usage — методами источника (права — по таблице протокола: чтение
 // моделей и лимитов — read, остальное — admin); лимиты — cmd:profile.usage и event:usage; ходы входа — event:profile.login
 // по loginId (диалог «Подписка Claude» ждёт их через loginOf). Ключ уходит только в кадре команды — в состоянии не остаётся.
+// MCP (этап 3.5, ЭП-5): общий список среды — cmd:mcp.shared (check — статусы, до минуты; без проверки известные статусы
+// не затираются) и event:mcp (перечитать); команды add/remove/toggle/shared.add/shared.remove/preset/catalog.search/login.start —
+// методами источника; значения заголовков и переменных — только в кадре, в состоянии не остаются.
 // Лента (Э3-5, принцип «лента не тормозит»): элементы сессии — неизменяемые (дельта — новый объект элемента), по
 // порядку рождения с индексом по id; feed(sessionId) — записи пульта из кэша, пока версия ленты (feedStamp) не
 // изменилась — та же ссылка массива,React не перерисовывает соседние блоки; записи кэшируются по экземпляру элемента
@@ -29,6 +32,8 @@
 import { delegateSettingsSchema, deviceListDataSchema, devicePairDataSchema, rbInputSchema, type DelegateSettings, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type FeedItemOf, type ProjectInfoFrame, type QueuedMessageV2, type RbInput, type SearchData, type SearchKind as HubSearchKind, type SessionSummaryV2, type UsageInfo } from '@perimeter/protocol';
 import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, ProfileInfo, ServerInfo, HarnessInfo } from '../lib/client';
 import { ACCOUNTS_FEATURE, parseKeyCheck, parseLoginEvent, parseProfileList, parseProfileOf, parseUsage, parseUsageData, type AddDraft, type KeyCheck, type KeyDraft, type LoginEvent, type ProfilePatch } from '../lib/accounts';
+import { MCP_FEATURE, parseMcpCatalog, parseMcpPreset, parseMcpServers, parseMcpShared, parseResults, type McpCatalogEntry, type McpConfig, type McpServer, type McpShared, type McpSharedResult } from '../lib/mcp';
+import { keepKnownStatuses } from '../lib/mcpStatus';
 import type { TransferSide } from '../lib/transfer';
 import type { DiffLine, Env, FeedDelegate, FeedItem as ConsoleItem, FeedPermission, FeedStep, FeedSteps, FeedText, FeedWorkerResult, SessionRow, SessionState as RowState } from './types';
 import { parseProject, parseProjects, parseStorage, type CreateData, type CreateQuery, type InspectData, type InspectQuery, type ScanData, type StorageInfo } from '../lib/projects';
@@ -390,6 +395,9 @@ export class LiveSource {
   private readonly usageNotes = new Map<string, string>();
   /** ходы входа (event:profile.login): последнее событие по loginId — его ждёт диалог «Подписка Claude» (loginOf) */
   private readonly loginMap = new Map<string, LoginEvent>();
+  /** MCP (ЭП-5): общий список среды (cmd:mcp.shared); null — раздел ещё не открывали. Версия растёт на каждый список и event:mcp */
+  private mcpState: McpShared | null = null;
+  private mcpVersion = 0;
   private projectList: ProjectInfoFrame[] = [];
   /** харнесы сервера после cmd:harness.probe (Э3-6); null — только из ack */
   private harnessList: readonly HarnessInfo[] | null = null;
@@ -476,6 +484,12 @@ export class LiveSource {
   usageNoteOf(profile: string): string | undefined { return this.usageNotes.get(profile); }
   /** Последнее событие хода входа (event:profile.login) по loginId — та же ссылка, пока нового не было. */
   loginOf(loginId: string): LoginEvent | undefined { return this.loginMap.get(loginId); }
+  /** Хост управляет MCP-серверами аккаунтов (ЭП-5: возможность `mcp` в ack): раздел «MCP». */
+  get canMcp(): boolean { return this.features.includes(MCP_FEATURE); }
+  /** Общий список MCP (cmd:mcp.shared): та же ссылка, пока не менялся; null — ещё не читали. */
+  get mcp(): McpShared | null { return this.mcpState; }
+  /** Версия MCP-состояния: растёт на каждый список и на event:mcp — раздел перерисовывается по ней. */
+  get mcpStamp(): number { return this.mcpVersion; }
   /** Поколение соединения (растёт на каждом переподключении): подписки терминалов после обрыва — заново (attach). */
   get connGeneration(): number { return this.client.state?.generation ?? 0; }
 
@@ -871,6 +885,69 @@ export class LiveSource {
     return d;
   }
 
+  /* ─── MCP (ЭП-5: cmd:mcp.* — исполняет хост; право admin по таблице протокола; секреты — только в кадре) ─── */
+
+  /**
+   * Общий список среды (cmd:mcp.shared): check — статусы (`claude mcp list` у каждой цели, до минуты); без проверки
+   * статусы «unknown» — известные не затираем (иначе список моргает после каждого действия). Читается при входе в раздел,
+   * после действий и по event:mcp (здесь или из другого окна).
+   */
+  async loadMcp(check = false): Promise<McpShared> {
+    const r = await this.client.cmd({ type: 'cmd:mcp.shared', ...(check ? { check: true } : {}) }, { timeoutMs: check ? 190_000 : 40_000 });
+    const next = parseMcpShared(r['data']);
+    this.mcpState = check ? next : keepKnownStatuses(this.mcpState, next);
+    this.mcpVersion++;
+    this.notify();
+    return this.mcpState;
+  }
+  /** Серверы аккаунта со статусами (cmd:mcp.list → { servers }): `claude mcp list` проверяет каждый — до минуты. */
+  async mcpListOf(profile: string): Promise<McpServer[]> {
+    return parseMcpServers((await this.client.cmd({ type: 'cmd:mcp.list', profile }, { timeoutMs: 130_000 }))['data']);
+  }
+  /** Добавить сервер аккаунту (cmd:mcp.add → { servers }): значения заголовков и переменных уходят только в кадре. */
+  async mcpAdd(profile: string, name: string, config: McpConfig): Promise<McpServer[]> {
+    return parseMcpServers((await this.client.cmd({ type: 'cmd:mcp.add', profile, name, config }, { timeoutMs: 130_000 }))['data']);
+  }
+  /** Убрать сервер у аккаунта (cmd:mcp.remove → { servers }). */
+  async mcpRemove(profile: string, name: string): Promise<McpServer[]> {
+    return parseMcpServers((await this.client.cmd({ type: 'cmd:mcp.remove', profile, name }, { timeoutMs: 130_000 }))['data']);
+  }
+  /** Включить/выключить общий сервер у аккаунта (cmd:mcp.toggle): копия остаётся, у аккаунта — из неё; список — заново без проверки. */
+  async mcpToggle(profile: string, name: string, on: boolean): Promise<void> {
+    await this.client.cmd({ type: 'cmd:mcp.toggle', profile, name, on }, { timeoutMs: 130_000 });
+    void this.loadMcp(false).catch(() => undefined);
+  }
+  /** Добавить сервер всем аккаунтам (или перечисленным) и в общий список (cmd:mcp.shared.add → { results }). */
+  async mcpSharedAdd(name: string, config: McpConfig, profiles?: string[]): Promise<McpSharedResult[]> {
+    const r = await this.client.cmd({ type: 'cmd:mcp.shared.add', name, config, ...(profiles ? { profiles } : {}) }, { timeoutMs: 310_000 });
+    void this.loadMcp(false).catch(() => undefined);
+    return parseResults((r['data'] as { results?: unknown } | undefined)?.['results'] ?? r['data']);
+  }
+  /** Удалить сервер у всех аккаунтов и из общего списка (cmd:mcp.shared.remove → { results }). */
+  async mcpSharedRemove(name: string): Promise<McpSharedResult[]> {
+    const r = await this.client.cmd({ type: 'cmd:mcp.shared.remove', name }, { timeoutMs: 310_000 });
+    void this.loadMcp(false).catch(() => undefined);
+    return parseResults((r['data'] as { results?: unknown } | undefined)?.['results'] ?? r['data']);
+  }
+  /** Стандартный набор z.ai всем аккаунтам — недостающие (cmd:mcp.preset → { added, results }). */
+  async mcpPreset(): Promise<{ added: string[]; results: Record<string, McpSharedResult[]> }> {
+    const r = await this.client.cmd({ type: 'cmd:mcp.preset', preset: 'zai' }, { timeoutMs: 310_000 });
+    void this.loadMcp(false).catch(() => undefined);
+    return parseMcpPreset(r['data']);
+  }
+  /** Поиск в каталоге MCP (cmd:mcp.catalog.search → { entries, skipped }): официальный реестр, до 30 записей. */
+  async mcpCatalogSearch(query: string): Promise<{ entries: McpCatalogEntry[]; skipped: number }> {
+    return parseMcpCatalog((await this.client.cmd({ type: 'cmd:mcp.catalog.search', query }, { timeoutMs: 50_000 }))['data']);
+  }
+  /** Вход OAuth в MCP-сервер на сервере (cmd:mcp.login.start → { loginId, url?, rbId? }): вкладка браузера на сервере, ход — loginOf. */
+  async mcpLoginStart(profile: string, name: string): Promise<{ loginId: string; url?: string; rbId?: string }> {
+    const r = await this.client.cmd({ type: 'cmd:mcp.login.start', profile, name, width: 1100, height: 720 }, { timeoutMs: 70_000 });
+    const d = r['data'] as { loginId?: unknown; url?: unknown; rbId?: unknown } | undefined;
+    const loginId = typeof d?.loginId === 'string' ? d.loginId : '';
+    if (!loginId) throw new Error('хост не начал вход');
+    return { loginId, ...(typeof d?.url === 'string' ? { url: d.url } : {}), ...(typeof d?.rbId === 'string' ? { rbId: d.rbId } : {}) };
+  }
+
   /** Каждый кадр сервера (не ответ) из транспорта — сюда. */
   ingest(f: ClientFrame): void {
     const type = String(f['type']);
@@ -1021,6 +1098,12 @@ export class LiveSource {
         const ev = parseLoginEvent(f);
         if (!ev) return;
         this.loginMap.set(ev.loginId, ev);
+        break;
+      }
+      // MCP изменились (здесь или из другого окна): список — заново без проверки (по файлам, быстро), статусы — известные
+      case 'event:mcp': {
+        this.mcpVersion++;
+        if (this.mcpState !== null) void this.loadMcp(false).catch(() => undefined);
         break;
       }
       case 'event:projects':

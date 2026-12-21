@@ -650,3 +650,63 @@ html[data-wall="flat"] .win{background:var(--wall)}
 .phone .rowc .pbars .bar .l{font-size:12px}
 .rowc .bar .tr.err i{background:linear-gradient(90deg,#ff453a,var(--err))}
 .phone .accounts .rowc[data-kind="default"]{opacity:.85}
+/* MCP (ЭП-5): раздел «MCP» — карточка серверов аккаунта, строки с переключателями, общие серверы, набор z.ai, диалог добавления */
+.mcp .warn-text{color:var(--warn);font-size:13.5px;line-height:1.4;margin-top:6px}
+.mcp-list{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.mcp-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;column-gap:12px;row-gap:4px;padding:10px 12px;border-radius:14px;border:1px solid var(--line);background:linear-gradient(180deg,var(--card-a),var(--card-b))}
+.mcp-row>.st{flex:none;white-space:nowrap;font-size:13px}
+.mcp-row>.st.dim{color:var(--dim)}
+.mcp-main{grid-column:2;min-width:0;display:flex;flex-direction:column;gap:2px}
+.mcp-main b{font-size:14.5px}
+.mcp-tr{font-size:12.5px;margin-left:6px}
+.mcp-st{margin-left:8px;font-size:12.5px;padding:1px 8px;border-radius:999px;border:1px solid var(--line)}
+.mcp-st.tone-ok{color:var(--ok)} .mcp-st.tone-warn{color:var(--warn)} .mcp-st.tone-err{color:var(--err)} .mcp-st.tone-dim{color:var(--dim)}
+.mcp-keytag{display:inline-flex;align-items:center;gap:4px;margin-left:8px;padding:1px 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:12px}
+.mcp-target{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.mcp-row>.btn{grid-column:3;grid-row:1;justify-self:end}
+.mcp-row>.sw{grid-column:3;grid-row:1;justify-self:end;margin-top:0}
+.mcp-row>[data-live="mcp-switch-ro"]{grid-column:3;grid-row:1;justify-self:end}
+.mcp-row>.st:first-child{grid-column:1;grid-row:1}
+.mcp-account .mcp-row{background:var(--surface)}
+.mcp-accts{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.mcp-acct{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--raised);color:var(--fg2);font:inherit;font-size:13px;cursor:default}
+button.mcp-acct{cursor:pointer}
+.mcp-acct.on{border-color:var(--accent);background:var(--accent-soft);color:var(--fg)}
+.mcp-acct .st{font-size:12px}
+.mcp-preset{display:flex;align-items:center;gap:10px;margin-top:14px;padding:10px 12px;border-radius:14px;border:1px solid var(--line);background:linear-gradient(180deg,var(--card-a),var(--card-b));font-size:13.5px;color:var(--fg2);line-height:1.45}
+.mcp-preset .sp{flex:1}
+.mcp-shared-row .mcp-row>.btn{grid-row:1 / 3}
+.mcp-search{display:flex;align-items:center;gap:8px;margin-top:12px;padding:0 12px;height:40px;border-radius:12px;border:1px solid var(--lineS);background:var(--surface)}
+.mcp-search input{flex:1;min-width:0;border:0;background:none;color:var(--fg);font:14px var(--sans);outline:none}
+.mcp-cat{margin-top:4px}
+.mcp-cat-list{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.mcp-cat-list.stale{opacity:.6}
+.mcp-cat-row{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:14px;border:1px solid var(--line);background:var(--surface);color:var(--fg);font:inherit;text-align:left;cursor:pointer}
+.mcp-cat-row:hover{background:var(--hover)}
+.mcp-cat-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mcp-pub{font-size:12.5px}
+.mcp-badge{padding:1px 8px;border-radius:999px;border:1px solid var(--line);font-size:12px;color:var(--fg2)}
+.mcp-badge.remote{border-color:var(--accent);color:var(--accent)}
+.mcp-badge.warn{border-color:rgba(255,159,10,.5);color:var(--warn)}
+.mcp-cat-desc{font-size:13px;color:var(--dim);line-height:1.4}
+.mcp-cat-title{display:flex;align-items:flex-start;gap:10px;margin-top:12px}
+.mcp-cat-title .btn.ic{flex:none}
+.mcp-main .aa-hint{margin-top:2px}
+.mcp-variants .aa-chip:disabled{opacity:.5;cursor:default}
+.mcp-val{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.mcp-val input{flex:1;min-width:160px;height:40px;padding:0 12px;border-radius:12px;border:1px solid var(--lineS);background:var(--surface);color:var(--fg);font:14px var(--mono);outline:none}
+.mcp-val input:focus{border-color:var(--accent)}
+.mcp-val .btn.ic{width:32px;height:32px;padding:0}
+.mcp-kv{display:flex;flex-direction:column;gap:8px}
+.mcp-kv-row{display:grid;grid-template-columns:160px minmax(0,1fr) 32px;align-items:center;gap:8px}
+.mcp-kv-name{height:40px;padding:0 12px;border-radius:12px;border:1px solid var(--lineS);background:var(--surface);color:var(--fg);font:13.5px var(--mono);outline:none}
+.mcp-draft .seg{flex-wrap:wrap}
+.mcp-draft-card{margin-top:12px;padding:12px;border-radius:14px;border:1px solid var(--line);background:var(--surface)}
+.mcp-preview{display:flex;flex-direction:column;gap:4px;margin-top:12px;padding:10px 12px;border-radius:12px;background:var(--code);border:1px solid var(--line);font-size:13px}
+.mcp-preview code{font-size:12.5px;overflow-wrap:anywhere;color:var(--fg2)}
+.mcp-warn{display:flex;align-items:center;gap:6px;margin-top:6px}
+.modal.aa.mcp-dlg{width:640px;max-width:calc(100vw - 48px);max-height:calc(100vh - 48px);overflow:auto}
+.modal.aa.mcp-dlg textarea.aa-area{width:100%;margin-top:8px;padding:10px 12px;border-radius:12px;border:1px solid var(--lineS);background:var(--surface);color:var(--fg);font:12.5px var(--mono);outline:none;resize:vertical;line-height:1.45}
+.modal.aa.mcp-dlg select{height:40px;padding:0 12px;border-radius:12px;border:1px solid var(--lineS);background:var(--surface);color:var(--fg);font:14px var(--sans)}
+.mcp-login-btn{margin-left:4px}
+.phone .mcp .rowc .note{overflow-wrap:anywhere}

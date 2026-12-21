@@ -18,7 +18,7 @@ export {
   DeviceRegistry, FileDeviceStore, MemoryDeviceStore, Pairing, deviceRecordSchema, DEVICE_SEEN_EVERY_MS, PAIR_PENDING_MAX,
   type DeviceRecord, type DeviceStore, type DeviceView, type PairTicket, type PairingOptions, type PairJoinResult, type PairConfirmResult,
 } from './devices.js';
-export { HostLink, HostRegistry, startHub, type HostLinkOptions, type HubWithHostOptions, type HubWithHost } from './hostlink.js';
+export { HostLink, HostRegistry, startHub, hostCommandTimeoutMs, SLOW_COMMANDS_MS, type HostLinkOptions, type HubWithHostOptions, type HubWithHost } from './hostlink.js';
 export { AccountStore, loadModelsFile, loadProfilesFile, parseModels, parseProfiles, type AccountModels, type AccountProfile, type AccountView } from './models.js';
 export {
   ProjectStore, defaultProjectsRoot,

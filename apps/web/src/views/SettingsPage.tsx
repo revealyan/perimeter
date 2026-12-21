@@ -13,9 +13,10 @@ import { General } from './settings/General';
 import { Layer } from './settings/Layer';
 import { Projects } from './settings/Projects';
 import { Agents } from './settings/Agents';
+import { Mcp } from './settings/Mcp';
 
 const PAGES: Record<SectionId, () => JSX.Element> = {
-  general: General, appearance: Appearance, accounts: Accounts, envs: Envs, status: StatusSection, voice: Voice, archive: Archive, access: Access, layer: Layer, projects: Projects, agents: Agents,
+  general: General, appearance: Appearance, accounts: Accounts, envs: Envs, status: StatusSection, voice: Voice, archive: Archive, access: Access, layer: Layer, projects: Projects, agents: Agents, mcp: Mcp,
 };
 
 export function SettingsPage({ section }: { section: SectionId }) {

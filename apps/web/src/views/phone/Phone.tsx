@@ -380,7 +380,7 @@ function PLiveSearch({ onOpen }: { onOpen: (id: string, jump?: ItemJump | null) 
 /** Настройки на телефоне: список разделов → раздел; разделом управляет «Ещё» (ссылка «Проекты» из новой сессии открывает его сразу). */
 function PSettings({ section, setSection }: { section: SectionId | null; setSection: (s: SectionId | null) => void }) {
   const c = useConsole();
-  const sections = visibleSections(c.live, { delegate: c.source?.canDelegate ?? false, accounts: c.source?.canAccounts ?? false });
+  const sections = visibleSections(c.live, { delegate: c.source?.canDelegate ?? false, accounts: c.source?.canAccounts ?? false, mcp: c.source?.canMcp ?? false });
   if (!section) {
     return (
       <>

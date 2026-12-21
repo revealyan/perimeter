@@ -1339,3 +1339,125 @@ describe('аккаунты (ЭП-4): список с полными сведен
     expect(changes).toEqual([{ rows: false, feeds: [] }]);
   });
 });
+
+describe('MCP (ЭП-5): общий список cmd:mcp.shared, команды cmd:mcp.*, event:mcp, ход входа OAuth', () => {
+  const ROW = { name: 'gh', transport: 'http', target: 'https://api.githubcopilot.com/mcp/', headerNames: ['Authorization'], accountKey: false, stored: true, on: { default: { status: 'connected', statusText: 'Connected' }, zai: { status: 'needs-auth', statusText: 'Needs authentication' } } };
+  const SHARED = { targets: [{ id: 'default', profiles: ['default'] }, { id: 'zai', profiles: ['zai'] }], servers: [ROW], other: [{ name: 'plugin', transport: 'sse', target: 'https://p/mcp', targets: ['zai'] }], presets: [{ id: 'zai', missing: ['zread'] }] };
+  /** Хаб с хостом MCP: ответы по типу команды (replies), отказы — throw; таймауты команд — записываются. */
+  function hub(o: { features?: string[]; replies?: Record<string, unknown | ((f: ClientFrame) => unknown)>; fail?: Record<string, Error> } = {}) {
+    const sent: ClientFrame[] = [];
+    const timeouts: number[] = [];
+    const client = {
+      cmd: async (f: ClientFrame, opt?: { timeoutMs?: number }) => {
+        sent.push(f);
+        if (opt?.timeoutMs !== undefined) timeouts.push(opt.timeoutMs);
+        const t = String(f['type']);
+        if (o.fail?.[t]) throw o.fail[t];
+        if (o.replies && t in o.replies) { const r = o.replies[t]; return { ok: true, data: typeof r === 'function' ? r(f) : r }; }
+        if (t === 'cmd:session.list') return { ok: true, data: { sessions: [] } };
+        return { ok: true, data: {} };
+      },
+      subscribe: async () => ({ ok: true }), unsubscribe: async () => ({ ok: true }), lastSeq: () => -1,
+      features: o.features ?? ['subscribe', 'accounts', 'mcp'], profiles: [{ name: 'zai', displayName: 'z.ai · GLM' }],
+    };
+    const source = new LiveSource(client as never, { env: 'vps' });
+    return { source, sent, timeouts };
+  }
+
+  it('canMcp — по возможности mcp в ack; loadMcp: cmd:mcp.shared → список (та же ссылка до изменения), версия растёт; без проверки известные статусы не затираются, с проверкой — новые', async () => {
+    // как хост: без проверки статусы «unknown», с проверкой — настоящие (у default — не подключается)
+    const f = hub({ replies: { 'cmd:mcp.shared': (fr: ClientFrame) => (fr['check'] === true ? { ...SHARED, servers: [{ ...ROW, on: { default: { status: 'failed', statusText: 'ECONNREFUSED' }, zai: { status: 'unknown', statusText: 'не проверялся' } } }] } : { ...SHARED, servers: [{ ...ROW, on: { default: { status: 'unknown', statusText: 'не проверялся' }, zai: { status: 'unknown', statusText: 'не проверялся' } } }] }) } });
+    expect(f.source.canMcp).toBe(true);
+    expect(f.source.mcp).toBeNull();
+    const v0 = f.source.mcpStamp;
+    const first = await f.source.loadMcp(false);
+    expect(first).toEqual({ ...SHARED, servers: [{ ...ROW, on: { default: { status: 'unknown', statusText: 'не проверялся' }, zai: { status: 'unknown', statusText: 'не проверялся' } } }] });
+    expect(f.source.mcp).toBe(first);
+    expect(f.source.mcpStamp).toBe(v0 + 1);
+    expect(f.sent).toEqual([{ type: 'cmd:mcp.shared' }]);
+    expect(f.timeouts).toEqual([40_000]);
+    // с проверкой: статусы новые (fail у default), версия выросла
+    const second = await f.source.loadMcp(true);
+    expect(second.servers[0]!.on.default).toEqual({ status: 'failed', statusText: 'ECONNREFUSED' });
+    expect(f.source.mcpStamp).toBe(v0 + 2);
+    expect(f.sent[1]).toEqual({ type: 'cmd:mcp.shared', check: true });
+    expect(f.timeouts[1]).toBe(190_000);
+    // быстрый ответ после проверки: «unknown» не затирает известный failed
+    const third = await f.source.loadMcp(false);
+    expect(third.servers[0]!.on.default).toEqual({ status: 'failed', statusText: 'ECONNREFUSED' });
+    expect(hub({ features: ['subscribe'] }).source.canMcp).toBe(false);
+  });
+
+  it('команды: add/remove/list аккаунту, toggle, shared.add/remove, preset, каталог, login.start — кадры и таймауты как в бете; секрет — только в кадре; toggle/shared.* перечитывают список', async () => {
+    let shared = SHARED;
+    const listed = { servers: [{ name: 'gh', transport: 'http', target: 'x', status: 'connected', statusText: 'Connected', scope: 'user', headerNames: ['Authorization'] }] };
+    const f = hub({ replies: {
+      'cmd:mcp.shared': () => shared,
+      'cmd:mcp.list': listed, 'cmd:mcp.add': listed, 'cmd:mcp.remove': listed,
+      'cmd:mcp.catalog.search': { entries: [{ id: 'com.notion/mcp', title: 'Notion', description: '', version: '', publisher: 'notion.com', suggestedName: 'notion', variants: [] }], skipped: 1 },
+      'cmd:mcp.preset': { added: ['zread'], results: { zread: [{ profile: 'zai', ok: true }] } },
+      'cmd:mcp.shared.add': { results: [{ profile: 'zai', ok: true }, { profile: 'default', ok: false, error: 'уже есть' }] },
+      'cmd:mcp.shared.remove': { results: [{ profile: 'zai', ok: true }, { profile: 'default', ok: false, error: 'уже есть' }] },
+      'cmd:mcp.login.start': { loginId: 'l1', url: 'https://mcp.example.com/authorize', rbId: 'rb1' },
+    } });
+    const secret = { type: 'http' as const, url: 'https://api.githubcopilot.com/mcp/', headers: { Authorization: 'Bearer GH-SECRET-1' } };
+    expect(await f.source.mcpAdd('zai', 'gh', secret)).toEqual([{ name: 'gh', transport: 'http', target: 'x', status: 'connected', statusText: 'Connected', scope: 'user', headerNames: ['Authorization'] }]);
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:mcp.add', profile: 'zai', name: 'gh', config: secret });
+    expect(f.timeouts.at(-1)).toBe(130_000);
+    expect((await f.source.mcpRemove('zai', 'gh'))).toHaveLength(1);
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:mcp.remove', profile: 'zai', name: 'gh' });
+    await f.source.mcpListOf('default');
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:mcp.list', profile: 'default' });
+    // секрет в состоянии источника не остался
+    expect(JSON.stringify(f.source.mcp)).not.toContain('GH-SECRET-1');
+    // toggle → команда и перечитание без проверки
+    await f.source.mcpToggle('zai', 'gh', false);
+    expect(f.sent.slice(-2)).toEqual([{ type: 'cmd:mcp.toggle', profile: 'zai', name: 'gh', on: false }, { type: 'cmd:mcp.shared' }]);
+    expect(await f.source.mcpSharedAdd('zread', secret, ['zai'])).toEqual([{ profile: 'zai', ok: true }, { profile: 'default', ok: false, error: 'уже есть' }]);
+    expect(f.sent.slice(-2)).toEqual([{ type: 'cmd:mcp.shared.add', name: 'zread', config: secret, profiles: ['zai'] }, { type: 'cmd:mcp.shared' }]);
+    expect(await f.source.mcpSharedRemove('gh')).toEqual([{ profile: 'zai', ok: true }, { profile: 'default', ok: false, error: 'уже есть' }]);
+    expect(f.sent.slice(-2)).toEqual([{ type: 'cmd:mcp.shared.remove', name: 'gh' }, { type: 'cmd:mcp.shared' }]);
+    expect(await f.source.mcpPreset()).toEqual({ added: ['zread'], results: { zread: [{ profile: 'zai', ok: true }] } });
+    expect(f.sent.slice(-2)).toEqual([{ type: 'cmd:mcp.preset', preset: 'zai' }, { type: 'cmd:mcp.shared' }]);
+    expect(f.timeouts.at(-2)).toBe(310_000);
+    expect((await f.source.mcpCatalogSearch('notion')).entries[0]!.id).toBe('com.notion/mcp');
+    expect(f.timeouts.at(-1)).toBe(50_000);
+    expect(await f.source.mcpLoginStart('zai', 'notion')).toEqual({ loginId: 'l1', url: 'https://mcp.example.com/authorize', rbId: 'rb1' });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:mcp.login.start', profile: 'zai', name: 'notion', width: 1100, height: 720 });
+    expect(f.timeouts.at(-1)).toBe(70_000);
+    // отказ хоста — словами; хост не вернул loginId — ошибка
+    const g = hub({ fail: { 'cmd:mcp.add': new ClientError('MCP_FAILED', 'MCP_FAILED: адрес не похож на URL') }, replies: { 'cmd:mcp.login.start': {} } });
+    await expect(g.source.mcpAdd('zai', 'x', secret)).rejects.toMatchObject({ code: 'MCP_FAILED' });
+    await expect(g.source.mcpLoginStart('zai', 'x')).rejects.toThrow(/не начал вход/);
+    // список менялся (другой список) — новая ссылка
+    shared = { ...SHARED, servers: [] };
+    const before = f.source.mcp;
+    const after = await f.source.loadMcp(false);
+    expect(after).not.toBe(before);
+    expect(f.source.mcp!.servers).toEqual([]);
+  });
+
+  it('event:mcp: версия растёт и список перечитывается без проверки, если его уже читали; до первого чтения — только версия', async () => {
+    const f = hub({ replies: { 'cmd:mcp.shared': () => SHARED } });
+    const v0 = f.source.mcpStamp;
+    f.source.ingest({ type: 'event:mcp', profile: 'zai', name: 'gh' });
+    expect(f.source.mcpStamp).toBe(v0 + 1);
+    expect(f.sent.filter((x) => x['type'] === 'cmd:mcp.shared')).toHaveLength(0);
+    await f.source.loadMcp(false);
+    const v1 = f.source.mcpStamp;
+    f.source.ingest({ type: 'event:mcp' });
+    expect(f.source.mcpStamp).toBe(v1 + 1);
+    await new Promise<void>((r) => setTimeout(r, 5));
+    expect(f.sent.filter((x) => x['type'] === 'cmd:mcp.shared')).toHaveLength(2);
+  });
+
+  it('ход входа OAuth — те же кадры event:profile.login по loginId (loginOf)', async () => {
+    const f = hub();
+    f.source.ingest({ type: 'event:profile.login', loginId: 'l1', state: 'starting' });
+    expect(f.source.loginOf('l1')).toMatchObject({ loginId: 'l1', state: 'starting' });
+    f.source.ingest({ type: 'event:profile.login', loginId: 'l1', state: 'waiting', url: 'https://mcp.example.com/authorize', rbId: 'rb1' });
+    expect(f.source.loginOf('l1')).toEqual({ loginId: 'l1', state: 'waiting', url: 'https://mcp.example.com/authorize', rbId: 'rb1' });
+    await f.source.loginCode('l1', 'http://localhost:5555/callback?code=good&state=m1');
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.login.code', loginId: 'l1', code: 'http://localhost:5555/callback?code=good&state=m1' });
+  });
+});

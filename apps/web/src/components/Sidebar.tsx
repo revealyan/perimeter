@@ -45,8 +45,8 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
   // переехавшие на другой сервер — архивной группой внизу (живой режим; в подставных таких нет)
   const archived = c.live ? archivedSessions(c.sessions, c.filter) : [];
   const n = envCounts(c.sessions);
-  // разделы «Субагенты» (ЭП-2) и «Аккаунты и модели» (ЭП-4) — только когда хост объявил возможность
-  const sections = visibleSections(c.live, { delegate: c.source?.canDelegate ?? false, accounts: c.source?.canAccounts ?? false });
+  // разделы «Субагенты» (ЭП-2), «Аккаунты и модели» (ЭП-4) и «MCP» (ЭП-5) — только когда хост объявил возможность
+  const sections = visibleSections(c.live, { delegate: c.source?.canDelegate ?? false, accounts: c.source?.canAccounts ?? false, mcp: c.source?.canMcp ?? false });
   const taskCount = c.tasks.reduce((sum, col) => sum + col.tasks.length, 0);
   const profiles = c.source?.profiles ?? [];
 

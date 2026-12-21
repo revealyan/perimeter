@@ -3,7 +3,7 @@
 Половина supervisor'а v2, которая держит движки сессий. Хаб (`packages/hub`: сеть, реестр, журнал) — другой
 процесс: обновление и падение хаба сессий не обрывают (`docs/design/v2/scope-v1.md` §2).
 
-**Состояние — срез 1, шаги 4–7 (12.12), этап 2 Э2-6 (18.12), этап 3 Э3-1 (18.12), Э3-2 терминал (19.12), ЭП-3 аккаунты (21.12):** в хосте настоящий движок — `SessionDriver`
+**Состояние — срез 1, шаги 4–7 (12.12), этап 2 Э2-6 (18.12), этап 3 Э3-1 (18.12), Э3-2 терминал (19.12), ЭП-3 аккаунты (21.12), ЭП-5 MCP (21.12):** в хосте настоящий движок — `SessionDriver`
 держит по `SessionEngine` (`@perimeter/engine`) на сессию и исполняет команды клиентов; проверено на настоящем Claude Code
 через подставной шлюз (`scripts/e2e-driver.ts`). Реестр хоста — на диске (`FileSeedStore`): после рестарта хоста сессии
 возвращаются остывшими и возрождаются по `claudeSessionId`. Хост и хаб умеют идти отдельными процессами
@@ -468,9 +468,50 @@ CLI кладёт в запрос оба заголовка и шлёт на ад
   SIGTERM — вышел сам (13 проверок). `e2e-delegate.ts` по-прежнему зелёный.
 - **Чего нет из беты**: синтетического аккаунта «По умолчанию» в списке (аккаунт службы — без записи; войти в него — `login.start`
   без profile в общую папку службы — создаёт новый аккаунт с записью, как в бете); полей `long`/`custom`/`compact`/`defaultEffort`/
-  `autoMode*`/`effortFallback`/`usage` в записи (правки из старого окна игнорируются); MCP-команд аккаунта (`cmd:mcp.*`) — не в этом
-  этапе; `keyHint`/`auth` в hello хаба (хаб env не читает — полные сведения в ack и `event:profiles` от хоста); тёплых процессов
+  `autoMode*`/`effortFallback`/`usage` в записи (правки из старого окна игнорируются); MCP-команд аккаунта (`cmd:mcp.*`) — ЭП-5,
+  сделано (раздел ниже); `keyHint`/`auth` в hello хаба (хаб env не читает — полные сведения в ack и `event:profiles` от хоста); тёплых процессов
   (`pool.reset`) — их в v2 нет.
+
+## MCP-серверы аккаунтов — паритет с бетой (этап 3.5, ЭП-5; `mcp.ts`, `mcpShared.ts`, `mcpCatalog.ts`, `mcpService.ts`)
+
+Копии беты `supervisor/src/{mcp,mcpShared,mcpCatalog}.ts` (user scope Claude Code: `claude mcp add-json -s user` / `remove` / `list`,
+общий список с копией и шаблоном ключа `{{account-key}}`, каталог официального реестра) и поверх них `McpService` — то, что в бете
+было обработчиками `wss.ts`: команды `cmd:mcp.*` (маршруты `SessionDriver.exec`, обоим уровням, право `admin` по таблице
+протокола; хост объявляет возможность `mcp`; `PERIMETER_MCP=0` или без аккаунтов — команды отвечают `UNSUPPORTED`).
+Аккаунты v2: «default» — аккаунт службы (папка — `CLAUDE_CONFIG_DIR` процесса хоста, иначе `~/.claude.json`; окружение — env
+процесса + блок env из settings.json общей папки), записи реестра — env-файл (со своей `CLAUDE_CONFIG_DIR` — своя цель, без неё —
+цель службы; подписка без входа — не цель, `all` — и она). Цели группируются по файлу настроек, как в бете.
+
+| команда | ответ | коды |
+|---|---|---|
+| `cmd:mcp.list { profile }` | `{ servers: [{ name, transport, target, status, statusText, scope, headerNames?, envNames? }] }` — `claude mcp list` проверяет каждый сервер (до минуты); секреты клиенту не уходят — только имена | `UNKNOWN_PROFILE`, `MCP_FAILED` |
+| `cmd:mcp.add { profile, name, config }` / `cmd:mcp.remove { profile, name }` | `{ servers }`; метка `{{account-key}}` в заголовках/переменных подставляется ключом аккаунта (HTTP — только серверам домена шлюза, команде — шлюзу `keyHost`) | `MCP_FAILED` (слова Claude Code без значений секретов), `UNKNOWN_PROFILE` |
+| `cmd:mcp.shared { check? }` | `{ targets: [{ id, profiles }], servers: [{ …, accountKey, stored, on: { <цель>: { status, statusText } } }], other, presets? }` — без проверки статусы «unknown»; набор z.ai предлагается, пока каких-то серверов нет ни в копии, ни у кого | — |
+| `cmd:mcp.toggle { profile, name, on }` | `{}` — включение из копии (`ensureStored`: снять с первого аккаунта, у кого есть — ключ аккаунта в шаблон), выключение — `claude mcp remove`, копия остаётся | `UNKNOWN_PROFILE`, `MCP_FAILED` |
+| `cmd:mcp.shared.add { name, config, profiles? }` / `cmd:mcp.shared.remove { name }` | `{ results: [{ profile, ok, error? }] }` — всем целям (или перечисленным); remove — у кого был, копия убирается, когда у всех удалось | `MCP_FAILED` |
+| `cmd:mcp.preset { preset: 'zai' }` | `{ added, results }` — недостающие серверы набора всем (у аккаунта z.ai — его собственный ключ, у остальных — ключ, с которым поставили) | `MCP_FAILED` |
+| `cmd:mcp.catalog.search { query }` | `{ entries, skipped }` — реестр, два запроса, кэш 10 мин; `has` (npx/uvx/docker на машине хоста) помечает варианты `missing` | `CATALOG_FAILED` |
+| `cmd:mcp.login.start { profile, name, width, height }` | `{ loginId, url?, rbId? }` → `event:profile.login` (LoginManager аккаунтов: `claude mcp login <имя> --no-browser`, вкладка браузера на сервере, проверка — по `mcp list`: сервер `connected`) | `UNKNOWN_PROFILE`, `LOGIN_FAILED` |
+
+Крючки аккаунтов (`ProfileService.mcp`): новый аккаунт (`profile.add`, вход новым аккаунтом) получает общие серверы — все, что
+включён хоть у одного другого (`syncSharedMcp`, фон), затем по шаблону `zai` — стандартный набор; смена ключа
+(`profile.update { apiKey }`) → `rekeyMcp`: старый ключ в копиях общего списка сразу, в папках других аккаунтов — фоном
+(`remove` + `add-json`, аккаунт, чей собственный старый ключ, не трогаем; в журнале — только имена). Изменилось — `event:mcp`
+всем клиентам (`ProfileService.broadcast` → `host.broadcast`): кадр несёт `profile?`/`name?`, список клиент перечитывает.
+Хаб ждёт медленные команды дольше (`hub/src/hostlink.ts · SLOW_COMMANDS_MS`, таймауты беты). Делегирование: `DelegateDeps.mcpNamesOf`
+← `McpService.names(profile)` — воркеру на другом аккаунте tool_result перечисляет недостающие серверы родителя со ссылкой
+`SETTINGS_MCP_LINK` (как в бете).
+
+- **Проверки**: `mcp.spec.ts` (5 — разбор list, сведения без секретов, проверка конфига, add-json, папка службы),
+  `mcpShared.spec.ts` (6), `mcpCatalog.spec.ts` (18) — копии беты; `mcpService.spec.ts` (12 — без сокетов: add/list/remove и
+  «default», цели и подписка без входа, общий список и toggle, «всем» + новый аккаунт получает общие, набор z.ai, смена ключа,
+  изоляция чужих ключей, каталог, вход OAuth на поддельном Claude Code); `mcp-driver.spec.ts` (3 — сокеты и настоящий хаб:
+  уровни 2 и 1, `event:mcp` обоим, секреты не клиенту, UNSUPPORTED без сервиса, предупреждение делегирования).
+- **Живая проверка** (`scripts/e2e-mcp.ts`, двумя процессами, настоящий Claude Code, шлюз подставной): хост объявил `mcp`;
+  add/list/toggle/shared/remove уровнем 2 и list/preset уровнем 1; набор z.ai настоящим CLI у аккаунта z.ai; смена ключа →
+  копии и папка с новым ключом (фон); каталог — настоящий реестр (24 записи); SIGTERM — вышел сам (17 проверок).
+- **Чего нет из беты**: переезда пакета с `mcpShared` (`migrate.*` — ЭП-9); hello хаба возможностей `mcp` не знает до
+  подключения хоста (как `accounts`).
 
 ## Теплота по памяти (`warmth.ts`, `weight.ts`)
 

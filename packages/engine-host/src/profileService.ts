@@ -14,10 +14,20 @@ import {
   LoginManager, accountsRoot, checkKey, checkToken, findOAuthToken, prepareAccountDir, removeAccountDirIfUnused,
   type KeyCheckResult, type LoginDeps, type LoginEvent,
 } from './accounts.js';
+import { accountKeyOf } from './mcpShared.js';
 import { envFileText, gatewayHost, gatewayModels, isGatewayEnv, keyHint, keyVar, profileFromTemplate, randomSlug, slugify, usesKey, usesSubToken, KEY_TEMPLATES, type KeyTemplateId, type ProfilePatch } from './profiles.js';
 import type { ProfileEnvs, ProfileStore } from './profiles.js';
 import { Refusal } from './refusal.js';
 import { isZaiHost, usageFromRateLimit } from './usage.js';
+
+/**
+ * Что сервису аккаунтов нужно от MCP (ЭП-5, mcpService.ts ставит себя после сборки хоста): новый аккаунт получает
+ * общие серверы (и набор z.ai по шаблону), смена ключа — старый ключ в серверах заменяется новым. Секреты в лог не идут.
+ */
+export interface McpHooks {
+  accountAdded(name: string, template?: string): void;
+  keyChanged(name: string, oldKey: string, newKey: string): void;
+}
 
 /** Что сервису нужно от драйвера: сессии хоста (занятость аккаунта, перезапуск) и широковещательный кадр клиентам. */
 export interface ProfileHostBridge {
@@ -85,6 +95,11 @@ export class ProfileService {
 
   /** Мост к драйверу: сессии хоста, перезапуск, лимит ответа, широковещательный кадр (SessionDriver — при создании). */
   attach(bridge: ProfileHostBridge): void { this.bridge = bridge; }
+
+  /** MCP (ЭП-5): сервис общих серверов — новый аккаунт и смена ключа уходят сюда (mcpService.ts ставит себя после сборки). */
+  mcp: McpHooks | undefined;
+  /** Кадр всем клиентам от смежного сервиса (event:mcp): тот же мост и накопитель тестов, что event:profiles. */
+  broadcast(frame: HostBroadcastEvent): void { this.send(frame); }
 
   /** Реестр профилей (чтение по mtime): флаги запуска и env аккаунтов — драйверу для лимита ответа при смене усилия. */
   get envs(): ProfileEnvs { return this.o.envs; }
@@ -278,6 +293,8 @@ export class ProfileService {
       throw new Refusal('PROFILE_ADD_FAILED', `аккаунт не добавлен: ${String((err as Error)?.message ?? err)}`);
     }
     this.broadcastProfiles();
+    // общие MCP (затем у z.ai — его стандартный набор всем), как в бете: фон, не ценой ответа
+    this.mcp?.accountAdded(name, template);
     if (template === 'claude-token') void this.refreshAuth([name]).catch(() => undefined);
     if (!Array.isArray(f['models'])) void this.refreshModels(name).catch((err: unknown) => this.log(`[models] ${name}: список моделей не получен — ${String((err as Error)?.message ?? err)}`));
     return { profile: this.info(name)! };
@@ -301,10 +318,17 @@ export class ProfileService {
       ...(f['maxOutputHigh'] === null ? { maxOutputHigh: null } : typeof f['maxOutputHigh'] === 'number' ? { maxOutputHigh: f['maxOutputHigh'] } : {}),
       ...(f['compactWindow'] === null ? { compactWindow: null } : typeof f['compactWindow'] === 'number' ? { compactWindow: f['compactWindow'] } : {}),
     };
+    const keyBefore = accountKeyOf(env ?? {}, usesSubToken(env)).key;
     try {
       this.o.store.update(name, patch);
       if (apiKey !== undefined) this.o.store.replaceKey(name, apiKey);
     } catch (err) { throw new Refusal('PROFILE_UPDATE_FAILED', `профиль не сохранён: ${String((err as Error)?.message ?? err)}`); }
+    // новый ключ — старый в MCP-серверах (набор z.ai у других аккаунтов, копия общего списка) заменяется новым (ЭП-5, фон)
+    if (apiKey !== undefined) {
+      const after = this.o.envs.envFor(name);
+      const keyAfter = accountKeyOf(after ?? {}, usesSubToken(after)).key;
+      if (keyBefore && keyAfter && keyBefore !== keyAfter) this.mcp?.keyChanged(name, keyBefore, keyAfter);
+    }
     // новый ключ — env процесса: спокойные сессии аккаунта гасим (следующее сообщение поднимет с новым env), занятым —
     // метка не нужна: конец хода или Esc остановит процесс сам, дальше возьмёт новый env
     let restarted = 0;
@@ -414,6 +438,8 @@ export class ProfileService {
       this.auth.set(name, { loggedIn: true, ...(a.email ? { email: a.email } : {}), ...(a.plan ? { plan: a.plan } : {}) });
       this.log(`[profile] вход в аккаунт ${name} выполнен`);
       this.broadcastProfiles();
+      // новый аккаунт получает общие MCP-серверы (как в бете) — фон
+      if (target === undefined) this.mcp?.accountAdded(name);
       if (target === undefined) void this.refreshModels(name).catch((err: unknown) => this.log(`[models] ${name}: список моделей не получен — ${String((err as Error)?.message ?? err)}`));
       return name;
     };
