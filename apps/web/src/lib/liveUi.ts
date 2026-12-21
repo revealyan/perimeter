@@ -9,10 +9,13 @@ export const LIVE_SECTIONS: readonly SectionId[] = ['general', 'appearance', 'ac
 /**
  * Разделы настроек для списка: живой режим — только с настоящими данными, подставный — все, кроме «Проектов» (их
  * отдаёт лишь хаб) и «Субагентов». «Субагенты» (ЭП-2) — в живом режиме и только когда хост объявил делегирование
- * (возможность `delegate` в ack на hello): пока хост её не объявил, раздел скрыт.
+ * (возможность `delegate` в ack на hello): пока хост её не объявил, раздел скрыт. «Аккаунты и модели» (ЭП-4) — в живом
+ * режиме, когда хост объявил управление аккаунтами (возможность `accounts`): без неё раздел — подставной, он скрыт.
  */
-export function visibleSections(live: boolean, o: { delegate?: boolean } = {}): typeof SECTIONS {
-  return live ? SECTIONS.filter((s) => (LIVE_SECTIONS as readonly string[]).includes(s.id) || (s.id === 'agents' && o.delegate === true)) : SECTIONS.filter((s) => s.id !== 'projects' && s.id !== 'agents');
+export function visibleSections(live: boolean, o: { delegate?: boolean; accounts?: boolean } = {}): typeof SECTIONS {
+  return live
+    ? SECTIONS.filter((s) => (LIVE_SECTIONS as readonly string[]).includes(s.id) || (s.id === 'agents' && o.delegate === true) || (s.id === 'accounts' && o.accounts === true))
+    : SECTIONS.filter((s) => s.id !== 'projects' && s.id !== 'agents');
 }
 
 /** Состояние входа — по-русски, для карточки сервера и шапки списка сессий. */

@@ -18,6 +18,7 @@ import { scrollToItem } from '../../lib/jump';
 import { progressText } from '../../lib/sessionTasks';
 import { cx } from '../../lib/cx';
 import { useConsole, useFeed, type ItemJump } from '../../app/Console';
+import { PhoneProvider } from '../../app/layout';
 import { tasksSubtitle, TasksPhoneView, useSessionPlan } from '../../components/LiveTasksCard';
 import { GROUP_ICON, LiveHitRow } from '../SearchPage';
 import type { SearchHit as HubHit } from '@perimeter/protocol';
@@ -379,7 +380,7 @@ function PLiveSearch({ onOpen }: { onOpen: (id: string, jump?: ItemJump | null) 
 /** Настройки на телефоне: список разделов → раздел; разделом управляет «Ещё» (ссылка «Проекты» из новой сессии открывает его сразу). */
 function PSettings({ section, setSection }: { section: SectionId | null; setSection: (s: SectionId | null) => void }) {
   const c = useConsole();
-  const sections = visibleSections(c.live, { delegate: c.source?.canDelegate ?? false });
+  const sections = visibleSections(c.live, { delegate: c.source?.canDelegate ?? false, accounts: c.source?.canAccounts ?? false });
   if (!section) {
     return (
       <>
@@ -506,6 +507,7 @@ export function Phone({ chrome }: { chrome: boolean }) {
     return () => { alive = false; };
   }, [feed, tab, c.jump, c.live, c.source, c.clearJump, row]);
   return (
+    <PhoneProvider>
     <div className={cx('phone', chrome && 'has-chrome')}>
       {chrome && (
         <>
@@ -559,6 +561,6 @@ export function Phone({ chrome }: { chrome: boolean }) {
         })}
       </div>
     </div>
+    </PhoneProvider>
   );
 }
-

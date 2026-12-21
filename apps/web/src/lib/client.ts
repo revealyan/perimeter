@@ -27,8 +27,26 @@ export interface ServerInfo { version: string; uptimeMs: number; at: number }
 /** Модель аккаунта сервера (из ack на hello): id — в cmd:session.new, label/description — подпись в пульте. */
 export interface ModelInfo { id: string; label?: string; description?: string; efforts?: string[] }
 
-/** Профиль аккаунта сервера (из ack на hello и cmd:profile.list): name — в cmd:session.new, displayName/description — подпись, models — выбор, delegate — делегирование с этого аккаунта выключено записью delegate: false (ЭП-2; правится `perimeter-v2 account`). */
-export interface ProfileInfo { name: string; displayName?: string; description?: string; model?: string; models?: ModelInfo[]; delegate?: boolean }
+/** Вход аккаунта-подписки (profileInfo.auth, ЭП-4): loggedIn=false — в UI «не вошёл · Войти»; нет поля — неизвестно или аккаунт на ключе. */
+export interface ProfileAuth { loggedIn: boolean; email?: string; plan?: string }
+/**
+ * Профиль аккаунта сервера — форма profileInfo протокола (аккаунты, ЭП-4): name — в cmd:session.new, displayName/description —
+ * подпись, model — модель по умолчанию, models — выбор; флаги запуска tasks / delegate / nativeAgents / ultracode; maxOutput /
+ * maxOutputHigh — лимит ответа обычно / на xhigh; compactWindow — окно автокомпакта; usage/usageSource — лимиты (claude, zai);
+ * keyHint — последние символы ключа (сам ключ не уходит), keyEditable — ключ можно сменить из окна; gatewayHost — адрес шлюза;
+ * auth — вход подписки. Из ack на hello и cmd:profile.list — только запись реестра (имя, подпись, модель, модели, флаги);
+ * полноценно — event:profiles и cmd:profile.models от хоста (правится cmd:profile.update).
+ */
+export interface ProfileInfo {
+  name: string; displayName?: string; description?: string; model?: string; models?: ModelInfo[];
+  modelsSource?: 'auto' | 'manual'; modelsFrom?: 'provider' | 'claude-code'; modelsAt?: number;
+  tasks?: boolean; delegate?: boolean; nativeAgents?: boolean; ultracode?: boolean;
+  maxOutput?: number; maxOutputHigh?: number; compactWindow?: number; compact?: Record<string, number>;
+  /** усилие у моделей без сведений (шлюз не сообщает уровни) — выбор из стандартных; серверная проверка авто-режима */
+  effortFallback?: boolean; autoModeServer?: boolean;
+  usage?: boolean; usageSource?: 'claude' | 'zai'; keyHint?: string; keyEditable?: boolean; gatewayHost?: string;
+  auth?: ProfileAuth;
+}
 /** Харнес сервера (ack на hello / cmd:harness.probe, Э3-6): id («claude», «codex», «gemini», «acp:<id>»), имя, установленность, версия, способности. */
 export interface HarnessInfo { id: string; name: string; installed: boolean; version?: string; detail?: string; caps?: Record<string, unknown> }
 

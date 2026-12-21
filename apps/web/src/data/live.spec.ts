@@ -5,7 +5,7 @@
 // команды rb.*, поток event:rb.frame/state/exit — подписчикам onRb, до подписки — последний кадр и state).
 import { describe, expect, it } from 'vitest';
 import type { DeviceRight, FeedItem as HubItem, SessionSummaryV2 } from '@perimeter/protocol';
-import { ClientError, type Blocked, type ClientFrame, type ClientState, type HelloDevice } from '../lib/client';
+import { ClientError, type Blocked, type ClientFrame, type ClientState, type HelloDevice, type ProfileInfo } from '../lib/client';
 import { FS_READ_MAX_BYTES, panelRight } from '../lib/panels';
 import type { Signal } from '../lib/notify';
 import type { SessionRow } from './types';
@@ -1120,5 +1120,222 @@ describe('делегирование (ЭП-2): воркеры в списке, �
     const no = new LiveSource({ ...client, cmd: async () => { throw new ClientError('UNAUTHORIZED', 'нужно право admin', { right: 'admin' }); } } as never, { env: 'vps' });
     await expect(no.delegateSettings()).rejects.toBeInstanceOf(ClientError);
     await expect(no.setDelegateSettings({ mode: 'plan' })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+});
+
+describe('аккаунты (ЭП-4): список с полными сведениями хоста, команды cmd:profile.*, события profiles / usage / profile.login', () => {
+  const ZAI: ProfileInfo = { name: 'zai', displayName: 'z.ai · GLM', description: 'z.ai GLM · кодинг-план', model: 'glm-5.3', models: [{ id: 'glm-5.3', label: 'GLM-5.3' }], modelsSource: 'manual', ultracode: false, delegate: true, nativeAgents: false, tasks: true, effortFallback: true, compact: {}, keyHint: '…ABCD', keyEditable: true, gatewayHost: 'api.z.ai', usage: true, usageSource: 'zai' };
+  const SUB: ProfileInfo = { name: 'alex', displayName: 'alex@example.com', modelsSource: 'auto', modelsFrom: 'claude-code', modelsAt: 1_700_000_000_000, models: [], ultracode: true, autoModeServer: true, delegate: true, nativeAgents: true, tasks: true, effortFallback: false, compact: {}, keyEditable: false, usageSource: 'claude', usage: true, auth: { loggedIn: false } };
+  const USAGE = { source: 'zai', windows: [{ id: 'zai:5h', label: '5 часов', pct: 32, resetsAt: 1_700_000_000_000 }, { id: 'zai:week', label: 'неделя', pct: 71, resetsAt: 1_700_000_000_000 }], at: 1_700_000_000_000 };
+  /** Хаб с реестром и хостом с аккаунтами: ответы по типу команды (replies), отказы — throw. */
+  function hub(o: { features?: string[]; registry?: unknown[]; infos?: Record<string, unknown>; replies?: Record<string, unknown | ((f: ClientFrame) => unknown)>; fail?: Record<string, Error> } = {}) {
+    const sent: ClientFrame[] = [];
+    const client = {
+      cmd: async (f: ClientFrame) => {
+        sent.push(f);
+        const t = String(f['type']);
+        if (o.fail?.[t]) throw o.fail[t];
+        if (o.replies && t in o.replies) { const r = o.replies[t]; return { ok: true, data: typeof r === 'function' ? r(f) : r }; }
+        if (t === 'cmd:session.list') return { ok: true, data: { sessions: [] } };
+        if (t === 'cmd:profile.list') return { ok: true, data: { profiles: o.registry ?? [{ name: 'zai', displayName: 'z.ai · GLM', ultracode: false }, { name: 'alex' }] } };
+        if (t === 'cmd:profile.models') { const p = (o.infos ?? {})[String(f['profile'])]; return p ? { ok: true, data: { profile: p } } : { ok: false, code: 'UNKNOWN_PROFILE', message: `профиля «${String(f['profile'])}» нет` }; }
+        return { ok: true, data: {} };
+      },
+      subscribe: async () => ({ ok: true }), unsubscribe: async () => ({ ok: true }), lastSeq: () => -1,
+      features: o.features ?? ['subscribe', 'accounts'], profiles: [{ name: 'zai' }],
+    };
+    const source = new LiveSource(client as never, { env: 'vps' });
+    return { source, sent, client };
+  }
+
+  it('canAccounts — по возможности accounts в ack; loadAccounts: cmd:profile.list (реестр) + cmd:profile.models по каждому (полные сведения хоста); отказ хоста — запись реестра; без возможности — только реестр; отказ profile.list — профили из ack', async () => {
+    const f = hub({ infos: { zai: ZAI, alex: SUB } });
+    expect(f.source.canAccounts).toBe(true);
+    expect(f.source.accounts).toEqual([]);
+    expect(await f.source.loadAccounts()).toEqual([ZAI, SUB]);
+    expect(f.sent.map((x) => x['type'])).toEqual(['cmd:profile.list', 'cmd:profile.models', 'cmd:profile.models']);
+    expect(f.sent[1]).toEqual({ type: 'cmd:profile.models', profile: 'zai' });
+    expect(f.source.accounts.map((p) => p.name)).toEqual(['zai', 'alex']);
+    const same = f.source.accounts;
+    expect(f.source.accounts).toBe(same);
+    // профили (для «новой сессии», «Субагентов») — теперь свежий список хоста
+    expect(f.source.profiles).toBe(same);
+    // одна запись не читается хостом (UNKNOWN_PROFILE) — остаётся записью реестра (имя, флаги)
+    const g = hub({ infos: { zai: ZAI } });
+    expect((await g.source.loadAccounts())[1]).toEqual({ name: 'alex' });
+    // хост без управления аккаунтами — только реестр, profile.models не спрашивается
+    const h = hub({ features: ['subscribe'] });
+    expect(h.source.canAccounts).toBe(false);
+    expect(await h.source.loadAccounts()).toEqual([{ name: 'zai', displayName: 'z.ai · GLM', ultracode: false }, { name: 'alex' }]);
+    expect(h.sent.map((x) => x['type'])).toEqual(['cmd:profile.list']);
+    // хост не отвечает на profile.models — записи реестра как есть
+    const x = hub({ fail: { 'cmd:profile.models': new ClientError('UNSUPPORTED', 'нет команды') } });
+    expect((await x.source.loadAccounts())[0]).toEqual({ name: 'zai', displayName: 'z.ai · GLM', ultracode: false });
+    // реестр не читается (старый хаб) — профили из ack на hello
+    const d = hub({ fail: { 'cmd:profile.list': new ClientError('UNSUPPORTED', 'нет команды') }, infos: { zai: ZAI } });
+    expect((await d.source.loadAccounts())[0]).toEqual(ZAI);
+  });
+
+  it('start(): с возможностью accounts список аккаунтов читается сам (не ценой списка сессий); без возможности — не читается', async () => {
+    const f = hub({ infos: { zai: ZAI, alex: SUB } });
+    await f.source.start();
+    expect(f.sent.map((x) => x['type'])).toEqual(['cmd:session.list', 'cmd:project.list', 'cmd:profile.list', 'cmd:profile.models', 'cmd:profile.models']);
+    expect(f.source.accounts).toEqual([ZAI, SUB]);
+    const h = hub({ features: ['subscribe'] });
+    await h.source.start();
+    expect(h.sent.map((x) => x['type'])).toEqual(['cmd:session.list', 'cmd:project.list']);
+  });
+
+  it('команды: add (имя, шаблон, ключ, подпись и адрес — только когда заданы; ответ — профиль в список), update (переданные поля, null — убрать, apiKey — только в кадре, restarted/busy), remove, check (аккаунт или черновик шаблона)', async () => {
+    const f = hub({ infos: { zai: ZAI }, replies: {
+      'cmd:profile.add': { profile: { name: 'api', keyHint: '…wXyZ', keyEditable: true, modelsSource: 'auto' } },
+      'cmd:profile.update': (fr: ClientFrame) => ({ profile: { ...ZAI, ...(fr['tasks'] !== undefined ? { tasks: fr['tasks'] } : {}), ...(fr['model'] === null ? { model: undefined } : {}) }, restarted: 1, busy: 2 }),
+      'cmd:profile.remove': { removed: 'zai', folder: true },
+      'cmd:profile.check': { ok: false, ms: 90, status: 401, message: 'invalid x-api-key' },
+    } });
+    await f.source.loadAccounts();
+    const p = await f.source.profileAdd({ name: 'api', template: 'anthropic', apiKey: 'good-key-123' });
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(f.sent.filter((x) => x['type'] === 'cmd:profile.add')).toEqual([{ type: 'cmd:profile.add', name: 'api', template: 'anthropic', apiKey: 'good-key-123' }]);
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.models', profile: 'api' }); // сверка сведений с хостом следом
+    expect(p).toEqual({ name: 'api', keyHint: '…wXyZ', keyEditable: true, modelsSource: 'auto' });
+    expect(f.source.accounts.map((x) => x.name)).toEqual(['zai', 'alex', 'api']); // нового — в конец
+    await f.source.profileAdd({ name: 'gw', template: 'custom', apiKey: 'another-key-456', displayName: 'Шлюз', baseUrl: 'https://gw.example.com/anthropic' });
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(f.sent.filter((x) => x['type'] === 'cmd:profile.add').at(-1)).toEqual({ type: 'cmd:profile.add', name: 'gw', template: 'custom', apiKey: 'another-key-456', displayName: 'Шлюз', baseUrl: 'https://gw.example.com/anthropic' });
+    // ключ — только в кадре команды: в состоянии источника его нет
+    expect(JSON.stringify(f.source.accounts)).not.toContain('good-key-123');
+    expect(JSON.stringify(f.source.accounts)).not.toContain('another-key-456');
+    const u = await f.source.profileUpdate('zai', { tasks: false, model: null });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.update', profile: 'zai', tasks: false, model: null });
+    expect(u).toMatchObject({ restarted: 1, busy: 2, profile: { name: 'zai', tasks: false } });
+    expect(f.source.accounts[0]).toMatchObject({ name: 'zai', tasks: false });
+    expect('model' in f.source.accounts[0]!).toBe(false);
+    const k = await f.source.profileUpdate('zai', { apiKey: 'rotated-key-789' });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.update', profile: 'zai', apiKey: 'rotated-key-789' });
+    expect(JSON.stringify(f.source.accounts)).not.toContain('rotated-key-789');
+    expect(k.restarted).toBe(1);
+    expect(await f.source.profileRemove('zai')).toEqual({ removed: 'zai', folder: true });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.remove', profile: 'zai' });
+    expect(await f.source.profileCheck({ profile: 'api' })).toEqual({ ok: false, ms: 90, status: 401, message: 'invalid x-api-key' });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.check', profile: 'api' });
+    await f.source.profileCheck({ template: 'custom', apiKey: 'draft-key-123', baseUrl: 'https://gw.example.com' });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.check', template: 'custom', apiKey: 'draft-key-123', baseUrl: 'https://gw.example.com' });
+    await f.source.profileCheck({ template: 'zai', apiKey: 'draft-key-123', model: 'glm-5.3-flash' });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.check', template: 'zai', apiKey: 'draft-key-123', model: 'glm-5.3-flash' });
+    // отказ — ClientError хоста с кодом
+    const no = hub({ fail: { 'cmd:profile.remove': new ClientError('PROFILE_IN_USE', 'у аккаунта ещё 1 сессия') } });
+    await expect(no.source.profileRemove('zai')).rejects.toMatchObject({ code: 'PROFILE_IN_USE' });
+    // гонка стенда: event:profiles с моделями нового аккаунта приходит РАНЬШЕ ответа на add (в ответе моделей ещё нет) —
+    // приславшее событие свежее: модели остаются, остальное — из ответа
+    const FRESH: ProfileInfo = { name: 'api', keyHint: '…wXyZ', keyEditable: true, modelsSource: 'auto', models: [{ id: 'm' }] };
+    // хост медлит со сверкой (profile.models не отвечает) — видно слияние: модели из события остались, ключ — из ответа
+    const race = hub({ fail: { 'cmd:profile.models': new ClientError('HOST_TIMEOUT', 'хост не ответил') }, replies: { 'cmd:profile.add': { profile: { name: 'api', keyHint: '…wXyZ', keyEditable: true, modelsSource: 'manual' } } } });
+    race.source.ingest({ type: 'event:profiles', profiles: [{ name: 'zai' }, { name: 'api', keyEditable: true, modelsSource: 'auto', models: [{ id: 'm' }] }] });
+    await race.source.profileAdd({ name: 'api', template: 'anthropic', apiKey: 'good-key-123' });
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(race.source.accounts[1]).toEqual({ name: 'api', keyHint: '…wXyZ', keyEditable: true, modelsSource: 'manual', models: [{ id: 'm' }] });
+    expect(race.sent.filter((x) => x['type'] === 'cmd:profile.models').at(-1)).toEqual({ type: 'cmd:profile.models', profile: 'api' }); // сверка с хостом следом
+    // хост ответил сверкой — свежие сведения целиком
+    const race2 = hub({ infos: { api: FRESH }, replies: { 'cmd:profile.add': { profile: { name: 'api', keyHint: '…wXyZ', keyEditable: true, modelsSource: 'manual' } } } });
+    await race2.source.profileAdd({ name: 'api', template: 'anthropic', apiKey: 'good-key-123' });
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(race2.source.accounts[0]).toEqual(FRESH);
+    // правка, снявшая модель (model: null): поле уходит, а не держится прежним
+    const clr = hub({ infos: { zai: ZAI }, replies: { 'cmd:profile.update': { profile: { ...ZAI, model: undefined } } } });
+    await clr.source.loadAccounts();
+    await clr.source.profileUpdate('zai', { model: null });
+    expect(clr.source.accounts[0]).toEqual({ ...ZAI, model: undefined });
+    expect('model' in clr.source.accounts[0]!).toBe(false);
+    // ответ не той формы — ошибка словами
+    const bad = hub({ replies: { 'cmd:profile.add': {} } });
+    await expect(bad.source.profileAdd({ name: 'api', template: 'anthropic', apiKey: 'good-key-123' })).rejects.toThrow('хост не вернул аккаунт');
+  });
+
+  it('вход в подписку и токен: loginStart (существующий аккаунт / новый с именем и подписью; ширина и высота — как у беты), loginCode, loginCancel, tokenStart, tokenTake (токен — только ответ, в состоянии его нет)', async () => {
+    const f = hub({ replies: { 'cmd:profile.login.start': { loginId: 'L1', url: 'https://claude.com/cai/oauth/authorize?x', rbId: 'rb1' }, 'cmd:profile.token.start': { loginId: 'T1', url: 'https://claude.com/cai/oauth/authorize?y' }, 'cmd:profile.token.take': { token: 'sk-ant-oat01-secret-value' } } });
+    expect(await f.source.loginStart()).toEqual({ loginId: 'L1', url: 'https://claude.com/cai/oauth/authorize?x', rbId: 'rb1' });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.login.start', width: 1100, height: 720 });
+    await f.source.loginStart({ profile: 'alex' });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.login.start', width: 1100, height: 720, profile: 'alex' });
+    await f.source.loginStart({ name: 'work', displayName: 'Работа' });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.login.start', width: 1100, height: 720, name: 'work', displayName: 'Работа' });
+    await f.source.loginCode('L1', 'goodcode#st1');
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.login.code', loginId: 'L1', code: 'goodcode#st1' });
+    await f.source.loginCancel('L1');
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.login.cancel', loginId: 'L1' });
+    expect(await f.source.tokenStart()).toEqual({ loginId: 'T1', url: 'https://claude.com/cai/oauth/authorize?y' });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.token.start' });
+    expect(await f.source.tokenTake('T1')).toBe('sk-ant-oat01-secret-value');
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.token.take', loginId: 'T1' });
+    expect(JSON.stringify(f.source.accounts)).not.toContain('sk-ant-oat01-secret-value');
+    // отказы: LOGIN_NOT_NEEDED, NO_TOKEN; хост не начал вход — ошибка
+    const no = hub({ fail: { 'cmd:profile.login.start': new ClientError('LOGIN_NOT_NEEDED', 'этот аккаунт работает по ключу API — входить не нужно'), 'cmd:profile.token.take': new ClientError('NO_TOKEN', 'токена нет') } });
+    await expect(no.source.loginStart({ profile: 'zai' })).rejects.toMatchObject({ code: 'LOGIN_NOT_NEEDED' });
+    await expect(no.source.tokenTake('T9')).rejects.toMatchObject({ code: 'NO_TOKEN' });
+    const empty = hub();
+    await expect(empty.source.loginStart()).rejects.toThrow('хост не начал вход');
+  });
+
+  it('модели и лимиты: profileModels (refresh — только когда просят; свежий профиль — в список), profileUsage (лимиты и заметка запоминаются, источник отдаёт usage: null с note; refresh — флагом)', async () => {
+    const f = hub({ infos: { zai: ZAI }, replies: { 'cmd:profile.usage': (fr: ClientFrame) => (fr['refresh'] === true ? { usage: { ...USAGE, windows: [{ id: 'zai:5h', label: '5 часов', pct: 10, resetsAt: 1_700_000_000_000 }] } } : { usage: null, note: 'z.ai не ответил лимитами' }) } });
+    await f.source.loadAccounts();
+    expect(f.source.usageOf('zai')).toBeUndefined();
+    expect(await f.source.profileUsage('zai')).toEqual({ usage: null, note: 'z.ai не ответил лимитами' });
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.usage', profile: 'zai' });
+    expect(f.source.usageOf('zai')).toBeUndefined();
+    expect(f.source.usageNoteOf('zai')).toBe('z.ai не ответил лимитами');
+    const changes: Array<Parameters<Parameters<LiveSource['subscribe']>[0]>[0]> = [];
+    f.source.subscribe((c) => changes.push(c));
+    const got = await f.source.profileUsage('zai', true);
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.usage', profile: 'zai', refresh: true });
+    expect(got.usage?.windows[0]?.pct).toBe(10);
+    expect(f.source.usageOf('zai')).toEqual(got.usage);
+    expect(f.source.usageNoteOf('zai')).toBeUndefined();
+    await new Promise<void>((r) => queueMicrotask(() => r()));
+    expect(changes).toEqual([{ rows: false, feeds: [] }]);
+    // модели: без refresh — кадр без флага, ответ — свежий profileInfo вместо записи
+    const m = await f.source.profileModels('zai');
+    expect(f.sent.at(-1)).toEqual({ type: 'cmd:profile.models', profile: 'zai' });
+    expect(m).toEqual(ZAI);
+    expect(f.source.accounts[0]).toEqual(ZAI);
+    const fresh = { ...ZAI, models: [{ id: 'glm-5.3' }, { id: 'glm-5.4', label: 'GLM-5.4' }] };
+    const g = hub({ infos: { zai: fresh } });
+    await g.source.loadAccounts();
+    expect(await g.source.profileModels('zai', true)).toEqual(fresh);
+    expect(g.sent.at(-1)).toEqual({ type: 'cmd:profile.models', profile: 'zai', refresh: true });
+    expect(g.source.accounts[0]).toEqual(fresh);
+    const fail = hub({ fail: { 'cmd:profile.models': new ClientError('MODELS_FAILED', 'список моделей не получен: провайдер не ответил') } });
+    await expect(fail.source.profileModels('zai', true)).rejects.toMatchObject({ code: 'MODELS_FAILED' });
+  });
+
+  it('события: event:profiles — полный список от хоста (профили пульта обновились, битые записи — пропуск); event:usage — лимиты по аккаунту (службы с пустым именем — мимо); event:profile.login — ход по loginId; слушатели уведомлены, чужие ленты не тронуты', async () => {
+    const f = hub({ infos: { zai: ZAI } });
+    await f.source.loadAccounts();
+    const before = f.source.accounts;
+    const changes: Array<{ rows: boolean; feeds: string[] }> = [];
+    f.source.subscribe((c) => changes.push(c));
+    f.source.ingest({ type: 'event:profiles', v: 1, ts: 1, seq: 0, profiles: [ZAI, SUB, { nope: true }] });
+    expect(f.source.accounts).not.toBe(before);
+    expect(f.source.accounts).toEqual([ZAI, SUB]);
+    expect(f.source.profiles).toBe(f.source.accounts);
+    expect(f.source.ingest({ type: 'event:usage', v: 1, ts: 1, seq: 0, profile: 'zai', usage: USAGE })).toBeUndefined();
+    expect(f.source.usageOf('zai')).toEqual(USAGE);
+    f.source.ingest({ type: 'event:usage', v: 1, ts: 1, seq: 0, profile: '', usage: USAGE });
+    f.source.ingest({ type: 'event:usage', v: 1, ts: 1, seq: 0, profile: 'x', usage: { source: 'zai' } });
+    expect(f.source.usageOf('x')).toBeUndefined();
+    expect(f.source.loginOf('L1')).toBeUndefined();
+    const waiting = { loginId: 'L1', state: 'waiting', url: 'https://claude.com/x', rbId: 'rb1' };
+    f.source.ingest({ type: 'event:profile.login', v: 1, ts: 1, seq: 0, ...waiting });
+    expect(f.source.loginOf('L1')).toEqual(waiting);
+    const l1 = f.source.loginOf('L1');
+    f.source.ingest({ type: 'event:profile.login', v: 1, ts: 1, seq: 0, loginId: 'L1', state: 'nope' });
+    expect(f.source.loginOf('L1')).toBe(l1); // битое событие не меняет ход
+    const done = { loginId: 'L1', state: 'done', profile: 'alex', email: 'alex@example.com', plan: 'Claude Max' };
+    f.source.ingest({ type: 'event:profile.login', v: 1, ts: 1, seq: 0, ...done });
+    expect(f.source.loginOf('L1')).toEqual(done);
+    // пачка кадров — одно уведомление (как у всех кадров источника)
+    await new Promise<void>((r) => queueMicrotask(() => r()));
+    expect(changes).toEqual([{ rows: false, feeds: [] }]);
   });
 });

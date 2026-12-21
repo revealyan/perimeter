@@ -1,5 +1,5 @@
 // Общие детали страниц и форм «Стекла»: кнопка, сегмент, переключатель, выбор, шапка страницы, заголовок секции.
-import { useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
+import { useState, type ButtonHTMLAttributes, type CSSProperties, type HTMLAttributes, type ReactNode } from 'react';
 import { cx } from '../lib/cx';
 import { Icon, type IconName } from './Icon';
 import { AnchoredMenu, MenuItem } from './Menu';
@@ -27,14 +27,14 @@ export function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boo
   return <button type="button" role="switch" aria-checked={on} aria-label={label} title={label} className={cx('sw', !on && 'off')} onClick={() => onChange(!on)} />;
 }
 
-/** Выбор из списка: поле «Что-то ⌄» и меню под ним. */
-export function Select<T extends string>({ icon, value, options, onChange, width, className }: { icon?: IconName; value: T; options: ReadonlyArray<[T, string]>; onChange: (v: T) => void; width?: number; className?: string }) {
+/** Выбор из списка: поле «Что-то ⌄» и меню под ним; ariaLabel — для строк настроек, disabled — пока значения нет или менять нельзя. */
+export function Select<T extends string>({ icon, value, options, onChange, width, className, ariaLabel, disabled, ...rest }: { icon?: IconName; value: T; options: ReadonlyArray<[T, string]>; onChange: (v: T) => void; width?: number; className?: string; ariaLabel?: string; disabled?: boolean } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onChange' | 'disabled' | 'className'>) {
   const [open, setOpen] = useState(false);
   const [ref, setRef] = useState<HTMLButtonElement | null>(null);
   const label = options.find(([id]) => id === value)?.[1] ?? value;
   return (
     <>
-      <button ref={setRef} type="button" className={cx('sel', className)} style={width ? { width } : undefined} aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button ref={setRef} type="button" className={cx('sel', disabled && 'dis', className)} style={width ? { width } : undefined} aria-haspopup="listbox" aria-expanded={open} aria-label={ariaLabel} aria-disabled={disabled || undefined} disabled={disabled} onClick={() => setOpen((v) => !v)} {...rest}>
         {icon && <Icon n={icon} />}{label}<span className="sp"></span><Icon n="d" />
       </button>
       {open && ref && (
@@ -101,20 +101,20 @@ export function Table({ head, rows }: { head: Array<string | { n: string }>; row
   );
 }
 
-/** Шкала с подписью — лимит аккаунта, место на диске. */
-export function Bar({ label, value, pct, warn }: { label: string; value: string; pct: number; warn?: boolean }) {
+/** Шкала с подписью — лимит аккаунта, место на диске; warn — жёлтая (≥75%), err — красная (≥90%). */
+export function Bar({ label, value, pct, warn, err }: { label: string; value: string; pct: number; warn?: boolean; err?: boolean }) {
   return (
     <div className="bar">
       <div className="l">{label && <span>{label}</span>}<span className="num">{value}</span></div>
-      <div className={cx('tr', warn && 'w')}><i style={{ width: `${pct}%` }}></i></div>
+      <div className={cx('tr', warn && 'w', err && 'err')}><i style={{ width: `${pct}%` }}></i></div>
     </div>
   );
 }
 
-/** Строка-карточка: иконка, название, пояснение, справа — шкалы или статус. */
-export function RowCard({ icon, name, note, children }: { icon: IconName; name: string; note: ReactNode; children?: ReactNode }) {
+/** Строка-карточка: иконка, название, пояснение, справа — шкалы или статус; rest — data-атрибуты строк живых данных. */
+export function RowCard({ icon, name, note, children, ...rest }: { icon: IconName; name: string; note: ReactNode; children?: ReactNode } & HTMLAttributes<HTMLDivElement>) {
   return (
-    <div className="rowc">
+    <div className="rowc" {...rest}>
       <Icon n={icon} />
       <span className="tt"><b>{name}</b><small>{note}</small></span>
       {children}

@@ -15,14 +15,20 @@
 // Уведомления (Э3-7c): сигналы хаба (итог хода, карточка разрешения, смерть движка — protocol-v2 §4.2, всем без подписки)
 // уходят подписчикам onSignal (lib/notify.ts решает: тост, уведомление ОС) мимо состояния React; пришедшие до подписки
 // копятся и отдаются первому.
+// Аккаунты (этап 3.5, ЭП-4): список с полными сведениями хоста — cmd:profile.list (реестр) + cmd:profile.models по каждому
+// (profileInfo: ключ …ABCD, вход, лимиты, модели), дальше ведётся event:profiles; команды cmd:profile.add/update/remove/check,
+// login.start/code/cancel, token.start/take, models, usage — методами источника (права — по таблице протокола: чтение
+// моделей и лимитов — read, остальное — admin); лимиты — cmd:profile.usage и event:usage; ходы входа — event:profile.login
+// по loginId (диалог «Подписка Claude» ждёт их через loginOf). Ключ уходит только в кадре команды — в состоянии не остаётся.
 // Лента (Э3-5, принцип «лента не тормозит»): элементы сессии — неизменяемые (дельта — новый объект элемента), по
 // порядку рождения с индексом по id; feed(sessionId) — записи пульта из кэша, пока версия ленты (feedStamp) не
 // изменилась — та же ссылка массива,React не перерисовывает соседние блоки; записи кэшируются по экземпляру элемента
 // (изменился один — пересоздалась одна запись). Уведомление подписчиков говорит, что изменилось: список строк или
 // ленты каких сессий — чужой поток открытую ленту не трогает. История — страницами (cmd:feed.page) кверху по курсору
 // снапшота; обрезанное до превью — кусками cmd:feed.item (feedPart); очередь реплик — по статусу элемента user.
-import { delegateSettingsSchema, deviceListDataSchema, devicePairDataSchema, rbInputSchema, type DelegateSettings, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type FeedItemOf, type ProjectInfoFrame, type QueuedMessageV2, type RbInput, type SearchData, type SearchKind as HubSearchKind, type SessionSummaryV2 } from '@perimeter/protocol';
+import { delegateSettingsSchema, deviceListDataSchema, devicePairDataSchema, rbInputSchema, type DelegateSettings, type DeviceInfo, type DevicePairData, type DeviceRight, type EventDevicePair, type FeedItem as HubItem, type FeedItemOf, type ProjectInfoFrame, type QueuedMessageV2, type RbInput, type SearchData, type SearchKind as HubSearchKind, type SessionSummaryV2, type UsageInfo } from '@perimeter/protocol';
 import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, ProfileInfo, ServerInfo, HarnessInfo } from '../lib/client';
+import { ACCOUNTS_FEATURE, parseKeyCheck, parseLoginEvent, parseProfileList, parseProfileOf, parseUsage, parseUsageData, type AddDraft, type KeyCheck, type KeyDraft, type LoginEvent, type ProfilePatch } from '../lib/accounts';
 import type { TransferSide } from '../lib/transfer';
 import type { DiffLine, Env, FeedDelegate, FeedItem as ConsoleItem, FeedPermission, FeedStep, FeedSteps, FeedText, FeedWorkerResult, SessionRow, SessionState as RowState } from './types';
 import { parseProject, parseProjects, parseStorage, type CreateData, type CreateQuery, type InspectData, type InspectQuery, type ScanData, type StorageInfo } from '../lib/projects';
@@ -328,6 +334,7 @@ function rowOf(s: SessionSummaryV2, env: Env): SessionRow {
 }
 
 const EMPTY_FEED: ConsoleItem[] = [];
+const EMPTY_ACCOUNTS: ProfileInfo[] = [];
 
 /** Лента одной сессии в источнике. */
 interface FeedState {
@@ -376,6 +383,13 @@ export class LiveSource {
   private readonly signalFans = new Set<(s: Signal) => void>();
   /** сигналы до подписки onSignal — отдаются первому */
   private signalEarly: Signal[] = [];
+  /** аккаунты (ЭП-4): полные сведения хоста (event:profiles, cmd:profile.models) поверх записей реестра; null — ещё не читали */
+  private accountList: ProfileInfo[] | null = null;
+  /** последние известные лимиты по аккаунту (cmd:profile.usage, event:usage); заметка источника — когда окон нет */
+  private readonly usageMap = new Map<string, UsageInfo>();
+  private readonly usageNotes = new Map<string, string>();
+  /** ходы входа (event:profile.login): последнее событие по loginId — его ждёт диалог «Подписка Claude» (loginOf) */
+  private readonly loginMap = new Map<string, LoginEvent>();
   private projectList: ProjectInfoFrame[] = [];
   /** харнесы сервера после cmd:harness.probe (Э3-6); null — только из ack */
   private harnessList: readonly HarnessInfo[] | null = null;
@@ -434,8 +448,8 @@ export class LiveSource {
   get models(): readonly ModelInfo[] { return this.client.models ?? []; }
   /** Модель по умолчанию (id), если клиент не выбрал. */
   get defaultModel(): string | undefined { return this.client.defaultModel; }
-  /** Профили аккаунтов сервера (несколько аккаунтов): пусто — аккаунт один. */
-  get profiles(): readonly ProfileInfo[] { return this.client.profiles ?? []; }
+  /** Профили аккаунтов сервера (несколько аккаунтов): пусто — аккаунт один; после event:profiles / accountList() — свежий список хоста (ЭП-4). */
+  get profiles(): readonly ProfileInfo[] { return this.accountList ?? this.client.profiles ?? []; }
   /** Харнесы сервера (Э3-6): из ack на hello или последнего probeHarnesses(); пусто — сервер их не отдал. */
   get harnesses(): readonly HarnessInfo[] { return this.harnessList ?? this.client.harnesses ?? []; }
   /** Спросить харнесы заново (cmd:harness.probe: версии бинарников на месте) — выбор в новой сессии; отказа — не ценой списка. */
@@ -452,6 +466,16 @@ export class LiveSource {
   get canSearch(): boolean { return this.features.includes(SEARCH_FEATURE); }
   /** Хост с делегированием (ЭП-2: возможность `delegate` в ack): воркеры в списке, карточки делегирования, раздел «Субагенты». */
   get canDelegate(): boolean { return this.features.includes(DELEGATE_FEATURE); }
+  /** Хост управляет аккаунтами (ЭП-4: возможность `accounts` в ack): раздел «Аккаунты и модели», правки профилей из окна. */
+  get canAccounts(): boolean { return this.features.includes(ACCOUNTS_FEATURE); }
+  /** Аккаунты сервера с полными сведениями хоста (ЭП-4) — та же ссылка, пока список не менялся; до accountList() / event:profiles — пусто. */
+  get accounts(): readonly ProfileInfo[] { return this.accountList ?? EMPTY_ACCOUNTS; }
+  /** Лимиты аккаунта — последние известные (cmd:profile.usage, event:usage); undefined — ещё не спрашивали или источника нет (usageNoteOf). */
+  usageOf(profile: string): UsageInfo | undefined { return this.usageMap.get(profile); }
+  /** Заметка источника лимитов, когда окон нет («появятся после первого хода», «z.ai не ответил»). */
+  usageNoteOf(profile: string): string | undefined { return this.usageNotes.get(profile); }
+  /** Последнее событие хода входа (event:profile.login) по loginId — та же ссылка, пока нового не было. */
+  loginOf(loginId: string): LoginEvent | undefined { return this.loginMap.get(loginId); }
   /** Поколение соединения (растёт на каждом переподключении): подписки терминалов после обрыва — заново (attach). */
   get connGeneration(): number { return this.client.state?.generation ?? 0; }
 
@@ -633,6 +657,8 @@ export class LiveSource {
     this.retries = 0;
     if (this.retryTimer !== null) { clearTimeout(this.retryTimer); this.retryTimer = null; }
     this.notify();
+    // аккаунты (ЭП-4): с полными сведениями хоста — пока связи не было, список мог измениться; не ценой списка сессий
+    if (this.canAccounts) void this.loadAccounts().catch(() => undefined);
   }
 
   /** Список не получен, а соединение готово — повтор; не готово — перечитает переподключение. */
@@ -718,6 +744,131 @@ export class LiveSource {
   async setDelegateSettings(patch: { account?: string | null; mode?: string | null }): Promise<DelegateSettings> {
     const r = await this.client.cmd({ type: 'cmd:delegate.settings.set', ...patch });
     return delegateSettingsSchema.parse(r['data']);
+  }
+
+  /* ─── аккаунты (ЭП-4: cmd:profile.* — исполняет хост; чтение моделей/лимитов — право read, остальное — admin) ─── */
+
+  /**
+   * Аккаунты с полными сведениями хоста: имена — из реестра хаба (cmd:profile.list), по каждому — cmd:profile.models без
+   * refresh (хост отдаёт profileInfo: ключ …ABCD, вход, источник лимитов, модели, флаги); отказ хоста или возможности
+   * `accounts` нет — запись реестра как есть. Дальше список ведётся event:profiles. Отказ profile.list — профили из ack.
+   */
+  async loadAccounts(): Promise<ProfileInfo[]> {
+    let base: ProfileInfo[];
+    try {
+      const r = await this.client.cmd({ type: 'cmd:profile.list' });
+      base = parseProfileList((r['data'] as { profiles?: unknown } | undefined)?.profiles);
+    } catch {
+      base = [...this.profiles];
+    }
+    const full = this.canAccounts ? await Promise.all(base.map(async (p) => {
+      try { const r = await this.client.cmd({ type: 'cmd:profile.models', profile: p.name }); return parseProfileOf(r['data']) ?? p; }
+      catch { return p; }
+    })) : base;
+    this.setAccounts(full);
+    return full;
+  }
+  private setAccounts(list: ProfileInfo[]): void {
+    this.accountList = list;
+    this.notify();
+  }
+  /**
+   * Сведения одного аккаунта из ответа хоста — в список (нового — в конец). Поверх того, что уже известно: event:profiles
+   * от хоста (например, модели после добавления) может прийти раньше ответа на команду — тогда в ответе моделей ещё нет,
+   * а приславшее их событие свежее; поля, которые правка сняла (null), убираются явно (cleared).
+   */
+  private mergeAccount(p: ProfileInfo, cleared: ReadonlySet<string> = new Set(), replace = false): void {
+    const cur = this.accountList;
+    const base = cur?.find((x) => x.name === p.name);
+    const next = (replace ? { ...p } : { ...base, ...p }) as ProfileInfo;
+    for (const k of cleared) delete (next as unknown as Record<string, unknown>)[k];
+    if (!cur) { this.setAccounts([next]); return; }
+    this.setAccounts(base ? cur.map((x) => (x.name === p.name ? next : x)) : [...cur, next]);
+  }
+
+  /** Новый аккаунт на ключе (cmd:profile.add → { profile }): ключ уходит только в кадре команды, в состоянии источника не остаётся. */
+  async profileAdd(d: AddDraft): Promise<ProfileInfo> {
+    const r = await this.client.cmd({
+      type: 'cmd:profile.add', name: d.name, template: d.template, apiKey: d.apiKey,
+      ...(d.displayName !== undefined && d.displayName !== '' ? { displayName: d.displayName } : {}),
+      ...(d.baseUrl !== undefined && d.baseUrl !== '' ? { baseUrl: d.baseUrl } : {}),
+    });
+    const p = parseProfileOf(r['data']);
+    if (!p) throw new Error('хост не вернул аккаунт');
+    this.mergeAccount(p);
+    // хост сразу после add спрашивает модели у провайдера (event:profiles с ними может опередить ответ) — сверим сведения
+    // с хостом ещё раз, не задерживая ответ: список станет свежим следующим кадром
+    void this.profileModels(d.name).catch(() => undefined);
+    return p;
+  }
+  /** Правка профиля (cmd:profile.update → { profile, restarted?, busy? }): флаги, модель, лимит ответа, окно; apiKey — новый ключ (только запись), restarted/busy — сколько сессий аккаунта перезапущено. */
+  async profileUpdate(name: string, patch: ProfilePatch): Promise<{ profile: ProfileInfo; restarted?: number; busy?: number }> {
+    const { apiKey, ...rest } = patch;
+    const r = await this.client.cmd({ type: 'cmd:profile.update', profile: name, ...rest, ...(apiKey !== undefined ? { apiKey } : {}) });
+    const d = r['data'] as { profile?: unknown; restarted?: unknown; busy?: unknown } | undefined;
+    const p = parseProfileOf(d);
+    if (!p) throw new Error('хост не вернул аккаунт');
+    this.mergeAccount(p, new Set(Object.entries(rest).filter(([, v]) => v === null).map(([k]) => k)));
+    return { profile: p, ...(typeof d?.restarted === 'number' ? { restarted: d.restarted } : {}), ...(typeof d?.busy === 'number' ? { busy: d.busy } : {}) };
+  }
+  /** Убрать аккаунт (cmd:profile.remove → { removed, folder }): с сессиями — PROFILE_IN_USE; список придёт event:profiles. */
+  async profileRemove(name: string): Promise<{ removed: string; folder: boolean }> {
+    const r = await this.client.cmd({ type: 'cmd:profile.remove', profile: name });
+    const d = r['data'] as { removed?: unknown; folder?: unknown } | undefined;
+    return { removed: typeof d?.removed === 'string' ? d.removed : name, folder: d?.folder === true };
+  }
+  /** Проверить ключ мини-запросом (cmd:profile.check → { ok, ms, status?, message? }): существующий аккаунт или черновик шаблона. */
+  async profileCheck(q: { profile: string } | KeyDraft): Promise<KeyCheck> {
+    const f: ClientFrame = 'profile' in q
+      ? { type: 'cmd:profile.check', profile: q.profile }
+      : { type: 'cmd:profile.check', template: q.template, apiKey: q.apiKey, ...(q.baseUrl !== undefined && q.baseUrl !== '' ? { baseUrl: q.baseUrl } : {}), ...(q.model !== undefined ? { model: q.model } : {}) };
+    return parseKeyCheck((await this.client.cmd(f))['data']);
+  }
+  /** Вход в подписку Claude на сервере (cmd:profile.login.start → { loginId, url?, rbId? }): существующий аккаунт (profile) или новый (name / подпись; иначе имя из почты); ход — loginOf(loginId). */
+  async loginStart(o: { profile?: string; name?: string; displayName?: string } = {}): Promise<{ loginId: string; url?: string; rbId?: string }> {
+    const r = await this.client.cmd({
+      type: 'cmd:profile.login.start', width: 1100, height: 720,
+      ...(o.profile !== undefined ? { profile: o.profile } : {}), ...(o.name !== undefined ? { name: o.name } : {}), ...(o.displayName !== undefined ? { displayName: o.displayName } : {}),
+    });
+    const d = r['data'] as { loginId?: unknown; url?: unknown; rbId?: unknown } | undefined;
+    const loginId = typeof d?.loginId === 'string' ? d.loginId : '';
+    if (!loginId) throw new Error('хост не начал вход');
+    return { loginId, ...(typeof d?.url === 'string' ? { url: d.url } : {}), ...(typeof d?.rbId === 'string' ? { rbId: d.rbId } : {}) };
+  }
+  /** Код со страницы Anthropic руками (запасной путь) — cmd:profile.login.code; отказ — LOGIN_FAILED. */
+  async loginCode(loginId: string, code: string): Promise<void> { await this.client.cmd({ type: 'cmd:profile.login.code', loginId, code }); }
+  /** Прервать вход (cmd:profile.login.cancel): процесс и вкладка закрываются, аккаунт не создаётся. */
+  async loginCancel(loginId: string): Promise<void> { await this.client.cmd({ type: 'cmd:profile.login.cancel', loginId }); }
+  /** Выпуск токена подписки на сервере (cmd:profile.token.start → { loginId, url? }): страницу входа открывает кнопка в окне; код руками — loginCode; токен — tokenTake. */
+  async tokenStart(): Promise<{ loginId: string; url?: string }> {
+    const r = await this.client.cmd({ type: 'cmd:profile.token.start' });
+    const d = r['data'] as { loginId?: unknown; url?: unknown } | undefined;
+    const loginId = typeof d?.loginId === 'string' ? d.loginId : '';
+    if (!loginId) throw new Error('хост не начал выпуск токена');
+    return { loginId, ...(typeof d?.url === 'string' ? { url: d.url } : {}) };
+  }
+  /** Забрать выпущенный токен (cmd:profile.token.take → { token }) — один раз; не готов — NO_TOKEN. Токен — только в ответе, в состоянии не хранится. */
+  async tokenTake(loginId: string): Promise<string> {
+    const r = await this.client.cmd({ type: 'cmd:profile.token.take', loginId });
+    const t = (r['data'] as { token?: unknown } | undefined)?.token;
+    if (typeof t !== 'string' || t === '') throw new Error('хост не вернул токен');
+    return t;
+  }
+  /** Модели аккаунта (cmd:profile.models → { profile }): refresh — спросить у провайдера / Claude Code заново (MODELS_FAILED); свежие сведения — в список. */
+  async profileModels(name: string, refresh = false): Promise<ProfileInfo> {
+    const r = await this.client.cmd({ type: 'cmd:profile.models', profile: name, ...(refresh ? { refresh: true } : {}) });
+    const p = parseProfileOf(r['data']);
+    if (!p) throw new Error('хост не вернул модели');
+    this.mergeAccount(p, new Set(), true); // ответ — самые свежие сведения целиком
+    return p;
+  }
+  /** Лимиты аккаунта (cmd:profile.usage → { usage, note? }): refresh — спросить источник заново; источника нет — usage null с заметкой. Запомнит и пришлёт событием. */
+  async profileUsage(name: string, refresh = false): Promise<{ usage: UsageInfo | null; note?: string }> {
+    const r = await this.client.cmd({ type: 'cmd:profile.usage', profile: name, ...(refresh ? { refresh: true } : {}) });
+    const d = parseUsageData(r['data']);
+    if (d.usage) { this.usageMap.set(name, d.usage); this.usageNotes.delete(name); } else if (d.note) this.usageNotes.set(name, d.note);
+    this.notify();
+    return d;
   }
 
   /** Каждый кадр сервера (не ответ) из транспорта — сюда. */
@@ -854,6 +1005,22 @@ export class LiveSource {
         const pair = f['pair'] as EventDevicePair['pair'] | undefined;
         if (!pair) return;
         this.pairs.set(pair.pairId, pair);
+        break;
+      }
+      // аккаунты (ЭП-4): изменения (правка, модели, вход) — полный список от хоста; лимиты — по аккаунту; ход входа — по loginId
+      case 'event:profiles':
+        this.accountList = parseProfileList(f['profiles']);
+        break;
+      case 'event:usage': {
+        const u = parseUsage(f['usage']);
+        const name = typeof f['profile'] === 'string' ? f['profile'] : '';
+        if (u && name !== '') { this.usageMap.set(name, u); this.usageNotes.delete(name); }
+        break;
+      }
+      case 'event:profile.login': {
+        const ev = parseLoginEvent(f);
+        if (!ev) return;
+        this.loginMap.set(ev.loginId, ev);
         break;
       }
       case 'event:projects':

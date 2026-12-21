@@ -138,6 +138,8 @@ function standSource(): LiveEntry | null {
   client.open();
   const entry: LiveEntry = { url, source, retry: () => client.open(), forget: async () => undefined };
   liveSingleton = entry;
+  // стендам (scripts/*-shot.mts) — источник под рукой: состояние источника против DOM
+  (window as unknown as { __live?: LiveSource }).__live = source;
   return entry;
 }
 
