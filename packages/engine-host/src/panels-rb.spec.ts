@@ -399,7 +399,7 @@ describe('хост без браузера: rb не объявлен, коман
 
   it('менеджера нет вовсе (хост без опции rbrowser): features без rb, rb.open → RB_UNAVAILABLE', async () => {
     const r = await rig();
-    expect(r.driver.features).toEqual(['session.transfer', 'panels', 'server.settings', 'delegate']); // delegate — делегирование включено (ЭП-2); server.settings — хост исполняет (22.12)
+    expect(r.driver.features).toEqual(['session.transfer', 'panels', 'server.settings', 'delegate', 'keys']); // delegate — делегирование включено (ЭП-2); server.settings — хост исполняет (22.12); keys — ключи пользователя службы (ЭП-7, Н3)
     expect(await r.driver.command('', { type: 'cmd:rb.open', width: 640, height: 480 }, { client: 'c1' })).toMatchObject({ ok: false, code: 'RB_UNAVAILABLE' });
     expect(await r.driver.command('', { type: 'cmd:rb.input', rbId: 'x', input: { kind: 'text', text: 'x' } }, { client: 'c1' })).toMatchObject({ ok: false, code: 'RB_UNAVAILABLE' });
   });

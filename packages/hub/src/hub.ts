@@ -21,6 +21,7 @@ import {
   type Cmd, type CmdHello, type DeviceRight, type PoolStats, type ProjectInfoFrame, type SearchKind, type ServerSettings, type SessionSummaryV2, type SessionSummaryWithQueueV2, type StorageInfoFrame, type SubscribeMode,
 } from '@perimeter/protocol';
 import { SessionStream, type Draft, type EmitResult, type HubClient } from './stream.js';
+import type { JournalRecord } from '@perimeter/protocol';
 import { SearchIndex } from './search.js';
 import type { Effect } from './projector.js';
 import type { DeviceRecord, DeviceRegistry, Pairing } from './devices.js';
@@ -99,6 +100,12 @@ export interface HubOptions {
   /** отказы входа и отзывы — в журнал: внешние соединения видно по логу */
   log?: (line: string) => void;
   now?: () => number;
+  /**
+   * Сессию впервые открывают уровнем 2 (subscribe, snapshot.get, feed.page) — до ответа: адаптер «бета → хаб» (Н3)
+   * укладывает историю из транскрипта беты, если журнал хаба её не покрывает; снапшот и страницы уходят уже с историей.
+   * Промис ждём; отказ/ошибка — не мешают открытию (лента будет той, что есть).
+   */
+  beforeOpen?: (sessionId: string) => Promise<void>;
 }
 
 /** Права локального соединения — все: доверие от транспорта (ssh-туннель, окно приложения). */
@@ -258,12 +265,21 @@ export class Hub {
     this.streams.delete(sessionId);
   }
 
+  /**
+   * Журнал сессии пересобирается (адаптер «бета → хаб», Н3: история из транскрипта + свои записи): документы поиска
+   * прочь (новые элементы индексируются по ходу), поток очищает проекцию и файл и отдаёт прежние записи для переигры.
+   */
+  resetStream(sessionId: string): JournalRecord[] {
+    this.search.drop(sessionId);
+    return this.stream(sessionId).reset();
+  }
+
   /* ───── от движка (хост) ───── */
 
   /** Кадр потока от движка; x — номер источника (`<id>:<n>`) в запись журнала: по нему источник после обрыва знает, что уже в журнале. */
   emit(sessionId: string, draft: Draft, x?: string): EmitResult { return this.stream(sessionId).emit(draft, x); }
   delta(sessionId: string, kind: 'text' | 'thinking' | 'input_json', text: string, tool?: string): void { this.stream(sessionId).delta(kind, text, tool); }
-  user(sessionId: string, text: string, o: { images?: number; clientTag?: string; internal?: boolean; x?: string } = {}): { seq: number; itemId: string } { return this.stream(sessionId).user(text, o); }
+  user(sessionId: string, text: string, o: { images?: number; clientTag?: string; internal?: boolean; status?: 'sent' | 'dropped'; x?: string } = {}): { seq: number; itemId: string } { return this.stream(sessionId).user(text, o); }
   userStatus(sessionId: string, itemId: string, status: 'sent' | 'dropped', x?: string): Effect | null { return this.stream(sessionId).userStatus(itemId, status, x); }
   /** Несброшенные батчи — наружу (остановка хаба). */
   closeAll(): void { for (const s of this.streams.values()) s.close('shutdown'); }
@@ -436,6 +452,8 @@ export class Hub {
         const sessionId = String(f['sessionId'] ?? '');
         const summary = this.o.registry.summary(sessionId);
         if (!summary) return this.fail(client, id, 'SESSION_NOT_FOUND', `нет сессии ${sessionId}`);
+        // первое открытие: история из транскрипта беты (адаптер) — до снапшота и страниц, чтобы лента ушла с ней
+        if (this.o.beforeOpen) { try { await this.o.beforeOpen(sessionId); } catch { /* история не нужна для открытия */ } }
         if (type === 'cmd:session.subscribe') return this.subscribe(client, id, sessionId, summary, f);
         if (type === 'cmd:session.unsubscribe') {
           this.stream(sessionId).unsubscribe(client);

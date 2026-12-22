@@ -315,6 +315,8 @@ export const DELEGATE_FEATURE = 'delegate';
 export const ACCOUNTS_FEATURE = 'accounts';
 /** Возможность хоста: MCP-серверы аккаунтов (ЭП-5) — cmd:mcp.* исполняет хост (mcpService.ts); пульт по ней показывает раздел «MCP». */
 export const MCP_FEATURE = 'mcp';
+/** Возможность хоста: открытые SSH-ключи пользователя службы (ЭП-7, Н3) — cmd:keys.list/create/check; пульт по ней показывает раздел «Ключи GitHub». */
+export const KEYS_FEATURE = 'keys';
 
 /** Что драйверу нужно от реестра харнесов (harness/registry.ts): список и один по id, версии по --version (probe). */
 export interface HarnessRegistryLike {
@@ -575,6 +577,7 @@ export class SessionDriver implements EngineDriver {
       ...(this.delegateOn ? [DELEGATE_FEATURE] : []),
       ...(this.o.accounts !== undefined ? [ACCOUNTS_FEATURE] : []),
       ...(this.o.mcp !== undefined ? [MCP_FEATURE] : []),
+      KEYS_FEATURE,
     ];
   }
 

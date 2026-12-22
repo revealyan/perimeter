@@ -11,12 +11,13 @@ export const LIVE_SECTIONS: readonly SectionId[] = ['general', 'appearance', 'ac
  * отдаёт лишь хаб), «Субагентов» и «MCP». «Субагенты» (ЭП-2) — в живом режиме и только когда хост объявил делегирование
  * (возможность `delegate` в ack на hello): пока хост её не объявил, раздел скрыт. «Аккаунты и модели» (ЭП-4) — в живом
  * режиме, когда хост объявил управление аккаунтами (возможность `accounts`): без неё раздел — подставный, он скрыт.
- * «MCP» (ЭП-5) — только живой режим и возможность `mcp` (подставного кадра нет).
+ * «MCP» (ЭП-5) — только живой режим и возможность `mcp` (подставного кадра нет). «Ключи GitHub» (Н3) — живой режим и
+ * возможность `keys` (cmd:keys.* исполняет бета или хост v2).
  */
-export function visibleSections(live: boolean, o: { delegate?: boolean; accounts?: boolean; mcp?: boolean } = {}): typeof SECTIONS {
+export function visibleSections(live: boolean, o: { delegate?: boolean; accounts?: boolean; mcp?: boolean; keys?: boolean } = {}): typeof SECTIONS {
   return live
-    ? SECTIONS.filter((s) => (LIVE_SECTIONS as readonly string[]).includes(s.id) || (s.id === 'agents' && o.delegate === true) || (s.id === 'accounts' && o.accounts === true) || (s.id === 'mcp' && o.mcp === true))
-    : SECTIONS.filter((s) => s.id !== 'projects' && s.id !== 'agents' && s.id !== 'mcp');
+    ? SECTIONS.filter((s) => (LIVE_SECTIONS as readonly string[]).includes(s.id) || (s.id === 'agents' && o.delegate === true) || (s.id === 'accounts' && o.accounts === true) || (s.id === 'mcp' && o.mcp === true) || (s.id === 'keys' && o.keys === true))
+    : SECTIONS.filter((s) => s.id !== 'projects' && s.id !== 'agents' && s.id !== 'mcp' && s.id !== 'keys');
 }
 
 /** Состояние входа — по-русски, для карточки сервера и шапки списка сессий. */

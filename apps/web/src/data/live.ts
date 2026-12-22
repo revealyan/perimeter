@@ -34,6 +34,7 @@ import type { ClientFrame, ClientState, HelloDevice, HubClient, ModelInfo, PoolS
 import { ClientError, parseServerSettings } from '../lib/client';
 import { ACCOUNTS_FEATURE, parseKeyCheck, parseLoginEvent, parseProfileList, parseProfileOf, parseUsage, parseUsageData, type AddDraft, type KeyCheck, type KeyDraft, type LoginEvent, type ProfilePatch } from '../lib/accounts';
 import { MCP_FEATURE, parseMcpCatalog, parseMcpPreset, parseMcpServers, parseMcpShared, parseResults, type McpCatalogEntry, type McpConfig, type McpServer, type McpShared, type McpSharedResult } from '../lib/mcp';
+import { KEYS_FEATURE, parseCreatedKey, parseGithubCheck, parseServerKeys, type GithubCheck, type ServerKey } from '../lib/keys';
 import { keepKnownStatuses } from '../lib/mcpStatus';
 import type { TransferSide } from '../lib/transfer';
 import type { DiffLine, Env, FeedDelegate, FeedItem as ConsoleItem, FeedPermission, FeedStep, FeedSteps, FeedText, FeedWorkerResult, SessionRow, SessionState as RowState } from './types';
@@ -399,6 +400,9 @@ export class LiveSource {
   /** MCP (ЭП-5): общий список среды (cmd:mcp.shared); null — раздел ещё не открывали. Версия растёт на каждый список и event:mcp */
   private mcpState: McpShared | null = null;
   private mcpVersion = 0;
+  /** открытые ключи пользователя службы (Н3, cmd:keys.list): null — ещё не читали */
+  private keysCache: ServerKey[] | null = null;
+  private keysVersion = 0;
   private projectList: ProjectInfoFrame[] = [];
   /** харнесы сервера после cmd:harness.probe (Э3-6); null — только из ack */
   private harnessList: readonly HarnessInfo[] | null = null;
@@ -513,6 +517,12 @@ export class LiveSource {
   loginOf(loginId: string): LoginEvent | undefined { return this.loginMap.get(loginId); }
   /** Хост управляет MCP-серверами аккаунтов (ЭП-5: возможность `mcp` в ack): раздел «MCP». */
   get canMcp(): boolean { return this.features.includes(MCP_FEATURE); }
+  /** Сервер отдаёт открытые SSH-ключи пользователя службы (Н3: возможность `keys` в ack — бета всегда, хост v2 — ЭП-7): раздел «Ключи GitHub». */
+  get canKeys(): boolean { return this.features.includes(KEYS_FEATURE); }
+  /** Открытые ключи пользователя службы — последние прочитанные (loadKeys); null — ещё не читали. */
+  get keys(): readonly ServerKey[] | null { return this.keysCache; }
+  /** Версия списка ключей: растёт на каждое чтение — раздел перерисовывается по ней. */
+  get keysStamp(): number { return this.keysVersion; }
   /** Общий список MCP (cmd:mcp.shared): та же ссылка, пока не менялся; null — ещё не читали. */
   get mcp(): McpShared | null { return this.mcpState; }
   /** Версия MCP-состояния: растёт на каждый список и на event:mcp — раздел перерисовывается по ней. */
@@ -763,6 +773,29 @@ export class LiveSource {
   async cancelPairing(pairId: string): Promise<void> { await this.client.cmd({ type: 'cmd:device.pair.cancel', pairId }); }
   /** Последнее событие талона: заведён, устройство присоединилось, подтверждено, отменено. */
   pairing(pairId: string): EventDevicePair['pair'] | undefined { return this.pairs.get(pairId); }
+
+  /* ─── «Ключи GitHub» (Н3: открытые SSH-ключи пользователя службы — cmd:keys.*, право admin по таблице протокола; чтение — тоже admin) ─── */
+
+  /** Открытые ключи пользователя службы (cmd:keys.list → { keys }; первым — тот, что пойдёт в GitHub): список — в источник, раздел читает его. */
+  async loadKeys(): Promise<ServerKey[]> {
+    const r = await this.client.cmd({ type: 'cmd:keys.list' });
+    this.keysCache = parseServerKeys((r['data'] as { keys?: unknown } | undefined)?.['keys']);
+    this.keysVersion++;
+    this.notify();
+    return this.keysCache;
+  }
+  /** Новый ключ ed25519 (cmd:keys.create → { key }): ~/.ssh/id_ed25519, занят — id_ed25519_perimeter; список — заново. */
+  async keysCreate(): Promise<ServerKey> {
+    const r = await this.client.cmd({ type: 'cmd:keys.create' }, { timeoutMs: 40_000 });
+    const key = parseCreatedKey((r['data'] as { key?: unknown } | undefined)?.['key']);
+    if (!key) throw new Error('сервер не вернул ключ');
+    void this.loadKeys().catch(() => undefined);
+    return key;
+  }
+  /** Пускает ли GitHub (ssh -T git@github.com с сервера; cmd:keys.check — до 45 с). */
+  async keysCheck(): Promise<GithubCheck> {
+    return parseGithubCheck((await this.client.cmd({ type: 'cmd:keys.check' }, { timeoutMs: 60_000 }))['data']);
+  }
 
   /* ─── субагенты (ЭП-2: профили с флагом delegate, настройки делегирования — право admin по таблице протокола) ─── */
 

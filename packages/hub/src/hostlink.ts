@@ -57,6 +57,8 @@ export const SLOW_COMMANDS_MS: Readonly<Record<string, number>> = {
   'cmd:mcp.shared': 180_000, 'cmd:mcp.preset': 300_000, 'cmd:mcp.shared.add': 300_000, 'cmd:mcp.shared.remove': 300_000,
   'cmd:mcp.login.start': 60_000, 'cmd:mcp.catalog.search': 45_000,
   'cmd:env.probe': 60_000, 'cmd:keys.check': 45_000, 'cmd:transcript.image': 120_000,
+  // история сессии из транскрипта беты (адаптер «бета → хаб», Н3): транскрипты бывают по 100+ МБ, читаются целиком
+  'cmd:transcript.get': 120_000,
 };
 /** Таймаут команды хосту: медленной — свой из таблицы, остальным — общий (commandTimeoutMs, по умолчанию 30 с). */
 export function hostCommandTimeoutMs(type: unknown, base: number): number { return SLOW_COMMANDS_MS[String(type ?? '')] ?? base; }

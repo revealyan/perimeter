@@ -19,13 +19,24 @@
 //
 // seq: хаб — арбитр (свой счётчик); seq беты пишется в запись журнала как источник (`x: beta:<n>`): после рестарта хаба
 // курсор для догона из ринга беты берётся из журнала (stream.sourceCursor), догон без дублей (уже применённое пропускается).
+//
+// История до хаба (Н3): адаптер видит только новое — старые сессии (ринг беты их не покрывает: RESYNC_NEEDED → дыра в
+// журнале хаба) открывались пустыми. При первом открытии сессии уровнем 2 (subscribe / snapshot.get / feed.page —
+// hub.beforeOpen) и перед репликой в неё журнал, не покрывающий историю с самого начала (пуст, дыра, начинается не с
+// нуля), пересобирается: cmd:transcript.get беты → элементы (user / text / thinking / tool-use / tool-result / compact)
+// → кадры v1 той формы, что проектор хаба уже понимает (event:message.user / message.assistant с блоками, context.compact)
+// → hub.emit / hub.user с пометкой `x: 'transcript'` (элементы seq беты не несут), порциями, не блокируя хаб; x последней
+// записи — курсор беты (`beta:<lastSeq из ответа>`), чтобы после рестарта хаба догон из ринга не принёс дубли. Записи,
+// накопленные после дыры (итоги хода, состояния, карточки, не взятые реплики), переигрываются следом; живые кадры,
+// пришедшие во время укладки, — удерживаются и применяются после неё. Один раз на сессию за запуск; неудача —
+// журнал как был, ещё две попытки при следующих открытиях.
 import { readdirSync } from 'node:fs';
 import { WebSocket } from 'ws';
 import {
-  HOST_LINK_ERRORS, KNOWN_EVENT_TYPES,
-  type PoolStats, type ProjectInfoFrame, type QueuedMessage, type ServerSettings, type SessionSummaryV2, type SessionSummaryWithQueueV2, type StorageInfoFrame,
+  HOST_LINK_ERRORS, KNOWN_EVENT_TYPES, TRANSCRIPT_SOURCE,
+  type JournalRecord, type PoolStats, type ProjectInfoFrame, type QueuedMessage, type ServerSettings, type SessionSummaryV2, type SessionSummaryWithQueueV2, type StorageInfoFrame,
 } from '@perimeter/protocol';
-import { Hub, type Dispatch, type ReplyData, type SessionRegistry } from './hub.js';
+import { Hub, type Dispatch, type HubConn, type ReplyData, type SessionRegistry } from './hub.js';
 import { hostCommandTimeoutMs } from './hostlink.js';
 import type { Draft } from './stream.js';
 import { startHubServer, type HubServer, type HubServerOptions } from './wss.js';
@@ -74,11 +85,11 @@ export class BetaRegistry implements SessionRegistry {
 }
 
 /**
- * Возможности, которые бета имеет всегда (wss.ts: панели, браузер, аккаунты, MCP) и которые хаб объявляет от её имени
- * в ack на hello: статические — с ними хаб стартует (до подключения беты — честные ошибки HOST_UNAVAILABLE), остальные
- * (delegate, harness, server.settings) — из рукопожатия с бетой (hostFeaturesOf после него).
+ * Возможности, которые бета имеет всегда (wss.ts: панели, браузер, аккаунты, MCP, ключи пользователя службы) и которые
+ * хаб объявляет от её имени в ack на hello: статические — с ними хаб стартует (до подключения беты — честные ошибки
+ * HOST_UNAVAILABLE), остальные (delegate, harness, server.settings) — из рукопожатия с бетой (hostFeaturesOf после него).
  */
-export const BETA_STATIC_FEATURES: readonly string[] = ['panels', 'rb', 'accounts', 'mcp', 'profiles'];
+export const BETA_STATIC_FEATURES: readonly string[] = ['panels', 'rb', 'accounts', 'mcp', 'profiles', 'keys'];
 /** Что бета объявила: delegate — по 'delegate-settings' в ack (бета ≥ 0.3.21), server.settings — по ack, harness — по списку harnesses в hello. */
 export function betaDynamicFeatures(features: readonly string[], harnesses: readonly unknown[] | undefined): string[] {
   return [
@@ -97,6 +108,14 @@ interface QueueRec { itemId?: string; inFlight?: InFlight; sent: boolean; everSe
 interface InFlight { clientTag?: string; text: string; images: number; itemId?: string; linked?: string }
 
 interface Pending { resolve: (r: ReplyData) => void; timer: NodeJS.Timeout }
+
+/** Элемент ленты из cmd:transcript.get беты (supervisor/src/transcript.ts · TranscriptItem): те же виды и данные, форма — структурная (хаб от supervisor'а не зависит). */
+interface TranscriptItem { kind: 'user' | 'text' | 'thinking' | 'tool-use' | 'tool-result' | 'state' | 'compact'; data: Record<string, unknown> }
+/** Ответ cmd:transcript.get: элементы (у Claude — последние 500, у харнесов с журналом ленты — всё) и последний seq беты на момент чтения. */
+interface TranscriptData { items?: unknown; lastSeq?: unknown }
+
+/** Состояние истории сессии: idle — ещё не решали; loading — транскрипт укладывается (живые кадры — в holding); done — журнал покрывает (или бета ответила, что истории нет); failed — неудача (счётчик попыток). */
+interface History { state: 'idle' | 'loading' | 'done'; promise?: Promise<void>; holding?: Array<() => void>; failures: number }
 
 export interface BetaAdapterOptions {
   /** где бета: ws://127.0.0.1:<порт> */
@@ -118,7 +137,18 @@ const COMMAND_TIMEOUT_MS = 30_000;
 const SEQ_MAP_MAX = 2000;
 const RESYNC_DEBOUNCE_MS = 150;
 const SESSION_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
+/** сколько элементов транскрипта укладывать за такт (между тактами — setImmediate: хаб отвечает клиентам) */
+const HISTORY_CHUNK = 50;
+/** сколько открытие сессии ждёт укладки истории: дальше — лента как есть (элементы истории придут upsert'ами), пульт не должен ждать дольше своего таймаута команды (15 с) */
+const HISTORY_OPEN_WAIT_MS = 8_000;
+/** неудач укладки истории (бета отказала/оборвалась) до «хватит пробовать» на этот запуск */
+const HISTORY_FAILURES_MAX = 3;
+/** записи журнала после дыры, которые не переигрываются: сообщения и сжатия — в транскрипте, результат приклеивается к вызову, статусы реплик — с самой репликой */
+const REPLAY_SKIP: readonly string[] = ['event:feed.hole', 'event:message.assistant', 'event:message.user', 'event:context.compact', 'event:queue.status'];
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
+/** Обещание с потолком ожидания: уложиться не успело — отпускаем (сама укладка продолжается). */
+const within = (p: Promise<void>, ms: number): Promise<void> => new Promise((resolve) => { const t = setTimeout(resolve, ms); t.unref?.(); void p.then(() => { clearTimeout(t); resolve(); }, () => { clearTimeout(t); resolve(); }); });
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 export class BetaAdapter {
@@ -141,6 +171,10 @@ export class BetaAdapter {
   private readonly rbs = new Map<string, Set<string>>();
   /** `client|rbId` — подписка браузера с подтверждением кадров (кадры ей — reliable) */
   private readonly rbAck = new Set<string>();
+  /** история из транскрипта по сессии (Н3): состояние укладки, обещание открытия, неудачи */
+  private readonly history = new Map<string, History>();
+  /** сессии, чей журнал пересобирается: живые кадры потока удерживаются здесь до конца укладки и применяются следом */
+  private readonly holding = new Map<string, Array<() => void>>();
   private resyncTimer: NodeJS.Timeout | null = null;
   private resyncInflight = false;
   private readonly retry: [number, number];
@@ -174,12 +208,17 @@ export class BetaAdapter {
   /** Оборвать соединение с бетой (тесты, диагностика): close-обработчик переподключит с догоном по lastSeq. */
   drop(): void { this.ws?.close(4009, 'drop'); }
 
-  /** Команда клиента — бете; связи нет или бета молчит — честная ошибка, команда не теряется молча. */
+  /** Команда клиента — бете; связи нет или бета молчит — честная ошибка, команда не теряется молча. Реплика в сессию без истории в журнале — после её укладки (иначе элемент user встанет раньше истории). */
   readonly dispatch: Dispatch = (frame, client): Promise<ReplyData> | ReplyData => {
     if (!this.connected || !this.ws) return { ok: false, code: HOST_LINK_ERRORS.HOST_UNAVAILABLE, message: 'бета-супервизор не подключён' };
     const type = String(frame['type']);
     if (V2_TRANSFER.includes(type)) return { ok: false, code: 'UNSUPPORTED', message: 'перенос кусками умеет только хост v2: здесь бета — перенос одним кадром (cmd:session.export / cmd:session.import)' };
     const sid = typeof frame['sessionId'] === 'string' ? frame['sessionId'] : undefined;
+    if (type === 'cmd:message.send' && sid !== undefined && this.wantsHistory(sid)) return this.ensureHistory(sid, HISTORY_OPEN_WAIT_MS).then(() => this.dispatchFrame(frame, client, sid, type));
+    return this.dispatchFrame(frame, client, sid, type);
+  };
+
+  private dispatchFrame(frame: Record<string, unknown>, client: HubConn, sid: string | undefined, type: string): Promise<ReplyData> | ReplyData {
     // терминал/браузер по attach: подписчика запоминаем до команды — кадры между attach и ack не теряются
     if (type === 'cmd:term.attach' && typeof frame['termId'] === 'string') this.slot(this.terms, frame['termId'], () => new Set<string>()).add(client.id);
     if (type === 'cmd:rb.attach' && typeof frame['rbId'] === 'string') {
@@ -301,6 +340,11 @@ export class BetaAdapter {
     const type = f['type'] as string;
     const sid = typeof f['sessionId'] === 'string' ? f['sessionId'] : undefined;
     const seq = typeof f['seq'] === 'number' ? f['seq'] : 0;
+    // журнал сессии пересобирается (история из транскрипта): кадры её потока — после укладки, по порядку; панели и реестр — мимо
+    if (sid !== undefined && this.holding.has(sid) && !type.startsWith('event:term.') && !type.startsWith('event:rb.') && type !== 'event:session.created') {
+      this.holding.get(sid)!.push(() => this.onEvent(f));
+      return;
+    }
     switch (type) {
       case 'event:hello': return this.onHello(f);
       case 'event:session.created': {
@@ -523,7 +567,7 @@ export class BetaAdapter {
     if (isObject(data['session'])) this.mirror(data['session'] as BetaSummary);
     switch (type) {
       case 'cmd:session.delete':
-        if (sid) { this.registry.sessions.delete(sid); this.lastSeq.delete(sid); this.seqMap.delete(sid); this.queueRecs.delete(sid); this.sends.delete(sid); this.hub.sessionDeleted(sid); }
+        if (sid) { this.registry.sessions.delete(sid); this.lastSeq.delete(sid); this.seqMap.delete(sid); this.queueRecs.delete(sid); this.sends.delete(sid); this.history.delete(sid); this.holding.delete(sid); this.hub.sessionDeleted(sid); }
         return;
       case 'cmd:session.new':
         // created приходит кадром раньше ack; не пришёл (гонка в бете) — сверяем список
@@ -601,6 +645,162 @@ export class BetaAdapter {
       }).catch(() => { this.resyncInflight = false; });
     }, RESYNC_DEBOUNCE_MS);
     this.resyncTimer.unref?.();
+  }
+
+  /* ───── история из транскрипта беты (Н3) ───── */
+
+  /** История сессии нужна (журнал не покрывает) и её укладка ещё не сделана — или идёт (тогда подождать). */
+  private wantsHistory(sid: string): boolean {
+    const st = this.history.get(sid);
+    if (st?.state === 'loading') return true;
+    if (st?.state === 'done') return false;
+    if (!this.registry.sessions.has(sid)) return false; // бета сессию не знает — читать нечего
+    return !this.covered(sid);
+  }
+
+  /** Покрывает ли журнал хаба историю сессии с самого начала: непуст, без дыры в начале, первая запись — из транскрипта, `beta:0` (ринг беты отдал всё) или реплика через хаб (сессия рождена при нас); либо журнал уже собран из транскрипта. */
+  private covered(sid: string): boolean {
+    const h = this.hub.stream(sid).head();
+    if (h.empty || h.hole) return false;
+    return h.transcript || h.x === null || h.x === TRANSCRIPT_SOURCE || h.x === `${BETA_SOURCE}:0`;
+  }
+
+  /**
+   * История сессии из транскрипта беты — к моменту открытия (hub.beforeOpen) или реплики (dispatch): уже покрыта — сразу;
+   * укладка идёт — тем же обещанием; иначе — начать. Открытие ждёт не дольше waitMs (пульт не должен пережить свой
+   * таймаут команды): дальше — лента как есть, элементы истории придут подписчикам upsert'ами. Ошибка — не открытию мешать.
+   */
+  ensureHistory(sid: string, waitMs = HISTORY_OPEN_WAIT_MS): Promise<void> {
+    const st = this.history.get(sid);
+    if (st?.state === 'loading') return within(st.promise!, waitMs);
+    if (!this.wantsHistory(sid)) { if (st === undefined) this.history.set(sid, { state: 'done', failures: 0 }); return Promise.resolve(); }
+    if (!this.connected) return Promise.resolve(); // беты нет — прочитаем при следующем открытии
+    const h: History = { state: 'loading', failures: st?.failures ?? 0, holding: [] };
+    this.holding.set(sid, h.holding!);
+    this.history.set(sid, h);
+    h.promise = this.loadHistory(sid, h);
+    return within(h.promise, waitMs);
+  }
+
+  /** Состояние истории сессии (тесты, диагностика): idle / loading / done. */
+  historyState(sid: string): 'idle' | 'loading' | 'done' { return this.history.get(sid)?.state ?? 'idle'; }
+
+  private async loadHistory(sid: string, h: History): Promise<void> {
+    const hold = h.holding ?? [];
+    try {
+      const r = await this.request({ type: 'cmd:transcript.get', sessionId: sid });
+      if (!r.ok) throw new Error(`${r.code}: ${r.message.slice(0, 160)}`);
+      const data = isObject(r.data) ? (r.data as unknown as TranscriptData) : {};
+      const items = (Array.isArray(data.items) ? data.items : []).filter((it) => isObject(it) && typeof it['kind'] === 'string') as unknown as TranscriptItem[];
+      const betaLast = typeof data.lastSeq === 'number' ? data.lastSeq : -1;
+      // прежний журнал прочь (файл, проекция, карточки): записи после дыры вернём переигрышем
+      const old = this.hub.resetStream(sid);
+      this.seqMap.delete(sid);
+      for (const [i, it] of items.entries()) {
+        this.applyTranscriptItem(sid, it, i === items.length - 1 ? betaLast : null);
+        if (i % HISTORY_CHUNK === HISTORY_CHUNK - 1) await tick(); // хаб отвечает клиентам между порциями
+      }
+      this.replayRecords(sid, old, items.length > 0);
+      // курсор беты — на момент чтения: догон из ринга и живые кадры ниже него — дубли, пропускаются (seen)
+      const cur = this.cursorOf(sid);
+      if (betaLast > cur) this.lastSeq.set(sid, betaLast);
+      // записи очереди беты ссылались на элементы прежнего журнала — заново без элементов
+      this.queueRecs.delete(sid);
+      const s = this.registry.sessions.get(sid);
+      if (s) this.seedQueue(sid, s.queue ?? []);
+      this.holding.delete(sid);
+      for (const apply of hold) apply();
+      h.state = 'done';
+      this.log(`[beta-adapter] история сессии ${sid.slice(0, 8)} из транскрипта: ${items.length} элементов, курсор беты ${betaLast}, переиграно ${old.length} записей, после укладки применено ${hold.length} кадров`);
+    } catch (e) {
+      // бета отказала или связь оборвалась: журнал как был, удержанные кадры — применить; ещё попытки при следующих открытиях
+      this.holding.delete(sid);
+      for (const apply of hold) apply();
+      h.failures++;
+      h.state = h.failures >= HISTORY_FAILURES_MAX ? 'done' : 'idle';
+      this.log(`[beta-adapter] история сессии ${sid.slice(0, 8)} не прочитана (${String((e as Error).message).slice(0, 200)}) — попытка ${h.failures}/${HISTORY_FAILURES_MAX}`);
+    }
+  }
+
+  /**
+   * Элемент транскрипта → кадры v1 (той формы, что идёт от движка беты и что проектор хаба сворачивает в элементы):
+   * реплика — элемент user со статусом sent (агент её уже взял); текст и размышление — message.assistant с блоком;
+   * вызов — tool_use, результат — message.user с toolUseId (проектор приклеит второй версией вызова); сжатие — строка
+   * с цифрами и изложение под ней. betaLast — курсор беты в x последнего кадра (после рестарта хаба — догон без дублей),
+   * остальным — `transcript`. Элементы без обязательных полей пропускаются (журнал беты терпимый, мы тоже).
+   */
+  private applyTranscriptItem(sid: string, it: TranscriptItem, betaLast: number | null): void {
+    const d = it.data;
+    const x = betaLast !== null && betaLast >= 0 ? `${BETA_SOURCE}:${betaLast}` : TRANSCRIPT_SOURCE;
+    const text = (k: string): string => (typeof d[k] === 'string' ? d[k] as string : '');
+    const emit = (draft: Record<string, unknown>): void => {
+      const r = this.hub.emit(sid, draft as Draft, x);
+      if (!r.ok) this.log(`[beta-adapter] кадр из транскрипта не прошёл схему (${String(draft['type'])}, ${it.kind}): ${r.error.slice(0, 200)}`);
+    };
+    switch (it.kind) {
+      case 'user': {
+        const t = text('text');
+        if (t === '') return;
+        const images = Array.isArray(d['images']) ? (d['images'] as unknown[]).length : 0;
+        this.hub.user(sid, t, { ...(images > 0 ? { images } : {}), status: 'sent', x });
+        return;
+      }
+      case 'text': {
+        const t = text('text');
+        if (t !== '') emit({ type: 'event:message.assistant', messageId: 'transcript', block: { type: 'text', text: t } });
+        return;
+      }
+      case 'thinking': {
+        const t = text('text');
+        if (t !== '') emit({ type: 'event:message.assistant', messageId: 'transcript', block: { type: 'thinking', thinking: t } });
+        return;
+      }
+      case 'tool-use': {
+        const id = text('id');
+        const name = text('name');
+        if (id === '' || name === '') return;
+        emit({ type: 'event:message.assistant', messageId: 'transcript', block: { type: 'tool_use', id, name, input: d['input'] } });
+        if (d['result'] !== undefined) emit({ type: 'event:message.user', toolUseId: id, toolName: name, result: d['result'], ...(d['isError'] === true ? { isError: true } : {}) });
+        return;
+      }
+      case 'tool-result': {
+        // результат без своей карточки вызова (вызов до предела транскрипта): проектору не к чему приклеить — пропускаем
+        return;
+      }
+      case 'compact': {
+        if (d['failed'] === true) { emit({ type: 'event:context.compact', phase: 'failed', ...(typeof d['error'] === 'string' ? { error: d['error'] as string } : {}) }); return; }
+        const num = (k: string): number | undefined => (typeof d[k] === 'number' && Number.isFinite(d[k]) ? d[k] as number : undefined);
+        const trigger = d['trigger'] === 'manual' || d['trigger'] === 'auto' ? d['trigger'] as 'manual' | 'auto' : undefined;
+        emit({ type: 'event:context.compact', phase: 'done', ...(trigger ? { trigger } : {}), ...(num('preTokens') !== undefined ? { preTokens: num('preTokens') } : {}), ...(num('postTokens') !== undefined ? { postTokens: num('postTokens') } : {}), ...(num('durationMs') !== undefined ? { durationMs: num('durationMs') } : {}) });
+        const summary = text('summary');
+        if (summary !== '') emit({ type: 'event:context.compact', phase: 'summary', summary });
+        return;
+      }
+      default:
+    }
+  }
+
+  /**
+   * Записи прежнего журнала — снова в поток: итоги хода, состояния, ошибки, карточки, субагенты — всего, чего в
+   * транскрипте нет (сообщения и сжатия — там, статусы реплик — с самой репликой). Реплика через хаб: взятая агентом —
+   * в транскрипте (пропускаем), ждущая или снятая — элементом с её статусом; без транскрипта — все.
+   */
+  private replayRecords(sid: string, old: JournalRecord[], hasTranscript: boolean): void {
+    const statuses = new Map<string, 'sent' | 'dropped'>();
+    for (const rec of old) if (rec.t === 'e' && rec.f.type === 'event:queue.status' && rec.iv) statuses.set(rec.iv.id, rec.f['status'] === 'dropped' ? 'dropped' : 'sent');
+    for (const rec of old) {
+      if (rec.t === 'e') {
+        const type = rec.f.type;
+        if (REPLAY_SKIP.includes(type) || !KNOWN_EVENT_TYPES.includes(type)) continue;
+        const { v: _v, ts: _ts, seq: _seq, sessionId: _sid, ...draft } = rec.f as Record<string, unknown>;
+        const r = this.hub.emit(sid, draft as Draft, rec.x);
+        if (r.ok && rec.x !== undefined) { const n = Number(rec.x.slice(rec.x.lastIndexOf(':') + 1)); if (Number.isSafeInteger(n)) this.remember(sid, n, r.seq); }
+        continue;
+      }
+      const status = rec.iv !== undefined ? statuses.get(rec.iv.id) : undefined;
+      if (hasTranscript && status === 'sent') continue;
+      this.hub.user(sid, rec.text, { ...(rec.images !== undefined ? { images: rec.images } : {}), ...(rec.clientTag !== undefined ? { clientTag: rec.clientTag } : {}), ...(rec.internal ? { internal: true } : {}), ...(status !== undefined ? { status } : {}) });
+    }
   }
 
   /* ───── вспомогательное ───── */
@@ -686,6 +886,8 @@ export async function startBetaHub(o: BetaHubOptions): Promise<BetaHub> {
     feedsDir: o.feedsDir, version: o.version, registry, now: o.now, log: o.log,
     devices, pairing,
     upstreamProjects: { list: () => registry.projects, storageInfo: () => registry.storage },
+    // первое открытие сессии уровнем 2 — история из транскрипта беты до снапшота (Н3)
+    beforeOpen: (sessionId) => new Promise<void>((resolve) => { void adapter.ensureHistory(sessionId).then(() => resolve(), () => resolve()); }),
     onSeq: (sessionId, seq) => { registry.seqs.set(sessionId, seq); },
     dispatch: (frame, client) => adapter.dispatch(frame, client),
     detach: (clientId) => adapter.detach(clientId),

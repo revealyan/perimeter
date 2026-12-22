@@ -5,12 +5,12 @@
 // бете; терминал адресно (attach с двух, detach); поиск по тексту из беты; переподключение адаптера — догон без дублей;
 // рестарт хаба — журнал переживает; путь уровня 1 на хабе — как был.
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ENVELOPE_VERSION, snapshotSchema, type SessionSummaryV2 } from '@perimeter/protocol';
+import { ENVELOPE_VERSION, snapshotSchema, type FeedItem, type SessionSummaryV2 } from '@perimeter/protocol';
 import { SessionManager } from '../../supervisor/src/session/manager.js';
 import type { SdkMsg } from '../../supervisor/src/session/types.js';
 import { WssServer, type WssOptions } from '../../supervisor/src/wss.js';
@@ -18,8 +18,9 @@ import { ProfileRegistry } from '../../supervisor/src/profiles.js';
 import { transcriptPath } from '../../supervisor/src/transcript.js';
 import { appendFileSync, mkdirSync as mkdirP } from 'node:fs';
 import { dirname } from 'node:path';
+import { readJournal } from './journal.js';
 import { ProjectStore as BetaProjects } from '../../supervisor/src/projects.js';
-import { startBetaHub, type BetaHub } from './beta-adapter.js';
+import { BETA_SOURCE, startBetaHub, type BetaHub } from './beta-adapter.js';
 
 type Frame = Record<string, unknown>;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -149,13 +150,20 @@ const stands: Stand[] = [];
 const dirs: string[] = [];
 const savedEnv = process.env['CLAUDE_CONFIG_DIR'];
 afterEach(async () => {
+  // остановка — по шагам с поимкой: упавший стенд не должен оставить ни сокетов, ни папок в tmp
   for (const s of stands.splice(0)) {
-    for (const p of s.peers) p.close();
-    for (const h of s.hubs) await h.server.close().catch(() => undefined);
-    await s.beta.stop().catch(() => undefined);
+    for (const p of s.peers) { try { p.close(); } catch { /* уже */ } }
+    for (const h of s.hubs) { try { await h.server.close(); } catch { /* уже */ } }
+    try { await s.beta.stop(); } catch { /* уже */ }
   }
   if (savedEnv === undefined) delete process.env['CLAUDE_CONFIG_DIR']; else process.env['CLAUDE_CONFIG_DIR'] = savedEnv;
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  // сценарный движок дописывает транскрипт реплики (taken) и после остановки стенда — папку убираем ещё раз, когда он умолкнет
+  const gone = dirs.splice(0);
+  const clean = (): void => { for (const d of gone) { try { rmSync(d, { recursive: true, force: true }); } catch { /* занято — tmp почистится */ } } };
+  clean();
+  await sleep(300);
+  clean();
+  setTimeout(clean, 2000).unref?.();
 });
 
 /** Стенд: демо-супервизор беты + хаб в режиме адаптера (данные — во временной папке, транскрипты беты — туда же: папки ~/.claude не трогаем). */
@@ -198,6 +206,38 @@ async function subscribe(p: Peer, sid: string): Promise<void> {
   expect(r['ok']).toBe(true);
   const kind = (dataOf(r)['resume'] as { kind: string }).kind;
   if (kind === 'catchup') await until('догон подписки закончился', () => p.of('event:feed.sync').some((f) => f['sessionId'] === sid && f['phase'] === 'end'));
+}
+
+/**
+ * Старая сессия беты «как после рестарта supervisor'а» (Н3): реестр восстановлен с claudeSessionId и cwd, seq далеко
+ * за пределами ринга (hello с lastSeq −1 → RESYNC_NEEDED), транскрипт Claude — jsonl в CLAUDE_CONFIG_DIR стенда.
+ * Элементы: реплика, размышление + текст, вызов Bash с результатом, сжатие с изложением, ещё реплика и ответ.
+ */
+const CLAUDE_SID = 'aaaa1111-2222-4333-8444-555566667777';
+function restoreWithTranscript(st: Stand, lines?: unknown[]): string {
+  const sid = randomUUID();
+  const cwd = join(st.dir, 'proj');
+  mkdirSync(cwd, { recursive: true });
+  st.beta.manager.restore([{ id: sid, name: 'старая с транскриптом', claudeSessionId: CLAUDE_SID, cwd, lastSeq: 50 }], undefined);
+  const t = transcriptPath(process.env['CLAUDE_CONFIG_DIR']!, cwd, CLAUDE_SID);
+  mkdirSync(dirname(t), { recursive: true });
+  writeFileSync(t, (lines ?? [
+    { type: 'user', cwd, message: { role: 'user', content: 'Первый вопрос' } },
+    { type: 'assistant', cwd, message: { id: 'm1', content: [{ type: 'thinking', thinking: 'Думаю над вопросом' }, { type: 'text', text: 'Отвечаю на первый' }] } },
+    { type: 'assistant', cwd, message: { id: 'm2', content: [{ type: 'tool_use', id: 'toolu_a', name: 'Bash', input: { command: 'ls -la' } }] } },
+    { type: 'user', cwd, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_a', content: 'file.txt' }] }, toolUseResult: { stdout: 'file.txt' } },
+    { type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'auto', preTokens: 1000, postTokens: 100 } },
+    { type: 'user', isCompactSummary: true, message: { role: 'user', content: 'This session is being continued from a previous conversation\n\nSummary:\n1. Сделано: ответ на первый' } },
+    { type: 'user', cwd, message: { role: 'user', content: 'Второй вопрос' } },
+    { type: 'assistant', cwd, message: { id: 'm3', content: [{ type: 'text', text: 'Второй ответ' }] } },
+  ]).map((l) => JSON.stringify(l)).join('\n') + '\n', 'utf8');
+  return sid;
+}
+
+/** Хаб узнаёт восстановленную сессию: переподключение адаптера (hello беты с ней). */
+async function learnRestored(st: Stand, sid: string): Promise<void> {
+  st.hub.adapter.drop();
+  await until('адаптер переподключился, сессия в зеркале', async () => { await sleep(50); return st.hub.adapter.connected && st.hub.registry.sessions.has(sid); }, 10_000);
 }
 
 describe('адаптер «бета → хаб»', { timeout: 40_000 }, () => {
@@ -567,5 +607,151 @@ describe('адаптер «бета → хаб»', { timeout: 40_000 }, () => {
     expect(ok['ok']).toBe(true);
     expect(st.beta.manager.get(sid)?.name).toBe('переименована');
     await until('session.updated дошёл', () => p.of('event:session.updated').some((f) => (f['session'] as { name: string }).name === 'переименована'));
+  });
+
+  /* ─── Н3: история до хаба из транскрипта беты; реплика мимо хаба ─── */
+
+  it('история до хаба: старая сессия (журнал хаба с дырой и хвостом) — при первом открытии история из transcript.get: снапшот отдаёт ленту целиком, записи после дыры переиграны, реплики sent, один раз на сессию', async () => {
+    const log: string[] = [];
+    const st = await stand({ log: (l) => log.push(l) });
+    const sid = restoreWithTranscript(st);
+    // хаб узнаёт сессию из hello (реестр); в бете после ринга осталось событие (итог хода seq 50) — в журнале хаба дыра и хвост
+    await learnRestored(st, sid);
+    const stream = st.hub.server.hub.stream(sid);
+    stream.markHole();
+    st.hub.server.hub.emit(sid, { type: 'event:turn.result', subtype: 'success', numTurns: 7, durationMs: 5 }, `${BETA_SOURCE}:50`);
+    expect(stream.head()).toEqual({ empty: false, hole: true, x: null, transcript: false });
+    expect(st.hub.adapter.historyState(sid)).toBe('idle'); // до открытия историю не читали
+    const p = await peer(st.hub.server.url, st);
+    await subscribe(p, sid);
+    await until('история уложена', () => st.hub.adapter.historyState(sid) === 'done', 10_000);
+    expect(log.some((l) => /история сессии .* из транскрипта: 7 элементов, курсор беты 50, переиграно 2 записей/.test(l))).toBe(true);
+    const snap = snapshotSchema.parse(dataOf(await p.cmd({ type: 'cmd:snapshot.get', sessionId: sid })));
+    // снапшот — лентой, с первых: реплика, размышление, текст, вызов, сжатие, реплика, ответ, итог хода (переигран после истории)
+    expect(snap.items.map((i) => i.kind)).toEqual(['user', 'thinking', 'text', 'tool', 'compact', 'user', 'text', 'turn']);
+    expect(snap.items.find((i) => i.kind === 'turn')!.data).toMatchObject({ numTurns: 7 });
+    const users = snap.items.filter((i) => i.kind === 'user');
+    expect(users.map((u) => (u.data as { text: string }).text)).toEqual(['Первый вопрос', 'Второй вопрос']);
+    expect(users.every((u) => (u.data as { status: string }).status === 'sent')).toBe(true);
+    const tool = snap.items.find((i) => i.kind === 'tool')!;
+    expect(tool).toMatchObject({ v: 2 });
+    expect(tool.data).toMatchObject({ tool: 'Bash', kind: 'command', title: 'ls -la', callId: 'toolu_a', status: 'done' });
+    expect((tool.data as { result: unknown }).result).toEqual({ stdout: 'file.txt' });
+    const compact = snap.items.find((i) => i.kind === 'compact')!;
+    expect(compact.data).toMatchObject({ phase: 'done', trigger: 'auto', preTokens: 1000, postTokens: 100 });
+    expect((compact.data as { summary: string }).summary).toMatch(/Сделано/);
+    expect((snap.items.find((i) => i.kind === 'thinking')!.data as { text: string }).text).toBe('Думаю над вопросом');
+    // журнал хаба: записи из транскрипта (x: transcript), последняя — с курсором беты; дыры больше нет; journal покрывает историю
+    const records = readJournal(join(st.dir, 'feeds'), sid).records;
+    expect(records.some((r) => r.x === 'transcript')).toBe(true);
+    expect(records.some((r) => r.t === 'e' && r.f.type === 'event:feed.hole')).toBe(false); // дыра ушла вместе с прежним журналом
+    // семь элементов истории — девять записей (вызов + результат, сжатие + изложение), затем итог хода с прежним источником beta:50
+    const turnAt = records.findIndex((r) => r.t === 'e' && r.f.type === 'event:turn.result');
+    expect(turnAt).toBe(9);
+    expect(records[turnAt]!.x).toBe('beta:50');
+    expect(st.hub.server.hub.stream(sid).head()).toEqual({ empty: false, hole: false, x: 'transcript', transcript: true });
+    expect(st.hub.adapter.betaLastSeq(sid)).toBe(50);
+    expect(st.hub.adapter.hubSeqOf(sid, 50)).toBe(records[turnAt]!.seq); // карта seq беты → хаба переиграна
+    // второй клиент, повторное открытие — та же лента (без пересборки: id элементов не менялись)
+    const q = await peer(st.hub.server.url, st);
+    await subscribe(q, sid);
+    expect(st.hub.adapter.historyState(sid)).toBe('done');
+    const snap2 = snapshotSchema.parse(dataOf(await q.cmd({ type: 'cmd:snapshot.get', sessionId: sid })));
+    expect(snap2.items.map((i) => i.id)).toEqual(snap.items.map((i) => i.id));
+    expect(readJournal(join(st.dir, 'feeds'), sid).records).toHaveLength(records.length);
+    // поиску хаба история тоже видна
+    const s = await p.cmd({ type: 'cmd:search.query', query: 'отвечаю на первый' });
+    expect((dataOf(s)['results'] as Array<{ sessionId: string; kind: string }>).some((x) => x.sessionId === sid && x.kind === 'text')).toBe(true);
+  });
+
+  it('рестарт хаба после укладки истории: журнал переживает, догон по курсору беты из журнала — без RESYNC и повторного чтения, лента та же', async () => {
+    const st = await stand();
+    const sid = restoreWithTranscript(st);
+    await learnRestored(st, sid);
+    const p = await peer(st.hub.server.url, st);
+    await subscribe(p, sid);
+    await until('история уложена', () => st.hub.adapter.historyState(sid) === 'done', 10_000);
+    const before = snapshotSchema.parse(dataOf(await p.cmd({ type: 'cmd:snapshot.get', sessionId: sid }))).items.map((i) => `${i.id}:${i.kind}`);
+    expect(before).toHaveLength(7);
+    p.close();
+    await st.hub.server.close();
+    // новый хаб на том же журнале: hello с курсором beta:50 → бета не догоняет и не просит ресинк
+    const hub2 = await addHub(st);
+    await sleep(300);
+    const q = await peer(hub2.server.url, st);
+    await subscribe(q, sid);
+    expect(hub2.adapter.historyState(sid)).toBe('done');
+    expect(hub2.adapter.betaLastSeq(sid)).toBe(50);
+    const records = readJournal(join(st.dir, 'feeds'), sid).records;
+    expect(records.some((r) => r.t === 'e' && r.f.type === 'event:feed.hole')).toBe(false);
+    const snap = snapshotSchema.parse(dataOf(await q.cmd({ type: 'cmd:snapshot.get', sessionId: sid })));
+    expect(snap.items.map((i) => `${i.id}:${i.kind}`)).toEqual(before);
+    expect(snap.items.map((i) => i.kind)).toEqual(['user', 'thinking', 'text', 'tool', 'compact', 'user', 'text']);
+  });
+
+  it('история: длинный транскрипт (300 реплик и ответов) — порциями; страницы ленты отдают всё до первого элемента, без дублей', async () => {
+    const st = await stand();
+    const lines: unknown[] = [];
+    for (let i = 0; i < 300; i++) {
+      lines.push({ type: 'user', message: { role: 'user', content: `Вопрос ${i}` } });
+      lines.push({ type: 'assistant', message: { id: `m${i}`, content: [{ type: 'text', text: `Ответ ${i}` }] } });
+    }
+    const sid = restoreWithTranscript(st, lines);
+    await learnRestored(st, sid);
+    const p = await peer(st.hub.server.url, st);
+    await subscribe(p, sid);
+    await until('история уложена', () => st.hub.adapter.historyState(sid) === 'done', 20_000);
+    const snap = snapshotSchema.parse(dataOf(await p.cmd({ type: 'cmd:snapshot.get', sessionId: sid })));
+    expect(snap.items.length).toBe(50);
+    expect(snap.next).not.toBeNull();
+    const all: FeedItem[] = [...snap.items];
+    let cursor: string | null = snap.next as string | null;
+    let pages = 0;
+    while (cursor !== null && pages < 50) {
+      const r = await p.cmd({ type: 'cmd:feed.page', sessionId: sid, before: cursor });
+      expect(r['ok']).toBe(true);
+      const d = dataOf(r) as { items: FeedItem[]; next: string | null };
+      all.push(...d.items);
+      cursor = d.next;
+      pages++;
+    }
+    expect(pages).toBeGreaterThan(1);
+    // бета читает из транскрипта последние 500 элементов (readTranscriptItems): Вопрос 50 … Ответ 299
+    expect(pages).toBeGreaterThan(1);
+    // снапшот — последние 50 лентой (с первых: Вопрос 275…Ответ 299), каждая страница — старее, тем же порядком
+    const texts = (xs: FeedItem[]) => xs.map((i) => (i.data as { text: string }).text);
+    expect(all).toHaveLength(500);
+    expect(new Set(all.map((i) => i.id)).size).toBe(500);
+    expect(texts(all.slice(0, 2))).toEqual(['Вопрос 275', 'Ответ 275']);
+    expect(texts(all.slice(-50, -48))).toEqual(['Вопрос 50', 'Ответ 50']); // первая пара самой старой страницы
+    expect(texts(all.slice(48, 52))).toEqual(['Вопрос 299', 'Ответ 299', 'Вопрос 250', 'Ответ 250']); // стык страниц без дыры и дубля
+    expect(all.filter((i) => i.kind === 'user').every((i) => (i.data as { status: string }).status === 'sent')).toBe(true);
+    const records = readJournal(join(st.dir, 'feeds'), sid).records;
+    expect(records).toHaveLength(500);
+    expect(records.filter((r) => r.x === 'transcript')).toHaveLength(499);
+  });
+
+  it('реплика мимо хаба: другой клиент беты пишет в занятую сессию — бета ставит её в очередь (на проводе — только очередью), в ленте хаба элемент user (queued → sent)', async () => {
+    const st = await stand();
+    const p = await peer(st.hub.server.url, st);
+    const sid = await newSession(p);
+    await until('сессия инициализирована', () => st.beta.manager.get(sid)?.state === 'idle');
+    await subscribe(p, sid);
+    await p.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'занят: первый ход' });
+    await until('печать пошла', () => p.of('event:feed.delta').some((f) => f['sessionId'] === sid));
+    const old = await Peer.open(st.beta.url);
+    st.peers.push(old);
+    await old.hello(1);
+    const r = await old.cmd({ type: 'cmd:message.send', sessionId: sid, text: 'Реплика из старого окна', clientTag: 'old-1' });
+    expect(r['ok']).toBe(true);
+    // реплика не проходила через хаб: элемент рождается по event:session.queue беты, с меткой клиента
+    await until('элемент user в ленте хаба', () => p.items('user').some((i) => (i['data'] as { text: string }).text === 'Реплика из старого окна'), 10_000);
+    const mine = p.items('user').find((i) => (i['data'] as { text: string }).text === 'Реплика из старого окна')!;
+    expect((p.store().get(String(mine['id']))!['data'] as { status: string }).status).toBe('queued');
+    expect(p.of('event:session.queue').some((f) => f['sessionId'] === sid && (f['queue'] as Array<{ id: string }>).some((q) => q.id === 'old-1'))).toBe(true);
+    // в спокойную сессию бета очередь не ведёт (pushQueue только при busy) — на проводе реплики нет вовсе; здесь — занятая, очередь закрывается по транскрипту
+    await until('реплика взята агентом', () => (p.store().get(String(mine['id']))!['data'] as { status: string }).status === 'sent', 15_000);
+    expect(p.items('user').map((i) => (i['data'] as { text: string }).text)).toEqual(['занят: первый ход', 'Реплика из старого окна']);
+    await until('второй ход дошёл движку', () => st.beta.script.received.includes('Реплика из старого окна'), 15_000);
   });
 });

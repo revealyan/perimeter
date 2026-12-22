@@ -271,7 +271,7 @@ describe('панели хоста: файлы, git, порты, нагрузка
     const hello1 = await old.cmd({ type: 'cmd:hello', lastSeq: {} });
     // уровень 1 — v1-набор плюс возможности хоста: старое окно незнакомые строки игнорирует
     // delegate (ЭП-2) — делегирование включено по умолчанию: хост объявляет и его; server.settings (22.12) — хост исполняет, уровням 1 и 2
-    expect(data(hello1)).toEqual({ features: ['ping', 'delegate-settings', 'server.settings', 'session.transfer', 'panels', 'delegate'] });
+    expect(data(hello1)).toEqual({ features: ['ping', 'delegate-settings', 'server.settings', 'session.transfer', 'panels', 'delegate', 'keys'] }); // keys — ключи пользователя службы объявляет всегда (ЭП-7, Н3)
     // хост без панелей (подставной движок без features): ack и features() без panels
     const token = randomBytes(8).toString('hex');
     const bare = new EngineHost({ port: 0, token, driver: { command: async (): Promise<{ ok: false; code: string; message: string }> => ({ ok: false, code: 'UNSUPPORTED', message: 'стенд без панелей' }) } as EngineDriver });

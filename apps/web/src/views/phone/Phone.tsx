@@ -304,14 +304,14 @@ function PKb() {
   );
 }
 
-function PSearch({ onOpen }: { onOpen: (id: string, jump?: ItemJump | null) => void }) {
+function PSearch({ onOpen, back }: { onOpen: (id: string, jump?: ItemJump | null) => void; back?: () => void }) {
   const c = useConsole();
   const [q, setQ] = useState('');
   const hits = searchDocs(SEARCH_DOCS, q);
-  if (c.live) return <PLiveSearch onOpen={onOpen} />;
+  if (c.live) return <PLiveSearch onOpen={onOpen} back={back} />;
   return (
     <>
-      <PHeader title="Поиск" back={() => undefined} />
+      <PHeader title="Поиск" back={back} />
       <div className="pbody pscroll" style={{ padding: '4px 16px 110px' }}>
         <div className="srch"><Icon n="search" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Сессии, задачи, база знаний" aria-label="Поиск" autoFocus /><span className="sp"></span></div>
         <div style={{ marginTop: 6 }}>
@@ -330,7 +330,7 @@ function PSearch({ onOpen }: { onOpen: (id: string, jump?: ItemJump | null) => v
 }
 
 /** Живой поиск на телефоне (Э3-7a): тот же cmd:search.query — строка, виды чипами, находки с подсветкой, «ещё». */
-function PLiveSearch({ onOpen }: { onOpen: (id: string, jump?: ItemJump | null) => void }) {
+function PLiveSearch({ onOpen, back }: { onOpen: (id: string, jump?: ItemJump | null) => void; back?: () => void }) {
   const c = useConsole();
   const source = c.source;
   const [q, setQ] = useState('');
@@ -346,7 +346,7 @@ function PLiveSearch({ onOpen }: { onOpen: (id: string, jump?: ItemJump | null) 
   const open = (hit: HubHit): void => onOpen(hit.sessionId, hit.itemId !== undefined ? { sessionId: hit.sessionId, itemId: hit.itemId } : null);
   return (
     <>
-      <PHeader title="Поиск" back={() => undefined} sub={<span>{online ? dotOk : dotOff} {c.live ? accessText(source?.access ?? 'connecting') : ''}</span>} />
+      <PHeader title="Поиск" back={back} sub={<span>{online ? dotOk : dotOff} {c.live ? accessText(source?.access ?? 'connecting') : ''}</span>} />
       <div className="pbody pscroll" style={{ padding: '4px 16px 110px' }} data-live="live-search" data-state={!online ? 'offline' : !can ? 'unsupported' : !asked ? 'idle' : r.loading ? 'loading' : r.error ? 'error' : count ? 'results' : 'empty'}>
         <div className="srch"><Icon n="search" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Сессии: имена, реплики, ответы, шаги" aria-label="Поиск" autoFocus /><span className="sp"></span>{r.loading && <span className="dim" style={{ fontSize: 13 }}>ищу…</span>}</div>
         <div className="pchips" style={{ padding: '8px 0 0' }}>
@@ -380,7 +380,7 @@ function PLiveSearch({ onOpen }: { onOpen: (id: string, jump?: ItemJump | null) 
 /** Настройки на телефоне: список разделов → раздел; разделом управляет «Ещё» (ссылка «Проекты» из новой сессии открывает его сразу). */
 function PSettings({ section, setSection }: { section: SectionId | null; setSection: (s: SectionId | null) => void }) {
   const c = useConsole();
-  const sections = visibleSections(c.live, { delegate: c.source?.canDelegate ?? false, accounts: c.source?.canAccounts ?? false, mcp: c.source?.canMcp ?? false });
+  const sections = visibleSections(c.live, { delegate: c.source?.canDelegate ?? false, accounts: c.source?.canAccounts ?? false, mcp: c.source?.canMcp ?? false, keys: c.source?.canKeys ?? false });
   if (!section) {
     return (
       <>
@@ -435,7 +435,7 @@ function PMore({ go, onOpen, screen, setScreen, section, setSection }: { go: (t:
   const planSid = c.live ? (c.view.kind === 'session' ? c.view.id : c.lastSessionId || null) : null;
   const plan = useSessionPlan(planSid);
   if (screen === 'kb') return <PKb />;
-  if (screen === 'search') return <PSearch onOpen={onOpen} />;
+  if (screen === 'search') return <PSearch onOpen={onOpen} back={() => setScreen(null)} />;
   if (screen === 'notif') return <><PHeader title="Уведомления" back={() => setScreen(null)} /><div className="pbody pscroll"><LiveEmpty title="Уведомления" text={LIVE_EMPTY.notify} /></div></>;
   if (screen === 'settings') return <PSettings section={section} setSection={setSection} />;
   if (screen === 'tasks' && c.live) return <PSessionTasks back={() => setScreen(null)} />;

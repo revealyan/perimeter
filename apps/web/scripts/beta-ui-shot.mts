@@ -1,15 +1,20 @@
-// Стенд «пульт поверх адаптера „бета → хаб“» (задача Н1, 22.12): демо-supervisor беты (packages/supervisor/scripts/demo-server.ts —
+// Стенд «пульт поверх адаптера „бета → хаб“» (задача Н1, 22.12; хвосты Н3): демо-supervisor беты (packages/supervisor/scripts/demo-server.ts —
 // настоящий WssServer + SessionManager, движок сценарный, без Claude Code и токенов) → адаптер + хаб in-process
 // (packages/hub/src/beta-adapter.ts, startBetaHub) → dev-сервер пульта и Chromium без окна. Снимки — глазами:
 // список сессий беты, сессия с шагами и дифом (реплика через пульт), карточка разрешения (демо «деплой на VPS»), колонка
-// (Изменения/Приложение/Файлы), терминал, проекты и аккаунты беты, поиск по ленте, задачи.
+// (Изменения/Приложение/Файлы), терминал, проекты и аккаунты беты, поиск по ленте, задачи; Н3: браузер через адаптер
+// (Chromium демо-сервера под Xvfb → кадры прикрепившему, ack, клик, второй подписчик, detach, close → браузер умер),
+// «Ключи GitHub» (создание ключа ssh-keygen'ом в HOME стенда, копирование), телефон (список, лента с «Разрешить»,
+// «Ещё»: задачи, поиск, настройки → «Ключи GitHub» чтение).
 //   npx tsx apps/web/scripts/beta-ui-shot.mts      код выхода 0 — всё сошлось; снимки ~/.cache/tmp/perimeter-stand/beta
-// Всё останавливается по PID (демо-сервер — группа процесса, vite — группа); прод 8790 не трогается (сида perimeter:ws — хаб стенда).
+// Всё останавливается по PID (демо-сервер — группа процесса, vite — группа); данные демо-сервера — во временной папке стенда
+// (TMPDIR), после стенда её нет; прод 8790 не трогается (сида perimeter:ws — хаб стенда).
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createConnection, createServer } from 'node:net';
+import { createServer as createHttpServer, type Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { Cdp, chromiumLauncher, findChromium } from '../../../packages/supervisor/src/panels/rbrowser.js';
@@ -56,6 +61,18 @@ class Page {
     await this.cdp.send('Input.insertText', { text }, this.sessionId);
     await new Promise((r) => setTimeout(r, 300));
   }
+  /** Клик по координатам страницы (как человек: press + release). */
+  async mouse(x: number, y: number): Promise<void> {
+    await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, this.sessionId);
+    await this.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 }, this.sessionId);
+    await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 }, this.sessionId);
+  }
+  /** Печать в сфокусированный элемент страницы, кроме полей ввода (keyDown с текстом на символ); '\\r' — Enter. */
+  async typeText(text: string): Promise<void> { return this.typeKeys(text); }
+  /** Центр картинки-кадра в карточке «Браузер» (или null — кадра нет). */
+  frameCenter(): Promise<{ x: number; y: number; w: number; h: number } | null> {
+    return this.ev(() => { const img = document.querySelector('[data-live="rb-frame"]') as HTMLImageElement | null; if (!img || !img.naturalWidth) return null; const r = img.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height }; });
+  }
   /** Печать в сфокусированный терминал (keyDown с текстом на символ); '\\r' — Enter. */
   async typeKeys(text: string): Promise<void> {
     for (const ch of text) {
@@ -81,6 +98,31 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const portOpen = (port: number): Promise<boolean> => new Promise((resolve) => { const s = createConnection({ port, host: '127.0.0.1' }); s.once('connect', () => { s.end(); resolve(true); }); s.once('error', () => resolve(false)); s.setTimeout(1000, () => { s.destroy(); resolve(false); }); });
 const freePort = (): Promise<number> => new Promise((resolve) => { const srv = createServer(); srv.listen(0, '127.0.0.1', () => { const { port } = srv.address() as { port: number }; srv.close(() => resolve(port)); }); });
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/** Процессы машины (того же пользователя) с признаком в командной строке: Chromium демо-сервера (профиль rb-profile), Xvfb. */
+function procsWith(marker: string): number[] {
+  const out: number[] = [];
+  for (const d of readdirSync('/proc')) {
+    if (!/^\d+$/.test(d) || Number(d) === process.pid) continue;
+    try { if (readFileSync(`/proc/${d}/cmdline`, 'utf8').includes(marker)) out.push(Number(d)); } catch { /* чужой или ушёл */ }
+  }
+  return out;
+}
+/** Новые процессы относительно снимка «до». */
+const newPids = (before: Set<number>, now: number[]): number[] => now.filter((p) => !before.has(p));
+
+/** http-заглушка (как browser-shot.mts): кнопка по центру, счётчик — кадры идут. Только локальная страница. */
+const STUB = `<!doctype html><html><head><meta charset="utf-8"><title>Стенд</title><style>
+html,body{margin:0;height:100%;background:#e8f0fe;font:28px sans-serif;color:#123;overflow:hidden}
+#b{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:60%;height:26%;font-size:34px;border-radius:14px;border:2px solid #3b6fd8;background:#fff;cursor:pointer}
+#out{position:absolute;left:8%;right:8%;top:80%;white-space:normal;font-size:24px;font-weight:600;line-height:1.3}
+</style></head><body>
+<button id="b">Нажми меня</button>
+<div id="out">счёт: <span id="n">0</span></div>
+<script>
+let n = 0; let clicked = false;
+setInterval(() => { n++; document.getElementById('out').textContent = (clicked ? 'Кнопка нажата · счёт ' : 'счёт: ') + n; }, 100);
+document.getElementById('b').onclick = () => { clicked = true; location.hash = 'button'; };
+</script></body></html>`;
 
 /** Клиент уровня 2 на настоящем сокете (как пульт): читать список сессий беты через хаб. */
 class Client {
@@ -117,13 +159,21 @@ const dataOf = (f: Record<string, unknown>): Record<string, unknown> => (f['data
 // ─── стенд: демо-сервер беты (свой HOME), хаб с адаптером (in-process), vite ───
 const dir = mkdtempSync(join(process.env['TMPDIR'] && process.env['TMPDIR'] !== '' ? process.env['TMPDIR'] : tmpdir(), 'pm-beta-shot-'));
 mkdirSync(join(dir, 'home'), { recursive: true });
+// данные демо-сервера (реестр, журналы, профиль браузера, транскрипты) — во временной папке стенда: после стенда их нет
+mkdirSync(join(dir, 'demo-tmp'), { recursive: true });
+// признак Chromium демо-сервера в командной строке: его временные профили --user-data-dir=<TMPDIR демо>/cc-rb-* (TMPDIR демо — папка стенда)
+const DEMO_CHROME = join(dir, 'demo-tmp');
+const xvfbBefore = new Set(procsWith('Xvfb'));
+const chromeBefore = new Set(procsWith(DEMO_CHROME));
+let stub: Server | null = null;
+const extra: Client[] = []; // ws-клиенты шага «браузер»: закрываются до остановки хаба
 const demoPort = await freePort();
 const hubPort = await freePort();
 const results: Array<[string, boolean, string]> = [];
 const check = (name: string, ok: boolean, info = '') => { results.push([name, ok, info]); };
 const demo = spawn(process.execPath, [join(repo, 'node_modules/tsx/dist/cli.mjs'), join(repo, 'packages/supervisor/scripts/demo-server.ts')], {
   cwd: repo, stdio: 'ignore', detached: true,
-  env: { ...process.env, HOME: join(dir, 'home'), PERIMETER_PORT: String(demoPort), PERIMETER_DEV_ORIGINS: '1', DEMO_FOREIGN: '0', DEMO_ROOT: repo },
+  env: { ...process.env, HOME: join(dir, 'home'), TMPDIR: join(dir, 'demo-tmp'), PERIMETER_PORT: String(demoPort), PERIMETER_DEV_ORIGINS: '1', DEMO_FOREIGN: '0', DEMO_ROOT: repo },
 });
 const demoPid = demo.pid ?? 0;
 let vite: ChildProcess | null = null;
@@ -146,7 +196,7 @@ try {
   const c = await Client.open(`ws://127.0.0.1:${hubPort}`);
   const hello = await c.hello();
   const features = dataOf(hello)['features'] as string[];
-  check('hello уровня 2 через адаптер: возможности хаба + беты, без session.transfer', ['subscribe', 'snapshot', 'journal', 'search', 'panels', 'rb', 'accounts', 'mcp', 'profiles'].every((f) => features.includes(f)) && !features.includes('session.transfer'), features.join(','));
+  check('hello уровня 2 через адаптер: возможности хаба + беты (с keys), без session.transfer', ['subscribe', 'snapshot', 'journal', 'search', 'panels', 'rb', 'accounts', 'mcp', 'profiles', 'keys'].every((f) => features.includes(f)) && !features.includes('session.transfer'), features.join(','));
   await sleep(1200); // сессии демо созданы на старте
   const list = await c.cmd({ type: 'cmd:session.list' });
   const sessions = dataOf(list)['sessions'] as Array<{ id: string; name: string; state: string }>;
@@ -300,6 +350,168 @@ try {
     const tasks = await p.ev(() => ({ state: document.querySelector('[data-live="tasks"]')?.getAttribute('data-state'), rows: document.querySelectorAll('[data-live="tasks"] .trow, [data-live="tasks"] [data-task]').length, text: (document.querySelector('[data-live="tasks"]')?.textContent ?? '').slice(0, 100) }));
     check('карточка «Задачи»: план из tool_use TaskCreate/TaskUpdate беты', tasks.state === 'plan' && tasks.rows >= 2, JSON.stringify(tasks));
 
+    // 9. (Н3) браузер через адаптер: палитра → «Браузер» → Chromium демо-сервера под Xvfb, кадры — прикрепившемуся (пульт
+    //    подписан с подтверждением кадров: cmd:rb.ack после отрисовки); адрес локальной заглушки → клик по кнопке на кадре →
+    //    страница нажала; второй подписчик (ws-клиент с ack) — свой кадр по подтверждению; ws без attach — ничего; detach ws;
+    //    «Закрыть браузер» → Chromium и Xvfb демо-сервера умерли
+    stub = createHttpServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); res.end(STUB); });
+    await new Promise<void>((r) => stub!.listen(0, '127.0.0.1', () => r()));
+    const stubUrl = `http://127.0.0.1:${(stub.address() as { port: number }).port}/`;
+    await p.click('button.cadd');
+    await p.wait(() => document.querySelector('[aria-label="Добавить карточку"]') !== null, 'палитра (браузер)');
+    await p.click('[aria-label="Добавить карточку"] .pi', 'Браузер');
+    await p.wait(() => document.querySelector('[data-live="rb"]') !== null, 'карточка «Браузер» добавлена', 10_000);
+    await p.click('button.cadd');
+    await p.wait(() => document.querySelector('[aria-label="Добавить карточку"]') === null, 'палитра закрыта (браузер)');
+    await p.wait(() => document.querySelector('[data-live="rb"][data-phase="on"]') !== null, 'карточка «Браузер»: Chromium демо-сервера запущен под Xvfb', 45_000);
+    const rbId = await p.ev(() => document.querySelector('[data-live="rb"]')?.getAttribute('data-url') ?? '') as string;
+    const xvfbNow = newPids(xvfbBefore, procsWith('Xvfb'));
+    const chromeNow = newPids(chromeBefore, procsWith(DEMO_CHROME));
+    check('браузер через адаптер: rb.open → бете, Chromium демо-сервера (профиль rb-profile) и Xvfb подняты', chromeNow.length > 0 && xvfbNow.length > 0, `Chromium ${chromeNow.length} · Xvfb ${xvfbNow.length} · about:blank? ${rbId === 'about:blank'}`);
+    await p.wait(() => document.querySelector('[data-live="rb-frame"]')?.getAttribute('src')?.startsWith('data:image/jpeg;base64,') === true, 'первый кадр (about:blank) в <img>', 30_000);
+    const frame0 = await p.ev(() => ({ frame: document.querySelector('[data-live="rb"]')?.getAttribute('data-frame'), phase: document.querySelector('[data-live="rb"]')?.getAttribute('data-phase') })) as { frame: string; phase: string };
+    check('первый кадр: <img src=data:image/jpeg;base64>, размер кадра = окно карточки', frame0.phase === 'on' && /^\d+×\d+$/.test(frame0.frame), `${frame0.frame}`);
+    const list1 = await c.cmd({ type: 'cmd:rb.list' });
+    const browsers1 = dataOf(list1)['browsers'] as Array<{ rbId: string; url: string; width: number; height: number }>;
+    check('cmd:rb.list через адаптер: браузер карточки один (about:blank)', list1['ok'] === true && browsers1?.length === 1 && browsers1[0]!.url === 'about:blank', JSON.stringify(browsers1));
+    check('адресность: ws-клиент без attach не получил ни кадра браузера', c.frames.filter((f) => String(f['type']).startsWith('event:rb.')).length === 0, `${c.frames.filter((f) => String(f['type']).startsWith('event:rb.')).length} кадров`);
+    await sleep(400);
+    await p.shot('beta-10-браузер-about-blank');
+    // адрес заглушки + Enter: кадры идут, карточка показывает самый свежий
+    await p.click('[data-live="rb-url"]');
+    await p.typeText(`${stubUrl}\r`);
+    await p.wait((u: string) => (document.querySelector('[data-live="rb"]')?.getAttribute('data-url') ?? '') === u, 'адрес страницы — заглушка', 20_000, stubUrl);
+    const frameSrc = (): Promise<string> => p.ev(() => document.querySelector('[data-live="rb-frame"]')?.getAttribute('src') ?? '') as Promise<string>;
+    const src1 = await frameSrc();
+    await until('кадры обновляются (счётчик заглушки)', async () => (await frameSrc()) !== src1, 10_000);
+    check('navigate по Enter через адаптер: адрес в state, кадры обновляются (ack пульта двигает поток)', true);
+    await p.shot('beta-11-браузер-заглушка');
+    // клик по кнопке на кадре (центр картинки — кнопка заглушки по центру)
+    const center = await p.frameCenter();
+    check('кадр показан картинкой (натуральный размер > 0)', center !== null, JSON.stringify(center));
+    await p.mouse(center!.x, center!.y);
+    await p.wait(() => (document.querySelector('[data-live="rb"]')?.getAttribute('data-url') ?? '').endsWith('#button'), 'кнопка нажата: адрес страницы #button', 15_000);
+    await p.shot('beta-12-браузер-кнопка');
+    check('клик по кадру: ввод ушёл бете (cmd:rb.input) → страница заглушки нажала кнопку (#button)', true);
+    // второй подписчик: ws-клиент уровня 2 с подтверждением кадров — attach отдаёт последний кадр и state; у беты один
+    // подписчик на всех (сокет адаптера), поэтому темп задаёт первый — пульт: второй получает кадры, которые первый
+    // подтверждает (cmd:rb.ack пульта → адаптер → бета → следующий кадр → всем прикреплённым); ack второго бета принимает
+    const w2 = await Client.open(`ws://127.0.0.1:${hubPort}`);
+    extra.push(w2);
+    await w2.hello();
+    const att = await w2.cmd({ type: 'cmd:rb.attach', rbId: browsers1[0]!.rbId, ackFrames: true });
+    await until('второй подписчик: последний кадр по attach', () => w2.frames.filter((f) => f['type'] === 'event:rb.frame' && f['rbId'] === browsers1[0]!.rbId).length >= 1, 10_000);
+    await until('кадры идут второму в темпе первого (пульт подтверждает)', () => w2.frames.filter((f) => f['type'] === 'event:rb.frame').length >= 3, 10_000);
+    const states2 = w2.frames.filter((f) => f['type'] === 'event:rb.state').length;
+    check('attach через адаптер (ackFrames): state с адресом и кадры идут — в темпе первого подписчика (у беты один sink на всех)', att['ok'] === true && states2 >= 1 && w2.frames.filter((f) => f['type'] === 'event:rb.frame').length >= 3, `state ${states2} · кадров ${w2.frames.filter((f) => f['type'] === 'event:rb.frame').length}`);
+    const ackR = await w2.cmd({ type: 'cmd:rb.ack', rbId: browsers1[0]!.rbId });
+    check('cmd:rb.ack через адаптер — принят бетой (ok)', ackR['ok'] === true);
+    // третий — без подтверждения: кадры идут потоком; detach (ушёл) — кадры ему больше не адресуются, пульт и второй продолжают
+    const w3 = await Client.open(`ws://127.0.0.1:${hubPort}`);
+    extra.push(w3);
+    await w3.hello();
+    await w3.cmd({ type: 'cmd:rb.attach', rbId: browsers1[0]!.rbId });
+    await until('третий подписчик получает кадры', () => w3.frames.filter((f) => f['type'] === 'event:rb.frame').length >= 2, 10_000);
+    w3.close();
+    await sleep(300);
+    const beforeDetach = w2.frames.filter((f) => f['type'] === 'event:rb.frame').length;
+    await until('после detach третьего второй продолжает получать', () => w2.frames.filter((f) => f['type'] === 'event:rb.frame').length > beforeDetach, 10_000);
+    check('два подписчика + detach: кадры идут обоим, ушедший отписан (detach), остальные получают', true);
+    w2.close();
+    // «Закрыть браузер» → exited; Chromium и Xvfb демо-сервера умерли
+    await p.click('[aria-label="Браузер"] [aria-label="Закрыть браузер"]');
+    await p.wait(() => document.querySelector('[data-live="rb"][data-phase="exited"]') !== null, 'браузер закрыт', 15_000);
+    await until('Chromium демо-сервера умер', () => newPids(chromeBefore, procsWith(DEMO_CHROME)).length === 0, 15_000);
+    await until('Xvfb демо-сервера умер', () => newPids(xvfbBefore, procsWith('Xvfb')).length === 0, 15_000);
+    check('«Закрыть браузер» через адаптер: rb.close → бета погасила Chromium и Xvfb, карточка «браузер закрыт»', /браузер закрыт/.test(await p.text('[data-live="rb-exited"]')), (await p.text('[data-live="rb-exited"]')).slice(0, 80));
+    const list0 = await c.cmd({ type: 'cmd:rb.list' });
+    check('rb.list после закрытия: пусто', (dataOf(list0)['browsers'] as unknown[]).length === 0);
+    await sleep(300);
+    await p.shot('beta-13-браузер-закрыт');
+
+    // 10. (Н3) настройки → «Ключи GitHub»: у HOME стенда ключей нет → «Создать ключ» → ssh-keygen в <стенд>/home/.ssh →
+    //     открытый ключ на экране с «скопирован»; список обновился; ссылка «добавить ключ в GitHub»
+    await p.click('.spill', 'Настройки');
+    await p.wait(() => [...document.querySelectorAll('.snav .sni')].some((e) => /Ключи GitHub/.test(e.textContent ?? '')), 'раздел «Ключи GitHub»', 10_000);
+    await p.click('.snav .sni', 'Ключи GitHub');
+    await p.wait(() => document.querySelector('[data-live="keys"]') !== null, 'раздел открыт', 10_000);
+    await p.wait(() => document.querySelector('[data-live="keys-empty"]') !== null, 'ключей у пользователя службы нет', 15_000);
+    await p.ev(async () => { await document.fonts.ready; });
+    await sleep(300);
+    await p.shot('beta-14-ключи-пусто');
+    await p.click('[data-live="key-create"]');
+    await p.wait(() => document.querySelector('[data-live="key-created"]') !== null, 'ключ создан и показан', 30_000);
+    const keyText = await p.ev(() => document.querySelector('[data-live="key-created"]')?.textContent ?? '') as string;
+    const keyFile = await p.ev(() => document.querySelector('[data-live="key-list"] [data-live="key"]')?.getAttribute('data-file') ?? '') as string;
+    const pubShown = await p.ev(() => document.querySelector('[data-live="key-list"] [data-live="key-public"]')?.textContent ?? '') as string;
+    check('«Создать ключ» через адаптер → бета (ssh-keygen в HOME стенда): id_ed25519, открытый ключ на экране с «скопирован», для GitHub', keyFile === 'id_ed25519' && /^ssh-ed25519 AAAA/.test(pubShown) && /скопирован/.test(keyText) && /для GitHub/.test(keyText), `${keyFile} · ${pubShown.slice(0, 32)}…`);
+    check('ключ один в списке, на экране только открытая часть (.pub)', (await p.ev(() => document.querySelectorAll('[data-live="key-list"] [data-live="key"]').length)) === 1 && !keyText.includes('PRIVATE KEY'), keyFile);
+    await sleep(300);
+    await p.shot('beta-15-ключи-создан');
+    // «Скопировать» — открытый ключ в буфер (headless: буфер может быть недоступен — кнопка меняется на «скопирован»)
+    await p.click('[data-live="key-list"] [data-live="key-copy"]');
+    await sleep(200);
+    const copiedText = await p.text('[data-live="key-list"] [data-live="key-copy"]');
+    check('«Скопировать»: кнопка — «скопирован»', /скопирован/.test(copiedText), copiedText);
+
+    // 11. (Н3) телефон: метрики iPhone, ?chrome=1 — список сессий беты по проектам, лента «деплой на VPS» → «Разрешить» →
+    //     «Сборка прошла», «Ещё»: задачи, поиск, настройки → «Ключи GitHub» только чтение (без «Создать ключ»)
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true, screenOrientation: { type: 'portraitPrimary', angle: 0 } }, p.sessionId);
+    await cdp.send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1' }, p.sessionId);
+    await cdp.send('Page.navigate', { url: `${viteUrl}/?live=${live}&chrome=1` }, p.sessionId);
+    await p.wait(() => document.querySelector('.phone') !== null && document.querySelectorAll('.plist .prow').length >= 5, 'телефон: список сессий беты', 30_000);
+    await p.ev(async () => { await document.fonts.ready; });
+    await sleep(600);
+    const phoneList = await p.ev(() => ({ rows: document.querySelectorAll('.plist .prow').length, groups: [...document.querySelectorAll('.pgroup .pproj')].map((e) => (e.textContent ?? '').replace(/\d+$/, '')), sub: document.querySelector('.phead .sub')?.textContent ?? '' })) as { rows: number; groups: string[]; sub: string };
+    check('телефон поверх беты: список сессий (6) по проектам, «на связи»', phoneList.rows >= 5 && phoneList.groups.length >= 2 && /на связи/.test(phoneList.sub), `${phoneList.rows} · ${phoneList.groups.join(',')} · ${phoneList.sub}`);
+    await p.shot('beta-16-телефон-список');
+    // лента «деплой на VPS» — кликом по строке списка (как человек)
+    await p.click('.plist .prow', 'деплой на VPS');
+    await p.wait(() => document.querySelector('.pperm') !== null, 'телефон: карточка разрешения «деплой на VPS»', 30_000);
+    await sleep(400);
+    await p.shot('beta-17-телефон-карточка');
+    const permBtns = await p.ev(() => [...document.querySelectorAll('.pperm .pbtn')].map((e) => e.textContent)) as string[];
+    const phoneBody = await p.ev(() => document.body.innerText ?? '') as string;
+    check('телефон: карточка с «Разрешить / Отклонить», перенос не предлагается (session.transfer не объявлен)', permBtns.includes('Разрешить') && permBtns.includes('Отклонить') && !/продолжить здесь|переехать/i.test(phoneBody), `${permBtns.join('/')} · ${phoneBody.replace(/\s+/g, ' ').slice(0, 100)}`);
+    await p.click('.pperm .pbtn', 'Разрешить');
+    await p.wait(() => document.querySelector('.pperm') === null, 'телефон: карточка снята после «Разрешить»', 30_000);
+    await until('телефон: ход дошёл до «Сборка прошла»', async () => /Сборка прошла/.test(await p.ev(() => document.body.innerText ?? '')), 60_000);
+    check('телефон: ответ на карточку ушёл бете через адаптер, ход дошёл до «Сборка прошла»', true);
+    await sleep(400);
+    await p.shot('beta-18-телефон-лента');
+    await p.click('.ptab', 'Ещё');
+    await p.wait(() => document.querySelector('.pnav .pni') !== null, 'телефон: «Ещё»', 10_000);
+    await sleep(300);
+    await p.shot('beta-19-телефон-ещё');
+    const moreItems = await p.ev(() => [...document.querySelectorAll('.pnav .pni')].map((e) => (e.textContent ?? '').trim())) as string[];
+    check('«Ещё»: Задачи, База знаний, Поиск, Уведомления, Настройки', ['Задачи', 'Поиск', 'Настройки'].every((x) => moreItems.some((m) => m.startsWith(x))), moreItems.join(' | ').slice(0, 120));
+    await p.click('.pnav .pni', 'Задачи');
+    await p.wait(() => document.querySelector('[data-live="phone-tasks-screen"]') !== null, 'телефон: задачи', 10_000);
+    await sleep(300);
+    await p.shot('beta-20-телефон-задачи');
+    await p.click('[aria-label="Назад"]');
+    await p.click('.pnav .pni', 'Поиск');
+    await p.wait(() => document.querySelector('[data-live="live-search"]')?.getAttribute('data-state') === 'idle', 'телефон: поиск', 15_000);
+    await p.type('[aria-label="Поиск"]', 'обзор');
+    await p.wait(() => document.querySelectorAll('[data-live="hit"]').length >= 1, 'телефон: находки', 20_000);
+    await sleep(300);
+    await p.shot('beta-21-телефон-поиск');
+    check('телефон: поиск хаба по ленте беты находит', true);
+    await p.click('[aria-label="Назад"]');
+    await p.click('.pnav .pni', 'Настройки');
+    await p.wait(() => document.querySelectorAll('.pnav .pni').length >= 4, 'телефон: настройки — разделы', 10_000);
+    const phoneSections = await p.ev(() => [...document.querySelectorAll('.pnav .pni')].map((e) => (e.textContent ?? '').trim())) as string[];
+    check('телефон: разделы по фичам — Проекты, Аккаунты, MCP, Ключи GitHub; «Субагенты» — по delegate беты', ['Проекты', 'Аккаунты и модели', 'MCP', 'Ключи GitHub'].every((x) => phoneSections.includes(x)), phoneSections.join(' | '));
+    await sleep(200);
+    await p.shot('beta-22-телефон-настройки');
+    await p.click('.pnav .pni', 'Ключи GitHub');
+    await p.wait(() => document.querySelector('[data-live="keys"]') !== null && document.querySelector('[data-live="key"]') !== null, 'телефон: «Ключи GitHub» — чтение', 15_000);
+    const phoneKeys = await p.ev(() => ({ rows: document.querySelectorAll('[data-live="key"]').length, create: document.querySelector('[data-live="key-create"]') !== null, check: document.querySelector('[data-live="key-check"]') !== null, note: document.body.innerText ?? '' })) as { rows: number; create: boolean; check: boolean; note: string };
+    check('телефон: «Ключи GitHub» — чтение: ключ показан, без «Создать ключ» и «Проверить», с подсказкой', phoneKeys.rows === 1 && !phoneKeys.create && !phoneKeys.check && /С телефона ключи только читаются/.test(phoneKeys.note), `${phoneKeys.rows} · create ${phoneKeys.create} · check ${phoneKeys.check}`);
+    await sleep(300);
+    await p.shot('beta-23-телефон-ключи');
+    await cdp.send('Emulation.clearDeviceMetricsOverride', {}, p.sessionId);
+
     check('ошибок в консоли страницы нет', errors.length === 0, errors.join(' | ').slice(0, 300));
   } catch (e) {
     if (pageDebug) await pageDebug(String((e as Error).message)).catch(() => undefined);
@@ -315,13 +527,20 @@ try {
 } finally {
   const vitePid = vite?.pid;
   if (vitePid) { try { process.kill(-vitePid, 'SIGTERM'); } catch { /* уже вышел */ } }
+  for (const x of extra) x.close();
+  if (stub) { stub.closeAllConnections?.(); await new Promise<void>((r) => stub!.close(() => r())); }
   await hub?.server.close().catch(() => undefined);
   if (demoPid) { try { process.kill(-demoPid, 'SIGTERM'); } catch { /* уже вышел */ } }
   await sleep(1500);
   if (demoPid && alive(demoPid)) { try { process.kill(-demoPid, 'SIGKILL'); } catch { /* уже вышел */ } }
   await sleep(300);
-  check('всё остановлено: демо-сервер беты и vite мертвы, порты свободны', (!demoPid || !alive(demoPid)) && !(await portOpen(demoPort)) && !(await portOpen(hubPort)) && !(await portOpen(5174)), `demo ${demoPid} · порты ${demoPort}/${hubPort}/5174`);
+  // браузер демо-сервера мог остаться жив (стенд упал до «Закрыть») — погасить и его
+  for (const pid of newPids(chromeBefore, procsWith(DEMO_CHROME)).concat(newPids(xvfbBefore, procsWith('Xvfb')))) { try { process.kill(pid, 'SIGKILL'); } catch { /* вышел */ } }
+  await sleep(300);
+  check('всё остановлено: демо-сервер беты и vite мертвы, Chromium/Xvfb демо-сервера не остались, порты свободны', (!demoPid || !alive(demoPid)) && !(await portOpen(demoPort)) && !(await portOpen(hubPort)) && !(await portOpen(5174)) && newPids(chromeBefore, procsWith(DEMO_CHROME)).length === 0 && newPids(xvfbBefore, procsWith('Xvfb')).length === 0, `demo ${demoPid} · порты ${demoPort}/${hubPort}/5174`);
   rmSync(dir, { recursive: true, force: true });
+  // данные демо-сервера (perimeter-demo-*) жили во временной папке стенда (TMPDIR демо) — ушли вместе с ней
+  check('данные демо-сервера (perimeter-demo-*) ушли вместе с папкой стенда', !existsSync(join(dir, 'demo-tmp')), dir);
 }
 for (const [name, ok, info] of results) console.log(`${ok ? '✓' : '✗'} ${name}${info ? ` — ${info}` : ''}`);
 console.log(`снимки: ${OUT}`);

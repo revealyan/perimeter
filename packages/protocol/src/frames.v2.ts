@@ -887,8 +887,14 @@ export const JOURNAL_RECORD_MAX_BYTES = 256 * 1024;
  * запись; спецификация §14.2, вопрос 10).
  */
 const itemRefSchema = z.object({ id: itemIdSchema, v: int });
-/** Откуда запись пришла: номер по счётчику хоста движков в его текущем воплощении (host-link.ts). */
-const sourceRefSchema = z.string().regex(/^[A-Za-z0-9_-]{1,40}:\d{1,12}$/, 'источник записи: <id хоста>:<n>');
+/**
+ * Откуда запись пришла: номер по счётчику хоста движков в его текущем воплощении (host-link.ts), либо `transcript` —
+ * история сессии, уложенная в журнал из транскрипта беты (адаптер «бета → хаб», Н3): элементы транскрипта seq беты
+ * не несут, поэтому без номера; курсор беты после такой укладки — в x последней её записи (`beta:<n>`).
+ */
+const sourceRefSchema = z.string().regex(/^([A-Za-z0-9_-]{1,40}:\d{1,12}|transcript)$/, 'источник записи: <id хоста>:<n> | transcript');
+/** Источник записей журнала, уложенных из транскрипта беты (без номера seq: элементы транскрипта его не несут). */
+export const TRANSCRIPT_SOURCE = 'transcript';
 export type SourceRef = z.infer<typeof sourceRefSchema>;
 
 export const journalRecordSchema = z.discriminatedUnion('t', [

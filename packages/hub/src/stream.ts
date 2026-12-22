@@ -5,6 +5,7 @@ import {
   CLIENT_BUFFER_SOFT_BYTES, DeltaBatcher, EventSchema, FEED_CHUNK_MAX_CHARS, FEED_PAGE_BUDGET_BYTES, FEED_TEXT_MAX,
   SNAPSHOT_PAGE_BUDGET_BYTES, decodeFeedCursor, eventFeedDelta, eventFeedItem, eventPermissionRequestV2, fitFeedPage,
   resumeDecision, snapshotSchema,
+  TRANSCRIPT_SOURCE,
   type DeltaBatchOut, type Event, type FeedChunkData, type FeedItem, type FeedPageData, type FeedPartial,
   type JournalRecord, type JournalState, type SessionSummaryV2, type Snapshot, type SubscribeAckData, type SubscribeMode,
 } from '@perimeter/protocol';
@@ -67,13 +68,17 @@ export class SessionStream {
   private readonly cards = new Map<string, Event>();
   /** источник последней журнальной записи (`<хост>:<n>`) и номера реплик — по ним хост движков возобновляет поток */
   private lastX: string | null = null;
+  /** начало журнала: источник первой записи, дыра ли она, есть ли записи из транскрипта беты — по этому адаптер решает, покрывает ли журнал историю сессии */
+  private firstX: string | null = null;
+  private firstHole = false;
+  private hasTranscript = false;
   private readonly sourceItems = new Map<number, string>();
   private readonly now: () => number;
   private readonly clients = new Map<string, HubClient>();
   private readonly subs = new Map<string, SubscribeMode>();
   /** кому дельты пропускались: следующий батч с gap */
   private readonly gapped = new Set<string>();
-  private readonly projector = new Projector();
+  private projector = new Projector();
   private readonly journal: JournalRef[] = [];
   private journalState: JournalState;
   private readonly pending = new Map<string, number>();
@@ -98,6 +103,45 @@ export class SessionStream {
     const registry = o.registryLastSeq ?? -1;
     if (registry > last) this.journalState = { ...this.journalState, hole: registry };
     this.next = Math.max(last, registry) + 1;
+    this.noteFirst(loaded.records[0]);
+    this.hasTranscript = loaded.records.some((r) => r.x === TRANSCRIPT_SOURCE);
+  }
+
+  /** Начало журнала: источник первой записи и дыра ли она (нагрузка после рестарта, первая запись после reset). */
+  private noteFirst(rec: JournalRecord | undefined): void {
+    this.firstX = rec?.x ?? null;
+    this.firstHole = rec?.t === 'e' && rec.f.type === 'event:feed.hole';
+  }
+
+  /**
+   * Чем начинается журнал: покрывает ли он историю сессии с самого начала — решает источник (адаптер беты: первая
+   * запись `transcript` или `beta:0` — покрывает; дыра, пусто, `beta:<k>` с k > 0 — история до журнала недоступна).
+   */
+  head(): { empty: boolean; hole: boolean; x: string | null; transcript: boolean } { return { empty: this.journal.length === 0, hole: this.firstHole, x: this.firstX, transcript: this.hasTranscript }; }
+
+  /**
+   * Пересобрать журнал: проекция, ринг, карточки и файл — прочь, номера seq не переиспользуются (следующий — как был),
+   * дыры нет. Возвращает прежние записи — звавший переиграет нужное (адаптер беты: история из транскрипта + свои
+   * записи после дыры). Подписчики остаются: новые элементы придут им upsert'ами.
+   */
+  reset(): JournalRecord[] {
+    const old = readJournal(this.o.feedsDir, this.sessionId).records;
+    this.batcher.drop(this.sessionId); // несброшенные дельты — о прежних элементах
+    deleteJournal(this.o.feedsDir, this.sessionId);
+    this.projector = new Projector();
+    this.journal.length = 0;
+    this.journalState = { ok: true, firstSeq: null, hole: null };
+    this.cards.clear();
+    this.pending.clear();
+    this.fulls.clear();
+    this.ring.length = 0;
+    this.lastX = null;
+    this.firstX = null;
+    this.firstHole = false;
+    this.hasTranscript = false;
+    this.sourceItems.clear();
+    this.lastDeltaSeq = -1;
+    return old;
   }
 
   /** Счётчик после рестарта: max(реестр, журнал) + 1 — номера не переиспользуются. */
@@ -192,14 +236,14 @@ export class SessionStream {
     }
   }
 
-  /** Реплика человека: событие потока со своим seq, элемент user и запись журнала с тем же id. */
-  user(text: string, o: { images?: number; clientTag?: string; internal?: boolean; x?: string } = {}): { seq: number; itemId: string } {
+  /** Реплика человека: событие потока со своим seq, элемент user и запись журнала с тем же id. status — реплика, уже взятая агентом (история из транскрипта), иначе queued. */
+  user(text: string, o: { images?: number; clientTag?: string; internal?: boolean; status?: 'sent' | 'dropped'; x?: string } = {}): { seq: number; itemId: string } {
     const seq = this.take();
     const ts = this.now();
     const itemId = `b${seq}`;
-    const effect = this.projector.user({ id: itemId, v: 1 }, seq, ts, text, { images: o.images, internal: o.internal });
+    const effect = this.projector.user({ id: itemId, v: 1 }, seq, ts, text, { images: o.images, internal: o.internal, ...(o.status ? { status: o.status } : {}) });
     if (text.length > FEED_TEXT_MAX) this.keepFull(itemId, { text });
-    this.write({ t: 'u', seq, ts, text, ...(o.images !== undefined ? { images: o.images } : {}), ...(o.clientTag ? { clientTag: o.clientTag } : {}), ...(o.internal ? { internal: true } : {}), iv: { id: itemId, v: 1 }, ...(o.x ? { x: o.x } : {}) });
+    this.write({ t: 'u', seq, ts, text, ...(o.images !== undefined ? { images: o.images } : {}), ...(o.clientTag ? { clientTag: o.clientTag } : {}), ...(o.internal ? { internal: true } : {}), ...(o.status ? { status: o.status } : {}), iv: { id: itemId, v: 1 }, ...(o.x ? { x: o.x } : {}) });
     if (o.x) this.rememberSource(o.x, itemId);
     this.routeItem(ts, seq, effect);
     this.o.onItem?.(effect.item!);
@@ -366,6 +410,8 @@ export class SessionStream {
     if (rec.x) this.lastX = rec.x;
     // журнал мог отсутствовать на момент старта — теперь он есть и начинается с этой записи
     if (this.journalState.firstSeq === null) this.journalState = { ...this.journalState, firstSeq: rec.seq, ok: true };
+    if (this.journal.length === 0) this.noteFirst(rec);
+    if (rec.x === TRANSCRIPT_SOURCE) this.hasTranscript = true;
     this.journal.push(rec.iv ? { seq: rec.seq, iv: rec.iv } : { seq: rec.seq });
   }
 

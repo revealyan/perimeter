@@ -15,9 +15,10 @@ import { Layer } from './settings/Layer';
 import { Projects } from './settings/Projects';
 import { Agents } from './settings/Agents';
 import { Mcp } from './settings/Mcp';
+import { Keys } from './settings/Keys';
 
 const PAGES: Record<SectionId, (p: { readOnly?: boolean }) => JSX.Element> = {
-  general: General, appearance: Appearance, accounts: Accounts, envs: Envs, status: StatusSection, voice: Voice, archive: Archive, access: Access, layer: Layer, projects: Projects, agents: Agents, mcp: Mcp,
+  general: General, appearance: Appearance, accounts: Accounts, envs: Envs, status: StatusSection, voice: Voice, archive: Archive, access: Access, layer: Layer, projects: Projects, agents: Agents, mcp: Mcp, keys: Keys,
 };
 
 export function SettingsPage({ section, readOnly = false }: { section: SectionId; readOnly?: boolean }) {

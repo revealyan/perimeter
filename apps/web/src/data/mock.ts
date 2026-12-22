@@ -108,7 +108,7 @@ export const DEFAULT_SETTINGS: Settings = {
   voiceModel: 'Whisper large-v3 · 2,4 ГБ', voiceLang: 'Авто · русский и английский', voiceLocalOnly: true, voiceKey: '⌥ Option', voiceMessages: 'off',
 };
 
-export type SectionId = 'general' | 'appearance' | 'accounts' | 'envs' | 'status' | 'voice' | 'archive' | 'access' | 'layer' | 'projects' | 'agents' | 'mcp';
+export type SectionId = 'general' | 'appearance' | 'accounts' | 'envs' | 'status' | 'voice' | 'archive' | 'access' | 'layer' | 'projects' | 'agents' | 'mcp' | 'keys';
 export const SECTIONS: Array<{ id: SectionId; icon: string; name: string; sub: string }> = [
   { id: 'general', icon: 'set', name: 'Общие', sub: '' },
   { id: 'appearance', icon: 'sun', name: 'Внешний вид', sub: 'Тема, стекло и палитра — на этом устройстве' },
@@ -125,6 +125,8 @@ export const SECTIONS: Array<{ id: SectionId; icon: string; name: string; sub: s
   { id: 'agents', icon: 'bot', name: 'Субагенты', sub: 'Делегирование: аккаунт и режим воркера по умолчанию' },
   // MCP (ЭП-5) — только живой режим и когда хост объявил возможность `mcp` (cmd:mcp.* исполняет хост)
   { id: 'mcp', icon: 'api', name: 'MCP', sub: 'Серверы аккаунтов: кто что видит из инструментов · ключи остаются на сервере' },
+  // «Ключи GitHub» (Н3) — только живой режим и когда сервер объявил возможность `keys` (cmd:keys.* исполняет бета или хост v2)
+  { id: 'keys', icon: 'key', name: 'Ключи GitHub', sub: 'Открытые SSH-ключи пользователя службы: что взять с сервера для git@github.com' },
 ];
 
 /* ───── среды, доступ, архив, статус ───── */

@@ -46,7 +46,7 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
   const archived = c.live ? archivedSessions(c.sessions, c.filter) : [];
   const n = envCounts(c.sessions);
   // разделы «Субагенты» (ЭП-2), «Аккаунты и модели» (ЭП-4) и «MCP» (ЭП-5) — только когда хост объявил возможность
-  const sections = visibleSections(c.live, { delegate: c.source?.canDelegate ?? false, accounts: c.source?.canAccounts ?? false, mcp: c.source?.canMcp ?? false });
+  const sections = visibleSections(c.live, { delegate: c.source?.canDelegate ?? false, accounts: c.source?.canAccounts ?? false, mcp: c.source?.canMcp ?? false, keys: c.source?.canKeys ?? false });
   const taskCount = c.tasks.reduce((sum, col) => sum + col.tasks.length, 0);
   const profiles = c.source?.profiles ?? [];
 
