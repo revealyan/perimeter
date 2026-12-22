@@ -45,7 +45,7 @@ describe('сборка v2: зависимости с терминалом', () =
     expect(d.packages['node_modules/@anthropic-ai/claude-agent-sdk']!.peerDependencies).toBeUndefined();
   });
 
-  it('buildV2App: lock приложения — node-pty в dependencies корня, пакеты в замыкании; host.mjs — node-pty external (ленивый импорт) и запись host.panel', async () => {
+  it('buildV2App: lock приложения — node-pty в dependencies корня, пакеты в замыкании; host.mjs — node-pty external (ленивый импорт) и запись host.panel; hub.mjs — режим адаптера беты', async () => {
     const out = join(process.env['TMPDIR'] && process.env['TMPDIR'] !== '' ? process.env['TMPDIR'] : '/tmp', `pm-build-v2-${process.pid}-test`);
     const { dir } = await buildV2App({ outRoot: out, version: '2.0.0-test' });
     try {
@@ -63,6 +63,13 @@ describe('сборка v2: зависимости с терминалом', () =
     expect(host).toContain('"hub.detach"');
     // кириллица в бандле — unicode-escape: смотрим латинскую часть строки журнала загрузки
     expect(host).toContain('[term] node-pty ');
+    // хаб из бандла умеет режим адаптера «бета → хаб» (22.12): PERIMETER_UPSTREAM читается, адаптер и источник beta: в бандле,
+    // без хост-токена — readHostToken импортирован, но в режиме адаптера не зовётся (живой прогон бандла — стенд beta-ui-shot)
+    const hub = readFileSync(join(dir, 'hub.mjs'), 'utf8');
+    expect(hub).toContain('PERIMETER_UPSTREAM');
+    expect(hub).toContain('beta-adapter');
+    expect(hub).toContain('BETA_SOURCE = "beta"');
+    expect(hub).toContain('startBetaHub');
     const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')) as { packages: Record<string, string>; target: string };
     expect(manifest.target).toBe('desktop-local');
     expect(manifest.packages['node-pty']).toBe(lockEntry(rootLock, NODE_PTY)!.version);

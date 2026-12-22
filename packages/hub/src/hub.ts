@@ -18,7 +18,7 @@
 import {
   CLOSE_CODES, DEVICE_RIGHTS, ENVELOPE_VERSION, FEED_QUEUE_TEXT_MAX, HELLO_FEATURES, PROTOCOL_LEVEL, SERVER_FEATURES, SERVER_SETTINGS_FEATURE, SUBSCRIPTION_MAX,
   negotiateLevel, parseFrame, parseFrameV2, rightFor, verifyDeviceNonce,
-  type Cmd, type CmdHello, type DeviceRight, type PoolStats, type SearchKind, type ServerSettings, type SessionSummaryV2, type SessionSummaryWithQueueV2, type SubscribeMode,
+  type Cmd, type CmdHello, type DeviceRight, type PoolStats, type ProjectInfoFrame, type SearchKind, type ServerSettings, type SessionSummaryV2, type SessionSummaryWithQueueV2, type StorageInfoFrame, type SubscribeMode,
 } from '@perimeter/protocol';
 import { SessionStream, type Draft, type EmitResult, type HubClient } from './stream.js';
 import { SearchIndex } from './search.js';
@@ -90,6 +90,12 @@ export interface HubOptions {
   account?: AccountStore;
   /** проекты среды (projects.ts): с ним хаб исполняет cmd:project.* и cmd:storage.set (без хоста тоже), рассылает event:projects, а cmd:session.new { projectId } дополняет папкой проекта; нет — project.list пуст, остальное err NOT_CONFIGURED */
   projects?: ProjectStore;
+  /**
+   * Проекты держит не хаб, а то, что за dispatch (адаптер «бета → хаб», beta-adapter.ts: файл проектов — у беты): cmd:project.*
+   * и cmd:storage.set уходят dispatch, уровень 1 берёт список и хранилище из hello хаба отсюда (уровень 2 — event:projects
+   * от владельца проектов). Без projects и без этого — как раньше: список пуст, остальное NOT_CONFIGURED.
+   */
+  upstreamProjects?: { list(): ProjectInfoFrame[]; storageInfo(): StorageInfoFrame | undefined };
   /** отказы входа и отзывы — в журнал: внешние соединения видно по логу */
   log?: (line: string) => void;
   now?: () => number;
@@ -254,10 +260,11 @@ export class Hub {
 
   /* ───── от движка (хост) ───── */
 
-  emit(sessionId: string, draft: Draft): EmitResult { return this.stream(sessionId).emit(draft); }
+  /** Кадр потока от движка; x — номер источника (`<id>:<n>`) в запись журнала: по нему источник после обрыва знает, что уже в журнале. */
+  emit(sessionId: string, draft: Draft, x?: string): EmitResult { return this.stream(sessionId).emit(draft, x); }
   delta(sessionId: string, kind: 'text' | 'thinking' | 'input_json', text: string, tool?: string): void { this.stream(sessionId).delta(kind, text, tool); }
-  user(sessionId: string, text: string, o: { images?: number; clientTag?: string; internal?: boolean } = {}): { seq: number; itemId: string } { return this.stream(sessionId).user(text, o); }
-  userStatus(sessionId: string, itemId: string, status: 'sent' | 'dropped'): Effect | null { return this.stream(sessionId).userStatus(itemId, status); }
+  user(sessionId: string, text: string, o: { images?: number; clientTag?: string; internal?: boolean; x?: string } = {}): { seq: number; itemId: string } { return this.stream(sessionId).user(text, o); }
+  userStatus(sessionId: string, itemId: string, status: 'sent' | 'dropped', x?: string): Effect | null { return this.stream(sessionId).userStatus(itemId, status, x); }
   /** Несброшенные батчи — наружу (остановка хаба). */
   closeAll(): void { for (const s of this.streams.values()) s.close('shutdown'); }
 
@@ -447,7 +454,9 @@ export class Hub {
         return chunk ? this.ok(client, id, chunk) : this.fail(client, id, 'NOT_FOUND', 'нет элемента или у него нет такой части');
       }
       case 'cmd:project.list':
-        // проекты — не команды движка: хаб отдаёт их и без хоста (нет хранилища — пусто, как в бете)
+        // проекты — не команды движка: хаб отдаёт их и без хоста (нет хранилища — пусто, как в бете); проекты за dispatch
+        // (адаптер «бета → хаб») — спрашиваем там, как остальные команды проектов
+        if (!this.o.projects && this.o.upstreamProjects) return this.forward(client, id, type, f);
         return this.ok(client, id, { projects: this.o.projects?.list() ?? [] });
       case 'cmd:project.new':
       case 'cmd:project.inspect':
@@ -457,22 +466,28 @@ export class Hub {
       case 'cmd:project.rename':
       case 'cmd:project.delete':
       case 'cmd:storage.set':
+        if (!this.o.projects && this.o.upstreamProjects) return this.forward(client, id, type, f);
         return this.projects(client, id, f as ProjectCmd);
-      default: {
-        const run = this.o.dispatch;
-        if (!run) return this.no(client, id, type);
-        // перенос кусками — команды уровня 2 (возможность session.transfer в ack); уровню 1 — как остальные команды v2
-        if (client.level === 1 && V2_TRANSFER.includes(type)) return this.no(client, id, type);
-        // проект в cmd:session.new — папка и дефолты проекта, пока кадр не ушёл хосту (хост папки проекта не знает);
-        // в кадре импорта (перенос сессий) — то же, плюс имя проекта (старое окно шлёт имя, связь по имени как в бете)
-        const framed = type === 'cmd:session.new' ? this.withProject(f) : type === 'cmd:session.import' || type === 'cmd:session.import.begin' ? this.withImportProject(f) : { ok: true as const, frame: f };
-        if (!framed.ok) return this.fail(client, id, framed.code, framed.message);
-        // панель с потоком (терминал): кадры пойдут этому соединению — его уход хост узнает через detach
-        if (isPanelStreamCmd(type)) this.panelClients.add(client.id);
-        const r = await run(framed.frame, client);
-        client.send(r.ok ? ack(ts, id, r.data) : fail(ts, id, r.code, r.message.slice(0, 2000), r.data));
-      }
+      default:
+        return this.forward(client, id, type, f);
     }
+  }
+
+  /** Команда движка (или проектов за dispatch) — хосту: перенос кусками — только уровень 2; проект в кадре new/import — папка и дефолты до хоста. */
+  private async forward(client: HubConn, id: string, type: string, f: Record<string, unknown>): Promise<void> {
+    const ts = this.now();
+    const run = this.o.dispatch;
+    if (!run) return this.no(client, id, type);
+    // перенос кусками — команды уровня 2 (возможность session.transfer в ack); уровню 1 — как остальные команды v2
+    if (client.level === 1 && V2_TRANSFER.includes(type)) return this.no(client, id, type);
+    // проект в cmd:session.new — папка и дефолты проекта, пока кадр не ушёл хосту (хост папки проекта не знает);
+    // в кадре импорта (перенос сессий) — то же, плюс имя проекта (старое окно шлёт имя, связь по имени как в бете)
+    const framed = type === 'cmd:session.new' ? this.withProject(f) : type === 'cmd:session.import' || type === 'cmd:session.import.begin' ? this.withImportProject(f) : { ok: true as const, frame: f };
+    if (!framed.ok) return this.fail(client, id, framed.code, framed.message);
+    // панель с потоком (терминал): кадры пойдут этому соединению — его уход хост узнает через detach
+    if (isPanelStreamCmd(type)) this.panelClients.add(client.id);
+    const r = await run(framed.frame, client);
+    client.send(r.ok ? ack(ts, id, r.data) : fail(ts, id, r.code, r.message.slice(0, 2000), r.data));
   }
 
   /**
@@ -639,9 +654,10 @@ export class Hub {
     const acc1 = this.o.account?.read().profiles;
     const profiles = acc1?.length ? acc1 : this.o.registry.profiles?.();
     // проекты — как в бете: списком, если не пуст; сведения о хранилище — когда хранилище проектов есть. Уровень 2
-    // списков в hello не получает: проекты — cmd:project.list и event:projects
-    const projects = this.o.projects?.list() ?? [];
-    const storage = this.o.projects?.storageInfo();
+    // списков в hello не получает: проекты — cmd:project.list и event:projects. Проекты за dispatch (адаптер беты) —
+    // последний известный список оттуда
+    const projects = this.o.projects?.list() ?? this.o.upstreamProjects?.list() ?? [];
+    const storage = this.o.projects?.storageInfo() ?? this.o.upstreamProjects?.storageInfo();
     // пул тёплых процессов хоста (ЭП-6, как в бете): уровням 1 и 2, когда пул есть; изменилось — клиент переспросит cmd:sys.stats
     const pool = this.hostPool ?? undefined;
     // настройки хоста «сколько живут сессии» (22.12): уровням 1 и 2, когда хост их прислал (старый хост — поля нет)
@@ -657,7 +673,9 @@ export class Hub {
     const acc = this.o.account?.read();
     const am = acc?.models ?? this.o.models;
     const models = am && am.models.length ? { models: am.models, ...(am.defaultModel ? { defaultModel: am.defaultModel } : {}) } : {};
-    const accProfiles = acc?.profiles.length ? { profiles: acc.profiles } : {};
+    // профили в ack уровня 2 — из реестра аккаунта хаба, а если его нет — что держит реестр сессий (адаптер беты: профили из hello беты)
+    const regProfiles = this.o.registry.profiles?.();
+    const accProfiles = acc?.profiles.length ? { profiles: acc.profiles } : regProfiles?.length ? { profiles: regProfiles } : {};
     // уровню 1 — как в v1 (ping, delegate-settings) плюс возможности хоста (panels, rb, session.transfer — их кадры v1 идут
     // и по уровню 1): старое окно незнакомые строки игнорирует (helloFeatures), панели шлёт не глядя. server.settings уровню 1
     // объявляет только хост, который её исполняет (старый хост ответил бы UNSUPPORTED — окно не станет и пробовать)

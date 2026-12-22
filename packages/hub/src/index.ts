@@ -1,5 +1,6 @@
 // Хаб — транспорт (WSS), реестр, журнал ленты и проектор (срез 1). Ядро потока — stream.ts, протокол — hub.ts,
-// канал к хосту движков — hostlink.ts, проекты среды — projects.ts (git-помощники — storage.ts).
+// канал к хосту движков — hostlink.ts, адаптер «бета → хаб» (пульт уровня 2 поверх supervisor'а v1) — beta-adapter.ts,
+// проекты среды — projects.ts (git-помощники — storage.ts).
 export { SessionStream, type HubClient, type StreamOptions, type Draft, type EmitResult } from './stream.js';
 export {
   RELEASE_API, RELEASE_REPO, assetName, checksumMatches, compareVersions, parseChecksums, pickRelease, sha256Hex, versionOfTag, versionParts,
@@ -19,6 +20,7 @@ export {
   type DeviceRecord, type DeviceStore, type DeviceView, type PairTicket, type PairingOptions, type PairJoinResult, type PairConfirmResult,
 } from './devices.js';
 export { HostLink, HostRegistry, startHub, hostCommandTimeoutMs, SLOW_COMMANDS_MS, type HostLinkOptions, type HubWithHostOptions, type HubWithHost } from './hostlink.js';
+export { BetaAdapter, BetaRegistry, startBetaHub, betaDynamicFeatures, BETA_STATIC_FEATURES, BETA_SOURCE, type BetaAdapterOptions, type BetaHubOptions, type BetaHub, type BetaSummary } from './beta-adapter.js';
 export { AccountStore, loadModelsFile, loadProfilesFile, parseModels, parseProfiles, type AccountModels, type AccountProfile, type AccountView } from './models.js';
 export {
   ProjectStore, defaultProjectsRoot,

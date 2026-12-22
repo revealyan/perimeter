@@ -265,6 +265,10 @@ describe('индекс по журналу потока', () => {
     idx.upsert(sid, { ...tool, v: 2, seq: 91, ts: 9500, data: { ...tool.data, status: 'done', result: { stdout: 'итог списания' } } });
     expect(idx.query('ls').results).toHaveLength(1);
     expect(idx.query('списания').results[0]).toMatchObject({ kind: 'step', itemId: 'b90', seq: 91 });
+    // результат с null-полями (Edit из Claude Code: originalFile: null, structuredPatch: null) — не роняет индекс (22.12: адаптер беты)
+    const edit: FeedItem = { id: 'b95', v: 1, seq: 95, ts: 9700, kind: 'tool', data: { callId: 'c2', tool: 'Edit', title: 'README.md', status: 'done', input: { file_path: 'README.md' }, result: { filePath: 'README.md', originalFile: null, structuredPatch: null } } };
+    expect(() => idx.upsert(sid, edit)).not.toThrow();
+    expect(idx.query('README').results.some((r) => r.itemId === 'b95')).toBe(true);
     // до hook'а: сессию, которую ещё не читали, upsert не трогает — читает целиком при первом запросе
     const other = randomUUID();
     registry.add(other, 'Другая');

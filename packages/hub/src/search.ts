@@ -181,7 +181,8 @@ export function fieldText(v: unknown, n: number): string[] {
   const out: string[] = [];
   let left = n;
   const walk = (x: unknown, depth: number): void => {
-    if (left <= 0 || depth > 2) return;
+    // null в поле результата (originalFile: null у Edit, structuredPatch: null…) — не объект: пропускать, а не ронять индекс
+    if (left <= 0 || depth > 2 || x === null || x === undefined) return;
     if (typeof x === 'string') { if (x.trim() !== '') { out.push(x.slice(0, left)); left -= x.length + 1; } return; }
     if (Array.isArray(x)) { for (const y of x) walk(y, depth + 1); return; }
     if (typeof x === 'object') for (const y of Object.values(x as Record<string, unknown>)) walk(y, depth + 1);
