@@ -18,7 +18,7 @@ import { PendingBar } from './components/Ask';
 import { TooltipLayer } from './components/ui';
 import { ClientSet, envLabel, envShort, loadActiveEnv, type EnvId } from './supervisor';
 import { undoTransfer } from './lib/transferModel';
-import { LOCAL, LOCAL_V2, connections, localTransport } from './connections';
+import { LOCAL, LOCAL_V2, betaNewUi, connections, localTransport } from './connections';
 import { AUTO_POLL_MS, ports } from './ports';
 import { answerHotkey, clampRect, normalizePanelState, panelHotkey, toggleTab, type PanelState, type PanelTab } from './lib/panelLayout';
 import { extractPlan, fileChanges } from './lib/feedModel';
@@ -202,6 +202,8 @@ export default function App() {
   useEffect(() => {
     for (const e of enabled) {
       const live = clients.get(e).status === 'live';
+      // сервер v2 и бета с «новым интерфейсом» клиент не подключается намеренно (её показывает пульт) — «связь оборвалась» не про неё
+      if (connections.get(e)?.ui === 'new' || connections.get(e)?.product === 'v2') { wasLive.current.delete(e); continue; }
       const was = wasLive.current.get(e);
       if (was === true && !live) notifications.push({ level: 'warn', kind: 'link', env: e, key: `conn:${e}`, title: 'связь оборвалась — переподключаюсь', text: 'сессии на сервере продолжают работать' });
       else if (was === false && live && notifications.list.find((n) => n.key === `conn:${e}`)?.level === 'warn') notifications.push({ level: 'ok', kind: 'link', env: e, key: `conn:${e}`, title: 'связь восстановлена' });
@@ -253,9 +255,10 @@ export default function App() {
     for (const c of connections.list) {
       const cl = clients.get(c.id);
       // сервер Perimeter v2 и «Этот компьютер» на v2 говорят по протоколу v2 — их показывает пульт v2 (V2Console),
-      // клиент беты не подключаем (адрес хаба локальной v2 может ещё не прийти — null)
+      // клиент беты не подключаем (адрес хаба локальной v2 может ещё не прийти — null); сервер беты с «новым
+      // интерфейсом» — тот же пульт на хабе-адаптере, клиент беты не нужен
       cl.setUrl(c.wsUrl ?? '');
-      if (c.enabled && c.product !== 'v2') cl.ensureConnected(); else cl.close();
+      if (c.enabled && c.product !== 'v2' && c.ui !== 'new') cl.ensureConnected(); else cl.close();
     }
     for (const id of clients.ids()) if (!connections.get(id)) clients.drop(id);
   }, [clients, connections.list]);
@@ -270,6 +273,12 @@ export default function App() {
   useEffect(() => {
     if (localV2On) void window.perimeterIPC?.startV2Local?.().catch(() => undefined);
   }, [localV2On]);
+  // сервер беты с «новым интерфейсом» (Н2): хаб-адаптер — процесс main, main при старте ничего не запускает — окно зовёт
+  // само (повторный вызов безопасен: один запуск за раз); выключение и удаление подключения хаб гасит main
+  const betaNewIds = connections.list.filter((c) => c.enabled && betaNewUi(c)).map((c) => c.id).join(',');
+  useEffect(() => {
+    for (const id of betaNewIds ? betaNewIds.split(',') : []) void window.perimeterIPC?.startBetaHub?.(id).catch(() => undefined);
+  }, [betaNewIds]);
   useEffect(() => () => { for (const c of clients.all()) c.close(); }, [clients]);
 
   useEffect(() => {
@@ -283,9 +292,10 @@ export default function App() {
   }, []);
 
   const active = client.activeId ? client.sessions.get(client.activeId) : undefined;
-  // выбран сервер Perimeter v2 или «Этот компьютер» на v2 (запись local-v2 в списке, когда выбран продукт «v2»): рабочая
-  // область — пульт v2 (тот же, что на телефоне): сервер — через туннель подключения, свой компьютер — хаб из main
-  const v2Conn = showNotes === false && showSettings === false ? connections.list.find((c) => c.id === activeEnv && c.product === 'v2') : undefined;
+  // выбран сервер Perimeter v2, «Этот компьютер» на v2 (запись local-v2 в списке, когда выбран продукт «v2») или сервер
+  // беты с «новым интерфейсом»: рабочая область — пульт v2 (тот же, что на телефоне): сервер v2 — через туннель
+  // подключения, свой компьютер на v2 — хаб из main, бета — хаб-адаптер из main
+  const v2Conn = showNotes === false && showSettings === false ? connections.list.find((c) => c.id === activeEnv && (c.product === 'v2' || betaNewUi(c))) : undefined;
   const modal = showSettings !== false || syncEnv !== null || newProject !== null;
   useEffect(() => { setSelectedFile(null); }, [active?.id]);
   // страницы поверх рабочей области (настройки, уведомления): Esc закрывает (окно слушает после document и React —

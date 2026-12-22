@@ -204,13 +204,16 @@ function EnvOffline({ env, client, localSup, named, onOpenV2 }: { env: EnvId; cl
     : client.status === 'connecting'
       ? `${who}подключаемся…`
       : connections.get(env)?.product === 'v2' ? `${who}Perimeter v2 — пульт открывается в рабочей области`
+      : connections.get(env)?.ui === 'new' ? `${who}supervisor беты · новый интерфейс — пульт в рабочей области`
       : isRemote(env) ? `${who}нет связи — сессии на сервере продолжают работать` : `${who}нет связи с локальным supervisor`;
   // ставится/стартует — кнопки бесполезны (и мигали рядом с ходом установки): видна только строка хода
   const busy = env === 'local' && localSupBusy(localSup);
   const canStart = env === 'local' && ipc !== undefined && localSup !== 'запущен' && !busy;
   // сервер Perimeter v2 — и «этот компьютер» на v2 — не ходит по протоколу беты: его показывает пульт v2 в рабочей
-  // области, тут кнопка «открыть пульт» (владелец 16.12: «клиента v2 UI не увидел в десктопе и не понял, как подключиться»)
+  // области, тут кнопка «открыть пульт» (владелец 16.12: «клиента v2 UI не увидел в десктопе и не понял, как подключиться»);
+  // сервер беты с «новым интерфейсом» (Н2) — тот же пульт на хабе-адаптере, клиент беты не подключается
   if (connections.get(env)?.product === 'v2') return <div className="env-offline" role="status"><span className="dim env-off" data-tip={text}>{who}Perimeter v2</span><button className="link-btn" onClick={() => onOpenV2?.(env)}>открыть пульт →</button></div>;
+  if (connections.get(env)?.ui === 'new') return <div className="env-offline" role="status"><span className="dim env-off" data-tip={text}>{who}бета · новый UI</span><button className="link-btn" onClick={() => onOpenV2?.(env)}>открыть пульт →</button></div>;
   return (
     <div className="env-offline" role="status">
       {/* текст переносится: ход установки длинный («… · 45 из 153 МБ») */}

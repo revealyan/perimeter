@@ -66,6 +66,72 @@ export function localProduct(): LocalProduct {
   return localStorage.getItem(LOCAL_PRODUCT_KEY) === 'v2' && ipc()?.startV2Local ? 'v2' : 'beta';
 }
 
+// ─── Интерфейс сервера беты: «старый» (клиент беты) | «новый» (пульт v2 на хабе-адаптере, Н2) ───
+export type BetaUi = 'old' | 'new';
+/** perimeter:beta-ui → { <id среды>: 'new' } (записываем только «новый»; всё остальное — старый) */
+const BETA_UI_KEY = 'perimeter:beta-ui';
+/** транспорт локальной среды до «нового интерфейса» — вернуть, когда вернулись на старый */
+const SAVED_TRANSPORT_KEY = 'perimeter:local-transport-saved';
+
+/** Вид хаба-адаптера «бета → хаб» из main (beta-hub.mjs): статус строкой, адрес хаба (null — не запущен), где бета. */
+export interface BetaHubView {
+  status: string;
+  wsUrl: string | null;
+  hubPort: number | null;
+  upstream: string | null;
+  version: string | null;
+}
+
+function betaUiMap(): Record<string, BetaUi> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(BETA_UI_KEY) ?? '{}') as unknown;
+    return typeof raw === 'object' && raw !== null ? (raw as Record<string, BetaUi>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Мост умеет хаб-адаптер (новое приложение): без него выбор «новый» не действует. */
+export const canBetaUi = (): boolean => typeof ipc()?.startBetaHub === 'function';
+
+/**
+ * Интерфейс среды беты: 'old' — клиент приложения (сайдбар, лента, панели), 'new' — пульт v2 в рабочей области на
+ * хабе-адаптере. По умолчанию старый; сохранённый «новый» действует только с мостом (стенд, старое приложение).
+ */
+export function betaUi(id: string): BetaUi {
+  return canBetaUi() && betaUiMap()[id] === 'new' ? 'new' : 'old';
+}
+
+/** Запомнить выбор (только хранилище; запуск/остановка хаба — connections.setBetaUi). */
+export function setBetaUiPref(id: string, ui: BetaUi): void {
+  const map = betaUiMap();
+  if (ui === 'new') map[id] = 'new';
+  else delete map[id];
+  localStorage.setItem(BETA_UI_KEY, JSON.stringify(map));
+}
+
+/** Новому интерфейсу локальной беты нужен порт (адаптер подключается к supervisor'у по ws://, stdio — кадры окна):
+ * транспорт был «без портов» — запоминаем и переключаем на «порт»; restart — перезапустить supervisor с ним (main
+ * перезапускает, если транспорт другой; ложь — только настройка: supervisor стартует ниже или продуктом). */
+function preferLocalPortTransport(restart: boolean): void {
+  if (localTransport() === 'tcp') return;
+  if (localStorage.getItem(SAVED_TRANSPORT_KEY) === null) localStorage.setItem(SAVED_TRANSPORT_KEY, localTransport());
+  setLocalTransport('tcp');
+  if (restart) void ipc()?.startLocalSupervisor?.('tcp').catch(() => undefined);
+}
+
+/** Возврат на старый интерфейс: транспорт, что был до «нового», возвращаем (было «без портов» — снова без портов);
+ * restart — перезапустить supervisor с ним (ложь — только настройка: supervisor и так перезапускается или гасится). */
+function restoreLocalTransport(restart = true): void {
+  const saved = localStorage.getItem(SAVED_TRANSPORT_KEY);
+  if (saved === null) return;
+  localStorage.removeItem(SAVED_TRANSPORT_KEY);
+  const t: Transport = saved === 'stdio' ? 'stdio' : 'tcp';
+  if (t === localTransport()) return;
+  setLocalTransport(t);
+  if (restart) void ipc()?.startLocalSupervisor?.(t).catch(() => undefined);
+}
+
 export interface Conn extends Partial<ConnInput> {
   id: string;
   name: string;
@@ -78,6 +144,10 @@ export interface Conn extends Partial<ConnInput> {
   localPort?: number;
   /** версия приложения, которой запущена локальная v2 (из вида V2Local) */
   version?: string;
+  /** интерфейс сервера беты: 'old' — клиент беты (по умолчанию), 'new' — пульт v2 на хабе-адаптере (клиент беты не подключается) */
+  ui?: BetaUi;
+  /** хаб-адаптер «бета → хаб» (main/beta-hub.mjs): последний вид из main; только при ui 'new' (null — вида ещё не было) */
+  hub?: BetaHubView | null;
 }
 
 /** Новые методы моста Electron (контракт помощника main); старого приложения может не быть. */
@@ -110,6 +180,10 @@ interface ConnIPC {
   startV2Local?(): Promise<V2LocalView>;
   stopV2Local?(): Promise<V2LocalView>;
   onV2LocalStatus?(cb: (view: V2LocalView) => void): Promise<V2LocalView>;
+  /** хаб-адаптер «бета → хаб» (Н2): запустить / остановить среду, подписка на виды + текущий список */
+  startBetaHub?(connId: string): Promise<BetaHubView>;
+  stopBetaHub?(connId: string): Promise<BetaHubView>;
+  onBetaHubStatus?(cb: (view: BetaHubView & { connId: string }) => void): Promise<Array<BetaHubView & { connId: string }>>;
 }
 
 export interface Forward { connId: string; remotePort: number; localPort: number; url: string }
@@ -132,13 +206,13 @@ export function localEnabled(): boolean {
 
 function localConn(status?: string): Conn {
   const transport = localTransport();
-  return {
+  return decorate({
     id: LOCAL, name: 'Этот компьютер', kind: 'local', enabled: localEnabled(),
     // stdio — кадры процесса ↔ окно через IPC в main; tcp — websocket на :8791
     wsUrl: transport === 'stdio' ? `ipc://${LOCAL}` : (localStorage.getItem('perimeter:ws-local') ?? 'ws://127.0.0.1:8791'),
     transport,
     ...(status !== undefined ? { status } : {}),
-  };
+  });
 }
 
 /** «Этот компьютер» на v2: включён вместе с локальной средой; статус и адрес хаба — вид V2Local из main (нет — «не запущен», адреса нет). */
@@ -150,6 +224,9 @@ function localV2Conn(view: V2LocalView | null): Conn {
     ...(view?.version ? { version: view.version } : {}),
   };
 }
+
+/** Среда беты с «новым интерфейсом» (пульт v2 на хабе-адаптере): v2 — нет, иначе по настройке. */
+export const betaNewUi = (c: Conn): boolean => c.product !== 'v2' && c.ui === 'new';
 
 /** Запись локальной среды в списке: бета ('local') или v2 ('local-v2') — по выбранному продукту. */
 export function localEntry(): Conn | undefined {
@@ -179,6 +256,8 @@ class ConnectionsStore {
   private localStatus: string | undefined;
   /** последний вид локальной среды v2 из main (статус, адрес хаба); null — ещё не спрашивали */
   private v2View: V2LocalView | null = null;
+  /** последние виды хабов-адаптеров из main по средам (id → вид) */
+  private betaHubs = new Map<string, BetaHubView>();
   list: Conn[] = [this.local(), ...devVps()];
 
   /** Electron с новым мостом — список ведёт main. */
@@ -201,13 +280,19 @@ class ConnectionsStore {
   }
 
   private setVps(vps: Array<Omit<Conn, 'kind'>>): void {
-    this.list = [this.local(), ...vps.map((c) => ({ ...c, kind: 'vps' as const }))];
+    this.list = [this.local(), ...vps.map((c) => ({ ...decorate({ ...c, kind: 'vps' as const }) }))];
     this.emit();
   }
 
   /** Запись локальной среды в списке заменить (продукт, статус, адрес) — VPS не трогаем. */
   private putLocal(conn: Conn): void {
     this.list = [conn, ...this.list.filter((c) => c.kind === 'vps')];
+    this.emit();
+  }
+
+  /** Пересобрать записи беты с «новым интерфейсом» (ui и вид хаба из настройки и видов main); v2 и старый UI — как были. */
+  private redecorate(): void {
+    this.list = this.list.map((c) => (c.kind === 'local' ? this.local() : decorate(c)));
     this.emit();
   }
 
@@ -226,6 +311,8 @@ class ConnectionsStore {
     } else legacy();
     // локальная среда v2: вид (статус, адрес хаба) — текущий промисом подписки и дальше по событию
     if (m?.onV2LocalStatus) void m.onV2LocalStatus((v) => this.setV2View(v)).then((v) => this.setV2View(v), () => undefined);
+    // хабы-адаптеры беты: виды по событию (с connId), текущий список — промисом подписки
+    if (m?.onBetaHubStatus) void m.onBetaHubStatus((v) => this.setBetaHubView(v.connId, v)).then((list) => { for (const v of list) this.setBetaHubView(v.connId, v); }, () => undefined);
   }
 
   private patchDevStatus(s: string): void {
@@ -246,24 +333,42 @@ class ConnectionsStore {
     if (localProduct() === 'v2') this.putLocal(localV2Conn(v));
   }
 
+  /** Вид хаба-адаптера среды из main (подписка): в запись среды, пока у неё «новый интерфейс». */
+  setBetaHubView(connId: string, v: BetaHubView): void {
+    const { connId: _c, ...view } = v as BetaHubView & { connId?: string };
+    this.betaHubs.set(connId, view);
+    if (betaUi(connId) !== 'new') return;
+    this.list = this.list.map((c) => (c.id === connId && c.kind === 'local' ? { ...this.local(), hub: view } : c.id === connId ? { ...c, hub: view } : c));
+    this.emit();
+  }
+
   setLocalEnabled(on: boolean): void {
     localStorage.setItem(LOCAL_ON_KEY, on ? 'on' : 'off');
     this.list = this.list.map((c) => (c.kind === 'local' ? { ...c, enabled: on } : c));
     if (on) this.startLocal();
-    else if (localProduct() === 'v2') void ipc()?.stopV2Local?.().catch(() => undefined); // хост и хаб больше не нужны
+    else {
+      // хост и хаб v2, хаб-адаптер беты — больше не нужны
+      if (localProduct() === 'v2') void ipc()?.stopV2Local?.().catch(() => undefined);
+      if (betaUi(LOCAL) === 'new') void ipc()?.stopBetaHub?.(LOCAL).catch(() => undefined);
+    }
     this.emit();
   }
 
-  /** Запустить локальную среду выбранного продукта: бета — supervisor с её транспортом, v2 — хост и хаб (один запуск за раз). */
+  /** Запустить локальную среду выбранного продукта: бета — supervisor с её транспортом (для «нового интерфейса» —
+   * только «порт»: адаптеру нужен порт; был «без портов» — переключаем) и хаб-адаптер, v2 — хост и хаб (один запуск за раз). */
   private startLocal(): void {
     const m = ipc();
-    if (localProduct() === 'v2') void m?.startV2Local?.().catch(() => undefined);
-    else void m?.startLocalSupervisor?.(localTransport()).catch(() => undefined);
+    if (localProduct() === 'v2') { void m?.startV2Local?.().catch(() => undefined); return; }
+    const neu = betaUi(LOCAL) === 'new';
+    if (neu) preferLocalPortTransport(false);
+    void m?.startLocalSupervisor?.(localTransport()).catch(() => undefined);
+    if (neu) void m?.startBetaHub?.(LOCAL).catch(() => undefined);
   }
 
   /**
    * «Этот компьютер»: бета или v2. При «v2» supervisor беты останавливается и запускаются хост и хаб v2 (если среда
    * включена), при «бете» — наоборот; запись в списке меняется ('local' ↔ 'local-v2'), окна и клиенты следуют за списком.
+   * Уход на v2 останавливает и хаб-адаптер беты, транспорт локальной беты — прежний.
    */
   setLocalProduct(p: LocalProduct): void {
     if (p === localProduct()) return;
@@ -272,11 +377,18 @@ class ConnectionsStore {
     const on = localEnabled();
     void (async () => {
       try {
-        if (p === 'v2') { await m?.stopLocalSupervisor?.(); if (on) await m?.startV2Local?.(); }
-        else { await m?.stopV2Local?.(); if (on) await m?.startLocalSupervisor?.(localTransport()); }
+        if (p === 'v2') { await m?.stopBetaHub?.(LOCAL).catch(() => undefined); await m?.stopLocalSupervisor?.(); if (on) await m?.startV2Local?.(); }
+        else {
+          // запись беты — только когда v2 остановлен: окно запускает supervisor при появлении записи, а хост v2 держит
+          // 8791 — тот же порт, что локальная бета в режиме «порт»
+          await m?.stopV2Local?.();
+          this.putLocal(this.local());
+          if (on) this.startLocal();
+        }
       } catch { /* старый мост или среда не поднялась — статус в окне скажет */ }
     })();
-    this.putLocal(this.local());
+    if (p === 'v2' && betaUi(LOCAL) === 'new') restoreLocalTransport(false); // supervisor беты дальше гасится — не перезапускаем
+    if (p === 'v2') this.putLocal(this.local());
   }
 
   /** Транспорт локальной среды: пересобрать подключение и перезапустить supervisor с ним (main перезапускает, если транспорт другой). */
@@ -287,15 +399,44 @@ class ConnectionsStore {
     this.emit();
   }
 
+  /**
+   * Интерфейс сервера беты (Н2): 'new' — пульт v2 в рабочей области на хабе-адаптере (хаб запускает main, клиент беты
+   * не подключается — App следует за записью), 'old' — клиент приложения, хаб останавливается. Локальной бете с новым
+   * интерфейсом нужен транспорт «порт» — переключаем (прежний возвращаем на старом). Без моста — только хранилище.
+   */
+  setBetaUi(id: string, ui: BetaUi): void {
+    setBetaUiPref(id, ui);
+    const m = ipc();
+    const local = id === LOCAL;
+    if (ui === 'new') {
+      if (local && localProduct() === 'v2') {
+        // уход с v2: транспорт — сразу «порт», а supervisor и хаб поднимет продукт (setLocalProduct('beta')) после остановки v2
+        preferLocalPortTransport(false);
+      } else {
+        if (local) preferLocalPortTransport(true);
+        void m?.startBetaHub?.(id).catch(() => undefined);
+      }
+    } else {
+      void m?.stopBetaHub?.(id).catch(() => undefined);
+      if (local) restoreLocalTransport();
+    }
+    this.redecorate();
+  }
+
   get(id: string): Conn | undefined {
     return this.list.find((c) => c.id === id);
+  }
+
+  /** Последний вид хаба-адаптера среды из main (настройки, подсказки); нет — null. */
+  betaHub(id: string): BetaHubView | null {
+    return this.betaHubs.get(id) ?? null;
   }
 
   async add(c: ConnInput & { wsUrl?: string }): Promise<Conn> {
     const m = ipc();
     if (this.managed && m?.addConnection) {
       const r = await m.addConnection(c);
-      return { ...r, kind: 'vps' };
+      return decorate({ ...r, kind: 'vps' });
     }
     // стенд: подключение — просто адрес supervisor'а (ws://…), без ssh
     const id = `c-${Math.random().toString(36).slice(2, 8)}`;
@@ -326,7 +467,7 @@ class ConnectionsStore {
     if (id === LOCAL || id === LOCAL_V2) return; // «Этот компьютер» есть всегда
     const m = ipc();
     if (this.managed && m?.removeConnection) {
-      await m.removeConnection(id);
+      await m.removeConnection(id); // хаб-адаптер этой среды main останавливает сам (подключения не стало)
       return;
     }
     this.list = this.list.filter((c) => c.id !== id);
@@ -347,6 +488,17 @@ class ConnectionsStore {
     if (m?.testConnection) return m.testConnection(c);
     return { ok: true, message: 'на стенде без Electron проверка ssh недоступна — подключение будет по адресу ws://' };
   }
+}
+
+/** Запись среды беты с настройкой интерфейса: ui — по localStorage (без моста — старый), при «новом» — вид хаба-адаптера. */
+function decorate(c: Conn): Conn {
+  if (c.product === 'v2') return c;
+  const ui = betaUi(c.id);
+  if (ui === 'old') {
+    const { hub: _h, ...rest } = c;
+    return { ...rest, ui: 'old' as BetaUi };
+  }
+  return { ...c, ui: 'new' as BetaUi, hub: c.hub ?? null };
 }
 
 export const connections = new ConnectionsStore();

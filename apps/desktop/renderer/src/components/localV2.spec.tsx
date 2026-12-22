@@ -83,7 +83,7 @@ describe('пульт v2 для «этого компьютера»', () => {
     const app = fs.readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
     expect(app).toContain("const localV2On = connections.get(LOCAL_V2)?.enabled === true;");
     expect(app).toContain('if (localV2On) void window.perimeterIPC?.startV2Local?.().catch(() => undefined);');
-    expect(app).toContain("if (c.enabled && c.product !== 'v2') cl.ensureConnected(); else cl.close();");
+    expect(app).toContain("if (c.enabled && c.product !== 'v2' && c.ui !== 'new') cl.ensureConnected(); else cl.close();");
     expect(app).toContain("cl.setUrl(c.wsUrl ?? '')");
     const conns = fs.readFileSync(new URL('../connections.ts', import.meta.url), 'utf8');
     expect(conns).toContain("export function isRemote(id: string): boolean {\n  return id !== LOCAL && id !== LOCAL_V2;");

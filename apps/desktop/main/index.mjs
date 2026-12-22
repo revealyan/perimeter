@@ -1,6 +1,7 @@
 // Electron-оболочка: окно + подключения VPS (у каждого свой встроенный SSH-туннель) + локальная среда «Этот компьютер»
 // двух поколений: бета — локальный supervisor (local-sup.mjs, stdio-транспорт по умолчанию), v2 — хост движков и хаб
-// как дочерние процессы main (v2-local.mjs, Э2-2).
+// как дочерние процессы main (v2-local.mjs, Э2-2). Сервер беты с «новым интерфейсом» (Н2) — хаб-адаптер «бета → хаб»
+// как ребёнок main (beta-hub.mjs), по одному на среду; пульт v2 в окне подключается к нему.
 // Логика — в рендерере (React); supervisor-соединение рендерер тянет сам на 127.0.0.1:<localPort подключения>.
 import { app, BrowserWindow, Notification, clipboard, dialog, ipcMain, powerMonitor, powerSaveBlocker, protocol, session, shell } from 'electron';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -16,6 +17,7 @@ import { ensureLocalServer, localSupervisorEnv } from './local-server.mjs';
 import { installKeyWithPassword, keysDir } from './ssh-keys.mjs';
 import { LocalSupervisor } from './local-sup.mjs';
 import { V2Local, betaCliPath, makeV2Prepare, spawnNode } from './v2-local.mjs';
+import { BetaHubs, makeBetaHubPrepare } from './beta-hub.mjs';
 import { AppUpdater } from './updater.mjs';
 import { ServerAutoUpdate } from './server-autoupdate.mjs';
 import { npmChannel } from './npm-channel.mjs';
@@ -173,6 +175,12 @@ const conns = new ConnectionManager({
     send('perimeter:connections', list);
     // автообновление supervisor'а беты — только для серверов беты (v2 обновляется сам, таймером на сервере)
     serverAuto?.onConnections(list.filter((c) => c.product !== 'v2'));
+    // хаб-адаптер беты: выключенному и удалённому подключению VPS хаб не нужен («этот компьютер» гасит окно — setLocalEnabled)
+    for (const id of betaHubs.ids()) {
+      if (id === LOCAL_ID) continue;
+      const c = list.find((x) => x.id === id);
+      if (!c || !c.enabled) betaHubs.stop(id);
+    }
     const f = conns.first();
     const raw = !f ? 'нет конфига' : !f.conn.enabled ? 'down' : f.raw || 'connecting';
     if (raw !== tunnelStatus) {
@@ -182,6 +190,36 @@ const conns = new ConnectionManager({
   },
   onForwards: (list) => send('perimeter:forwards', list),
   onError: (msg) => console.error(`[подключения] ${msg}`),
+});
+
+// Хаб-адаптер «бета → хаб» (Н2, beta-hub.mjs): новый пульт в окне поверх supervisor'а беты — по одному хабу на среду.
+// Где бета: сервер — туннель подключения (только транспорт «порт»: stdio-канал — кадры окна, адаптеру он недоступен);
+// «этот компьютер» — локальный supervisor в режиме «порт» (окно переключает транспорт само). PERIMETER_BETA_UPSTREAM в
+// окружении запуска — стенд: хаб локальной среды направляется на демо-сервер. Данные — <userData>/beta-hub/<id среды>.
+const LOCAL_BETA_PORT = 8791;
+const betaHubUpstream = (connId) => {
+  if (connId === LOCAL_ID) {
+    if (process.env.PERIMETER_BETA_UPSTREAM) return process.env.PERIMETER_BETA_UPSTREAM;
+    if (localSup.mode === 'stdio') throw new Error('локальной бете с новым интерфейсом нужен транспорт «порт»');
+    return `ws://127.0.0.1:${LOCAL_BETA_PORT}`;
+  }
+  const c = conns.config(connId);
+  if (c.transport === 'stdio') throw new Error('подключению с новым интерфейсом нужен транспорт «порт» (сейчас — «без портов»)');
+  return `ws://127.0.0.1:${c.localPort}`;
+};
+const betaHubs = new BetaHubs({
+  prepareFor: (connId, port, onStage) => makeBetaHubPrepare({
+    dist: DIST,
+    resourcesDir,
+    repoRoot: join(import.meta.dirname, '..', '..', '..'),
+    userData: app.getPath('userData'),
+    envId: connId,
+    version: app.getVersion(),
+    upstream: betaHubUpstream(connId),
+  })(port),
+  spawnProc: spawnNode,
+  killTree,
+  onStatus: (connId, view) => send('perimeter:beta-hub-status', { connId, ...view }),
 });
 
 // новые окна (ссылки с target=_blank, всплывающие окна превью) — во внешний браузер, не окном Electron без защиты.
@@ -218,6 +256,7 @@ function createWindow() {
     send('perimeter:tunnel-status', tunnelStatus);
     setLocalStatus(localSup.status);
     send('perimeter:v2-local-status', v2Local.view());
+    for (const v of betaHubs.list()) send('perimeter:beta-hub-status', v);
     send('perimeter:connections', conns.list());
     send('perimeter:forwards', conns.forwards());
     send('perimeter:update', appUpdater.state);
@@ -249,6 +288,12 @@ ipcMain.handle('perimeter:stop-local-supervisor', () => { stopLocalSupervisor();
 ipcMain.handle('perimeter:v2-local-status', () => v2Local.view());
 ipcMain.handle('perimeter:start-v2-local', () => v2Local.start());
 ipcMain.handle('perimeter:stop-v2-local', () => v2Local.stop());
+// хаб-адаптер «бета → хаб» (Н2): по одному на среду ('local' или id VPS) — вид { status, wsUrl, hubPort, upstream, version }
+// текущий, список видов, запустить (промис до готовности или отказа), остановить; статус — как у V2Local
+ipcMain.handle('perimeter:beta-hub-status', (_e, arg) => betaHubs.view(String(arg?.connId ?? '')));
+ipcMain.handle('perimeter:beta-hubs', () => betaHubs.list());
+ipcMain.handle('perimeter:start-beta-hub', (_e, arg) => betaHubs.start(String(arg?.connId ?? '')));
+ipcMain.handle('perimeter:stop-beta-hub', (_e, arg) => betaHubs.stop(String(arg?.connId ?? '')));
 // stdio-транспорт из окна: открыть поток кадров (локальная среда — процесс supervisor'а, VPS — ssh-канал) и слать кадры
 ipcMain.handle('perimeter:transport-open', async (_e, arg) => {
   const connId = String(arg?.connId ?? '');
@@ -570,11 +615,12 @@ app.whenReady().then(() => {
   // туннели VPS пересобираем сразу, окно переподключится обычным порядком
   powerMonitor.on('resume', () => { try { conns.resetRemote(); } catch { /* туннелей нет */ } });
 });
-app.on('before-quit', () => { stopLocalSupervisor(); v2Local.stop(); });
+app.on('before-quit', () => { stopLocalSupervisor(); v2Local.stop(); betaHubs.stopAll(); });
 app.on('window-all-closed', () => {
   conns.stopAll();
   stopLocalSupervisor();
   v2Local.stop();
+  betaHubs.stopAll();
   if (process.platform !== 'darwin') app.quit();
 });
 app.on('activate', () => {

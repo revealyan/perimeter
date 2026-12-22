@@ -1,7 +1,7 @@
 // «Этот компьютер» на v2 (Э2-3): запись local-v2 в списке подключений — из вида статуса V2Local (адрес хаба, статус
 // строкой; нет вида — адреса нет), переключение продукта «бета / v2» — вызовы моста (v2: стоп беты + старт v2; бета:
 // стоп v2 + старт беты), выключение локальной среды — стоп v2, адрес пульта для локального хаба.
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 type View = { status: string; wsUrl: string | null; hostPort: number | null; hubPort: number | null; version: string | null };
 
@@ -197,5 +197,195 @@ describe('параметры моста проброса портов в адр�
     expect(q(v2ConsoleUrl(localV2 as never)!).get('conn')).toBe('local-v2');
     const odd = { ...poly, id: 'c a&b' };
     expect(q(v2ConsoleUrl(odd as never)!).get('conn')).toBe('c a&b');
+  });
+});
+
+describe('интерфейс сервера беты: «старый | новый» (Н2)', () => {
+  type HubView = { status: string; wsUrl: string | null; hubPort: number | null; upstream: string | null; version: string | null };
+  const wOf = () => (globalThis as { window?: { perimeterIPC?: unknown } }).window!;
+  let savedBridge: unknown = undefined;
+  const hubUp: HubView = { status: 'запущен · ws://127.0.0.1:8793', wsUrl: 'ws://127.0.0.1:8793', hubPort: 8793, upstream: 'ws://127.0.0.1:8801', version: '0.3.34' };
+  const hubDown: HubView = { status: 'не запущен', wsUrl: null, hubPort: null, upstream: null, version: null };
+  const hubCalls: string[] = [];
+  let hubCb: ((v: HubView & { connId: string }) => void) | null = null;
+  /** мост с хабом-адаптером: вызовы — в журнал, подписка — колбэк наружу */
+  const hubBridge = {
+    transportOpen: async () => ({ ok: true, status: 'запущен' }),
+    connections: async () => [],
+    onConnections: (cb: (l: unknown[]) => void) => { cb([]); return Promise.resolve([]); },
+    startLocalSupervisor: async (t?: string) => { calls.push(`start-beta:${t ?? 'default'}`); return 'запущен'; },
+    stopLocalSupervisor: async () => { calls.push('stop-beta'); return 'остановлен'; },
+    startV2Local: async () => { calls.push('start-v2'); return running; },
+    stopV2Local: async () => { calls.push('stop-v2'); return stopped; },
+    startBetaHub: async (id: string) => { hubCalls.push(`start:${id}`); return hubUp; },
+    stopBetaHub: async (id: string) => { hubCalls.push(`stop:${id}`); return hubDown; },
+    onBetaHubStatus: (cb: (v: HubView & { connId: string }) => void) => { hubCb = cb; return Promise.resolve([{ connId: 'c-xxl', ...hubUp }]); },
+  };
+  const vps = { id: 'c-xxl', name: 'xxl', host: '185.119.17.115', user: 'perimeter', product: 'beta' as const, transport: 'tcp' as const, enabled: true, localPort: 8801, wsUrl: 'ws://127.0.0.1:8801', status: 'подключён' };
+
+  beforeAll(async () => {
+    savedBridge = wOf().perimeterIPC;
+    wOf().perimeterIPC = hubBridge;
+    // стор уже подписан первым блоком (start() один раз) — подписку на виды хабов вешаем как start(): вид → setBetaHubView
+    const c = await import('./connections');
+    expect((await import('node:fs')).readFileSync(new URL('./connections.ts', import.meta.url), 'utf8')).toContain('if (m?.onBetaHubStatus) void m.onBetaHubStatus((v) => this.setBetaHubView(v.connId, v))');
+    void hubBridge.onBetaHubStatus((v) => c.connections.setBetaHubView(v.connId, v));
+    mem.delete('perimeter:beta-ui'); mem.delete('perimeter:local-transport-saved'); mem.set('perimeter:local-product', 'beta'); mem.set('perimeter:local-enabled', 'on');
+  });
+  afterAll(() => { wOf().perimeterIPC = savedBridge; mem.delete('perimeter:beta-ui'); mem.delete('perimeter:local-transport-saved'); });
+
+  it('по умолчанию — старый: записи без «нового»; без моста к хабу сохранённый «новый» не действует', async () => {
+    const c = await import('./connections');
+    expect(c.betaUi('c-xxl')).toBe('old');
+    expect(c.canBetaUi()).toBe(true);
+    c.setBetaUiPref('c-xxl', 'new');
+    expect(c.betaUi('c-xxl')).toBe('new');
+    expect(JSON.parse(mem.get('perimeter:beta-ui')!)).toEqual({ 'c-xxl': 'new' });
+    // без моста (стенд, старое приложение): принудительно старый
+    const b = wOf().perimeterIPC;
+    wOf().perimeterIPC = { startLocalSupervisor: async () => 'запущен' };
+    try { expect(c.betaUi('c-xxl')).toBe('old'); expect(c.canBetaUi()).toBe(false); } finally { wOf().perimeterIPC = b; }
+    c.setBetaUiPref('c-xxl', 'old');
+    expect(mem.get('perimeter:beta-ui')).toBe('{}');
+    expect(c.betaUi('c-xxl')).toBe('old');
+  });
+
+  it('сервер: «новый» — хаб запускается, запись с ui и видом хаба (адрес пульта — хаб, не туннель); вид из main — по событию; «старый» — хаб останавливается', async () => {
+    const c = await import('./connections');
+    hubCalls.length = 0;
+    // список VPS — как пришёл бы из main (запись беты без ui): настройка интерфейса накладывается при setBetaUi (redecorate)
+    c.connections.list = [c.connections.list[0]!, { ...vps, kind: 'vps' as const } as never];
+    c.connections.setBetaUi('c-xxl', 'new');
+    await tick();
+    expect(hubCalls).toEqual(['start:c-xxl']);
+    expect(mem.get('perimeter:beta-ui')).toBe(JSON.stringify({ 'c-xxl': 'new' }));
+    const conn = c.connections.get('c-xxl')!;
+    expect(conn).toMatchObject({ ui: 'new', hub: null, wsUrl: 'ws://127.0.0.1:8801' }); // адрес беты (туннель) на месте, вида хаба ещё нет
+    expect(c.betaNewUi(conn)).toBe(true);
+    // вид из main по подписке: адрес и статус хаба — в запись
+    hubCb!({ connId: 'c-xxl', ...hubUp });
+    expect(c.connections.get('c-xxl')?.hub).toEqual(hubUp);
+    expect(c.connections.betaHub('c-xxl')).toEqual(hubUp);
+    expect(c.connections.get('c-xxl')?.wsUrl).toBe('ws://127.0.0.1:8801');
+    // чужой вид — не в ту запись
+    hubCb!({ connId: 'c-other', ...hubDown });
+    expect(c.connections.get('c-xxl')?.hub).toEqual(hubUp);
+    hubCalls.length = 0;
+    c.connections.setBetaUi('c-xxl', 'old');
+    await tick();
+    expect(hubCalls).toEqual(['stop:c-xxl']);
+    expect(c.connections.get('c-xxl')).toMatchObject({ ui: 'old' });
+    expect(c.connections.get('c-xxl')?.hub).toBeUndefined();
+    expect(c.betaNewUi(c.connections.get('c-xxl')!)).toBe(false);
+  });
+
+  it('локальная бета: «новый» переключает транспорт «без портов» → «порт» (прежний запомнен), supervisor перезапускается с ним, хаб стартует; «старый» — хаб останавливается, транспорт возвращается', async () => {
+    const c = await import('./connections');
+    mem.set('perimeter:local-transport', 'stdio');
+    calls.length = 0;
+    hubCalls.length = 0;
+    c.connections.setBetaUi('local', 'new');
+    await tick();
+    expect(hubCalls).toEqual(['start:local']);
+    expect(c.localTransport()).toBe('tcp');
+    expect(mem.get('perimeter:local-transport-saved')).toBe('stdio');
+    expect(calls).toEqual(['start-beta:tcp']);
+    const local = c.connections.get(c.LOCAL)!;
+    expect(local).toMatchObject({ id: 'local', kind: 'local', ui: 'new', transport: 'tcp', wsUrl: 'ws://127.0.0.1:8791' });
+    expect(local.product).not.toBe('v2');
+    hubCb!({ connId: 'local', ...hubUp });
+    expect(c.connections.get(c.LOCAL)?.hub).toEqual(hubUp);
+    // выключение локальной среды — хаб гасится
+    calls.length = 0;
+    hubCalls.length = 0;
+    await c.connections.update(c.LOCAL, { enabled: false });
+    await tick();
+    expect(hubCalls).toEqual(['stop:local']);
+    mem.set('perimeter:local-enabled', 'on');
+    // «старый» — транспорт возвращается (было «без портов» — снова без портов), хаб остановлен
+    hubCalls.length = 0;
+    c.connections.setBetaUi('local', 'old');
+    await tick();
+    expect(hubCalls).toEqual(['stop:local']);
+    expect(c.localTransport()).toBe('stdio');
+    expect(mem.has('perimeter:local-transport-saved')).toBe(false);
+    expect(calls.slice(-1)).toEqual(['start-beta:stdio']);
+    expect(c.connections.get(c.LOCAL)).toMatchObject({ ui: 'old', transport: 'stdio', wsUrl: 'ipc://local' });
+    mem.delete('perimeter:local-transport');
+  });
+
+  it('с «новым» на v2: хаб останавливается и транспорт возвращается; включение локальной среды с «новым» стартует и supervisor, и хаб', async () => {
+    const c = await import('./connections');
+    mem.set('perimeter:local-transport', 'stdio');
+    c.connections.setBetaUi('local', 'new');
+    await tick();
+    expect(c.localTransport()).toBe('tcp');
+    calls.length = 0;
+    hubCalls.length = 0;
+    c.connections.setLocalProduct('v2');
+    await tick();
+    expect(hubCalls).toEqual(['stop:local']);
+    expect(calls).toEqual(['stop-beta', 'start-v2']);
+    expect(c.localTransport()).toBe('stdio');
+    expect(c.connections.get(c.LOCAL_V2)?.ui).toBeUndefined(); // v2 — не бета
+    // обратно на бету: продукт беты, интерфейс остаётся «новым» (настройка не сброшена) — транспорт снова «порт», хаб стартует
+    mem.set('perimeter:local-enabled', 'off');
+    c.connections.setLocalProduct('beta');
+    await tick();
+    expect(c.connections.get(c.LOCAL)).toMatchObject({ ui: 'new' });
+    hubCalls.length = 0;
+    calls.length = 0;
+    c.connections.setLocalEnabled(true);
+    await tick();
+    expect(c.localTransport()).toBe('tcp');
+    expect(hubCalls).toEqual(['start:local']);
+    expect(calls).toEqual(['start-beta:tcp']);
+    c.connections.setBetaUi('local', 'old');
+    await tick();
+    mem.delete('perimeter:local-transport');
+  });
+
+  it('с v2 на «бету · новый UI»: выбор интерфейса при продукте v2 — только транспорт («порт»), без хаба и supervisor; продукт — стоп v2, затем запись беты и старт supervisor («порт») и хаба', async () => {
+    const c = await import('./connections');
+    mem.set('perimeter:local-transport', 'stdio');
+    mem.delete('perimeter:local-transport-saved');
+    c.connections.setLocalProduct('v2');
+    await tick();
+    expect(c.localProduct()).toBe('v2');
+    calls.length = 0;
+    hubCalls.length = 0;
+    c.connections.setBetaUi('local', 'new');
+    await tick();
+    expect(hubCalls).toEqual([]); // хост v2 держит 8791 — supervisor и хаб поднимет продукт после остановки v2
+    expect(calls).toEqual([]);
+    expect(c.localTransport()).toBe('tcp');
+    expect(mem.get('perimeter:local-transport-saved')).toBe('stdio');
+    expect(c.connections.get(c.LOCAL)).toBeUndefined(); // запись ещё v2
+    c.connections.setLocalProduct('beta');
+    await tick();
+    expect(calls).toEqual(['stop-v2', 'start-beta:tcp']);
+    expect(hubCalls).toEqual(['start:local']);
+    expect(c.connections.get(c.LOCAL)).toMatchObject({ id: 'local', ui: 'new', transport: 'tcp' });
+    expect(c.connections.get(c.LOCAL_V2)).toBeUndefined();
+    c.connections.setBetaUi('local', 'old');
+    await tick();
+    mem.delete('perimeter:local-transport');
+  });
+
+  it('адрес пульта для сервера беты с «новым»: live — хаб-адаптер, bridge=1&conn=<id>; локальная бета — bridge=local&conn=local; без хаба — null; целями переноса бета не становится', async () => {
+    const { v2ConsoleUrl, v2TransferTargets, betaNewUi } = await import('./components/V2Console');
+    const c = await import('./connections');
+    const conn = { ...vps, kind: 'vps' as const, ui: 'new' as const, hub: hubUp };
+    expect(betaNewUi(conn)).toBe(true);
+    expect(v2ConsoleUrl(conn)).toBe(`app://perimeter/index.html?live=${encodeURIComponent('ws://127.0.0.1:8793')}&server=${encodeURIComponent('185.119.17.115')}&bridge=1&conn=c-xxl`);
+    expect(v2ConsoleUrl({ ...conn, hub: null })).toBeNull();
+    expect(v2ConsoleUrl({ ...conn, ui: 'old' })).toBe(`app://perimeter/index.html?live=${encodeURIComponent('ws://127.0.0.1:8801')}&server=${encodeURIComponent('185.119.17.115')}&bridge=1&conn=c-xxl`);
+    const local = { id: 'local', name: 'Этот компьютер', kind: 'local' as const, ui: 'new' as const, hub: hubUp, wsUrl: 'ws://127.0.0.1:8791' };
+    expect(v2ConsoleUrl(local as never)).toBe(`app://perimeter/index.html?live=${encodeURIComponent('ws://127.0.0.1:8793')}&server=${encodeURIComponent('Этот компьютер')}&bridge=local&conn=local`);
+    const poly = { id: 'c-v2', name: 'Полигон', kind: 'vps' as const, product: 'v2' as const, enabled: true, wsUrl: 'ws://127.0.0.1:8801', host: 'x', status: 'подключён' };
+    expect(v2TransferTargets(poly as never, [poly, conn, local] as never)).toEqual([]);
+    // старый UI: адрес — туннель беты (как раньше), ui не мешает
+    expect(betaNewUi({ ...vps, kind: 'vps', ui: 'old' })).toBe(false);
+    expect(c.betaNewUi({ ...vps, kind: 'vps', ui: 'old' })).toBe(false);
   });
 });

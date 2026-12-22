@@ -1,7 +1,7 @@
 // Форма подключения к серверу (ssh) и строка локального компьютера — из настроек (страница «Серверы»).
 import { useState } from 'react';
 import type { EnvId } from '../../supervisor';
-import { connections, ipc, localProduct, localTransport, type Conn, type ConnInput, type LocalProduct, type Transport } from '../../connections';
+import { LOCAL, betaUi, connections, ipc, localProduct, localTransport, type BetaUi, type Conn, type ConnInput, type LocalProduct, type Transport } from '../../connections';
 import { Icon } from '../Icon';
 
 /** Ошибка из моста Electron приходит с префиксом «Error invoking remote method …: Error: » — показываем суть. */
@@ -145,21 +145,28 @@ export function TransportPicker({ conn }: { conn: Conn }) {
   const [err, setErr] = useState('');
   if (!ipcM?.transportOpen) return null; // старое приложение или стенд без моста — выбора нет
   const cur: Transport = conn.transport ?? 'tcp';
+  // бета с «новым интерфейсом» (сервер и «этот компьютер») идёт через порт — адаптер подключается к supervisor'у по ws://;
+  // «без портов» (кадры окна) ему недоступен
+  const needPort = conn.ui === 'new';
   const set = (t: Transport) => {
     setErr('');
     if (conn.kind === 'local') { connections.setLocalTransport(t); return; }
     void ipcM.updateConnection?.(conn.id, { transport: t }).catch((e) => setErr(ipcError(e)));
   };
-  const hint = cur === 'stdio'
-    ? (conn.kind === 'local' ? 'кадры по строкам процесса — без порта на этом компьютере' : 'кадры по строкам через канал ssh — на этом компьютере нет ни одного порта; нужен supervisor ≥ 0.3.14 («Обновить»)')
-    : (conn.kind === 'local' ? 'websocket на 127.0.0.1:8791' : 'локальный порт → ssh-проброс → websocket');
+  const hint = needPort
+    ? (conn.kind === 'local'
+      ? 'новому интерфейсу нужен порт: адаптер подключается к supervisor’у по ws://127.0.0.1:8791; на старом интерфейсе транспорт вернётся прежним'
+      : 'новому интерфейсу нужен транспорт «порт»: адаптер подключается к supervisor’у по локальному порту туннеля; на старом интерфейсе можно вернуть «без портов»')
+    : cur === 'stdio'
+      ? (conn.kind === 'local' ? 'кадры по строкам процесса — без порта на этом компьютере' : 'кадры по строкам через канал ssh — на этом компьютере нет ни одного порта; нужен supervisor ≥ 0.3.14 («Обновить»)')
+      : (conn.kind === 'local' ? 'websocket на 127.0.0.1:8791' : 'локальный порт → ssh-проброс → websocket');
   return (
     <div className="conn-transport">
       <div className="conn-transport-row">
         <span className="dim">Транспорт</span>
         <div className="seg env-seg" role="radiogroup" aria-label="Транспорт">
           <button type="button" role="radio" aria-checked={cur === 'tcp'} className={cur === 'tcp' ? 'on' : ''} onClick={() => set('tcp')}>порт</button>
-          <button type="button" role="radio" aria-checked={cur === 'stdio'} className={cur === 'stdio' ? 'on' : ''} onClick={() => set('stdio')}>без портов</button>
+          <button type="button" role="radio" aria-checked={cur === 'stdio'} className={cur === 'stdio' ? 'on' : ''} disabled={needPort} data-tip={needPort ? 'новому интерфейсу нужен транспорт «порт»' : undefined} onClick={() => set('stdio')}>без портов</button>
         </div>
       </div>
       <div className="dim acct-note">{hint}</div>
@@ -189,33 +196,79 @@ export function LocalLink({ conn }: { conn: Conn }) {
 }
 
 /**
- * «Этот компьютер»: бета (supervisor — панели, проекты, переезд) или Perimeter v2 (хост движков и хаб — процессы
- * приложения, сессии — в пульте v2 рабочей области; инструментов беты в пульте пока нет, поэтому по умолчанию бета).
- * Переключение останавливает одно и запускает другое (connections.setLocalProduct). Только с мостом: на стенде без
- * Electron и в старом приложении выбора нет.
+ * «Этот компьютер»: бета (supervisor — панели, проекты, переезд), бета с «новым интерфейсом» (тот же supervisor, пульт
+ * v2 в рабочей области на хабе-адаптере — Н2) или Perimeter v2 (хост движков и хаб — процессы приложения, сессии — в
+ * пульте v2; инструментов беты в пульте пока нет, поэтому по умолчанию бета). Переключение останавливает одно и запускает
+ * другое (connections.setLocalProduct / setBetaUi). Только с мостом: на стенде без Electron и в старом приложении выбора
+ * нет; «новый интерфейс» — только если мост умеет хаб-адаптер.
  */
 export function LocalProductPicker() {
   const ipcM = window.perimeterIPC;
   const [err, setErr] = useState('');
   if (!ipcM?.startV2Local) return null;
   const cur = localProduct();
-  const set = (p: LocalProduct) => {
+  const ui: BetaUi = cur === 'beta' ? betaUi(LOCAL) : 'old';
+  const pick = (next: LocalProduct, nextUi: BetaUi) => {
     setErr('');
-    try { connections.setLocalProduct(p); } catch (e) { setErr(ipcError(e)); }
+    try {
+      // на «бету · новый UI» с v2: сначала новый интерфейс (он переключит транспорт на «порт» и поднимет supervisor беты
+      // с ним), потом продукт — иначе supervisor стартовал бы дважды (stdio → порт)
+      if (next === 'beta' && nextUi === 'new') { connections.setBetaUi(LOCAL, 'new'); connections.setLocalProduct('beta'); }
+      else if (next === 'beta') { connections.setLocalProduct('beta'); connections.setBetaUi(LOCAL, 'old'); }
+      else connections.setLocalProduct('v2');
+    } catch (e) { setErr(ipcError(e)); }
   };
   const hint = cur === 'v2'
     ? 'хост движков и хаб — процессы этого приложения, сессии — в пульте v2 (рабочая область); панелей и проектов беты там пока нет'
-    : 'supervisor беты: панели, проекты, переезд — как раньше';
+    : ui === 'new'
+      ? 'тот же supervisor беты, но новый пульт в рабочей области: лента с шагами и дифами, карточки, поиск, колонка; транспорт — «порт» (адаптеру нужен порт)'
+      : 'supervisor беты: панели, проекты, переезд — как раньше';
+  const newUi = ipcM.startBetaHub !== undefined;
   return (
-    <div className="conn-transport conn-product" data-local-product={cur}>
+    <div className="conn-transport conn-product" data-local-product={cur} data-beta-ui={ui}>
       <div className="conn-transport-row">
         <span className="dim">Этот компьютер</span>
         <div className="seg env-seg" role="radiogroup" aria-label="Что запустить на этом компьютере">
-          <button type="button" role="radio" aria-checked={cur === 'beta'} className={cur === 'beta' ? 'on' : ''} onClick={() => set('beta')}>бета</button>
-          <button type="button" role="radio" aria-checked={cur === 'v2'} className={cur === 'v2' ? 'on' : ''} onClick={() => set('v2')}>Perimeter v2</button>
+          <button type="button" role="radio" aria-checked={cur === 'beta' && ui === 'old'} className={cur === 'beta' && ui === 'old' ? 'on' : ''} onClick={() => pick('beta', 'old')}>бета</button>
+          {newUi && <button type="button" role="radio" aria-checked={cur === 'beta' && ui === 'new'} className={cur === 'beta' && ui === 'new' ? 'on' : ''} onClick={() => pick('beta', 'new')}>бета · новый UI</button>}
+          <button type="button" role="radio" aria-checked={cur === 'v2'} className={cur === 'v2' ? 'on' : ''} onClick={() => pick('v2', 'old')}>Perimeter v2</button>
         </div>
       </div>
       <div className="dim acct-note">{hint}</div>
+      {err && <div className="err-text acct-note" role="alert">{err}</div>}
+    </div>
+  );
+}
+
+/**
+ * Интерфейс сервера беты (Н2): «старый» — клиент приложения (сайдбар, лента, панели), «новый» — пульт v2 в рабочей
+ * области на хабе-адаптере (процесс приложения, подключается к supervisor'у по туннелю; клиент беты не подключается).
+ * Только с мостом к хабу-адаптеру; транспорту «без портов» новый интерфейс недоступен — адаптеру нужен порт.
+ */
+export function BetaUiPicker({ conn }: { conn: Conn }) {
+  const ipcM = window.perimeterIPC;
+  const [err, setErr] = useState('');
+  if (!ipcM?.startBetaHub || conn.kind !== 'vps' || conn.product === 'v2') return null;
+  const cur: BetaUi = betaUi(conn.id);
+  const needPort = conn.transport === 'stdio';
+  const set = (ui: BetaUi) => {
+    setErr('');
+    try { connections.setBetaUi(conn.id, ui); } catch (e) { setErr(ipcError(e)); }
+  };
+  const hub = connections.betaHub(conn.id);
+  const hint = cur === 'new'
+    ? `новый пульт в рабочей области на хабе-адаптере: хаб — процесс приложения, подключается к supervisor’у по туннелю${hub?.wsUrl ? ` (хаб ${hub.wsUrl})` : ''}; клиент беты не подключается`
+    : 'клиент приложения: сайдбар, лента и панели — как раньше';
+  return (
+    <div className="conn-transport conn-ui" data-beta-ui={cur}>
+      <div className="conn-transport-row">
+        <span className="dim">Интерфейс</span>
+        <div className="seg env-seg" role="radiogroup" aria-label="Интерфейс">
+          <button type="button" role="radio" aria-checked={cur === 'old'} className={cur === 'old' ? 'on' : ''} onClick={() => set('old')}>старый</button>
+          <button type="button" role="radio" aria-checked={cur === 'new'} className={cur === 'new' ? 'on' : ''} disabled={needPort} data-tip={needPort ? 'новому интерфейсу нужен транспорт «порт»' : undefined} onClick={() => set('new')}>новый</button>
+        </div>
+      </div>
+      <div className="dim acct-note">{hint}{needPort && cur === 'old' ? ' Новому интерфейсу нужен транспорт «порт» (сейчас «без портов»).' : ''}</div>
       {err && <div className="err-text acct-note" role="alert">{err}</div>}
     </div>
   );

@@ -13,7 +13,7 @@ import { ServerKeys } from '../ServerKeys';
 import { SessionsSettings } from './SessionsSettings';
 import { Button } from '../ds/kit';
 import { Icon, type IconName } from '../Icon';
-import { ConnForm, LocalLink, LocalV2Link, TransportPicker, ipcError } from './ConnForm';
+import { BetaUiPicker, ConnForm, LocalLink, LocalV2Link, TransportPicker, ipcError } from './ConnForm';
 
 const FEAT_ICON: Record<FeatureId, IconName> = { git: 'gitBranch', terminal: 'terminal', browser: 'globe', docker: 'binary' };
 /** короткая подпись строки возможности (полная — в подсказке) */
@@ -427,6 +427,8 @@ function ServerDetail({ conn, client, st, onRefresh, onMigrate, onAccounts, onRe
       </div>
       {conn.kind === 'local' && <LocalLink conn={conn} />}
       {conn.kind === 'vps' && <TransportPicker conn={conn} />}
+      {/* сервер беты: старый интерфейс (клиент приложения) или новый (пульт v2 на хабе-адаптере, Н2) */}
+      <BetaUiPicker conn={conn} />
       {conn.kind === 'vps' && !ipcM?.serverStatus && (
         <div className="dim acct-note">Статус supervisor на сервере — в приложении (тут стенд без Electron).</div>
       )}
@@ -490,9 +492,14 @@ function ServerDetail({ conn, client, st, onRefresh, onMigrate, onAccounts, onRe
           )}
         </>
       )}
-      {/* «сколько живут сессии» (22.12): простои на сервере / на этом компьютере — та же команда через соединение среды */}
-      <SessionsSettings client={client} local={conn.kind === 'local'} />
-      <ServerKeys client={client} local={conn.kind === 'local'} />
+      {/* «сколько живут сессии» (22.12): простои на сервере / на этом компьютере — та же команда через соединение среды;
+          с «новым интерфейсом» клиент беты не подключается — «Сколько живут сессии» в настройках пульта («Общие»), ключи — в старом */}
+      {conn.ui === 'new'
+        ? <div className="dim acct-note">С «новым интерфейсом» клиент беты не подключается: «Сколько живут сессии» — в настройках пульта («Общие»); ключи сервера — переключите интерфейс на «старый».</div>
+        : <>
+            <SessionsSettings client={client} local={conn.kind === 'local'} />
+            <ServerKeys client={client} local={conn.kind === 'local'} />
+          </>}
       <div className="sv-actions">
         <Button icon="arrowLeftRight" onClick={onMigrate}>Переехать отсюда…</Button>
         <Button icon="sparkles" variant="ghost" onClick={onAccounts}>Аккаунты и модели</Button>
@@ -563,10 +570,12 @@ export function ServersSettings({ clients, conns, selected, onSelect, onMigrate,
             const line2 = c.kind === 'vps'
               ? c.product === 'v2'
                 ? `${ssh === 'подключён' ? 'ssh ✓' : ssh ? `ssh ${ssh}` : 'ssh'} · Perimeter v2${c.publicDomain ? ` · ${c.publicDomain}` : ''}`
-                : `${ssh === 'подключён' ? 'ssh ✓' : ssh ? `ssh ${ssh}` : 'ssh'} · supervisor ${st?.running ?? st?.current ?? (ipcM?.serverStatus ? '…' : cl.serverVersion ?? '—')}`
+                : `${ssh === 'подключён' ? 'ssh ✓' : ssh ? `ssh ${ssh}` : 'ssh'} · supervisor ${st?.running ?? st?.current ?? (ipcM?.serverStatus ? '…' : cl.serverVersion ?? '—')}${c.ui === 'new' ? ' · новый UI' : ''}`
               : c.product === 'v2'
                 ? `Perimeter v2 · ${c.status ?? 'не запущен'}`
-                : portOf(c.wsUrl ?? '').length > 1 ? `локально · ${portOf(c.wsUrl ?? '')}` : 'локально · без портов';
+                : c.ui === 'new'
+                  ? `локально · новый UI · хаб ${c.hub?.status ?? 'не запущен'}`
+                  : portOf(c.wsUrl ?? '').length > 1 ? `локально · ${portOf(c.wsUrl ?? '')}` : 'локально · без портов';
             return (
               <button key={c.id} type="button" role="option" aria-selected={on} className={`sv-card ${on ? 'on' : ''} ${live ? '' : 'off'}`} onClick={() => onSelect(c.id)}>
                 <span className="sv-card-head">
@@ -576,7 +585,8 @@ export function ServersSettings({ clients, conns, selected, onSelect, onMigrate,
                   <span className="dim">{n} {n === 1 ? 'сессия' : n > 1 && n < 5 ? 'сессии' : 'сессий'}</span>
                 </span>
                 <span className="sv-card-sub dim">{line2}</span>
-                {!live && c.product !== 'v2' && <span className="sv-card-sub warn-text">{c.kind === 'vps' ? 'нет связи — сессии на сервере продолжают работать' : `supervisor: ${c.status || 'нет связи'}`}</span>}
+                {!live && c.product !== 'v2' && c.ui !== 'new' && <span className="sv-card-sub warn-text">{c.kind === 'vps' ? 'нет связи — сессии на сервере продолжают работать' : `supervisor: ${c.status || 'нет связи'}`}</span>}
+                {c.ui === 'new' && c.hub?.status?.startsWith('не запущен') && <span className="sv-card-sub warn-text">хаб: {c.hub.status}</span>}
                 {live && v && v.tone !== 'ok' && <span className="sv-card-sub warn-text">{v.text}</span>}
                 {live && st?.ok && st.features && Object.values(st.features).some((f) => f?.state === 'manual') && (
                   <span className="sv-card-sub warn-text">{FEATURES.filter((f) => st.features?.[f.id]?.state === 'manual').map((f) => f.label.toLowerCase()).join(', ')} — вручную</span>

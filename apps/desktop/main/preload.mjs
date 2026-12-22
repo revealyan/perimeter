@@ -68,6 +68,24 @@ contextBridge.exposeInMainWorld('perimeterIPC', {
     ipcRenderer.on('perimeter:v2-local-status', (_e, view) => cb(view));
     return ipcRenderer.invoke('perimeter:v2-local-status');
   },
+  // ─── хаб-адаптер «бета → хаб» (Н2): по одному на среду — 'local' или id VPS; вид { status, wsUrl, hubPort, upstream, version } ───
+  betaHubStatus(connId) {
+    return ipcRenderer.invoke('perimeter:beta-hub-status', { connId });
+  },
+  startBetaHub(connId) {
+    return ipcRenderer.invoke('perimeter:start-beta-hub', { connId });
+  },
+  stopBetaHub(connId) {
+    return ipcRenderer.invoke('perimeter:stop-beta-hub', { connId });
+  },
+  /** событие вида с connId; резолвится текущим списком видов [{ connId, …вид }]; dispose() — отписаться */
+  onBetaHubStatus(cb) {
+    const h = (_e, v) => cb(v);
+    ipcRenderer.on('perimeter:beta-hub-status', h);
+    const current = ipcRenderer.invoke('perimeter:beta-hubs');
+    current.dispose = () => { ipcRenderer.removeListener('perimeter:beta-hub-status', h); };
+    return current;
+  },
   pickFolder() {
     return ipcRenderer.invoke('perimeter:pick-folder');
   },

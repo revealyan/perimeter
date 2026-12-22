@@ -80,6 +80,8 @@ declare global {
   }
   /** Локальная среда v2 (main/v2-local.mjs): статус строкой («не запущен», «запускается…», «запущен · ws://…», «остановлен», «упал (код N): …», «не запущен: …») и адрес хаба (null — не запущен). */
   type PerimeterV2LocalView = { status: string; wsUrl: string | null; hostPort: number | null; hubPort: number | null; version: string | null };
+  /** Хаб-адаптер «бета → хаб» (main/beta-hub.mjs, Н2) одной среды: статус строкой (те же строки, что у V2Local), адрес хаба (null — не запущен), где бета (туннель подключения или локальный supervisor «порт»). */
+  type PerimeterBetaHubView = { status: string; wsUrl: string | null; hubPort: number | null; upstream: string | null; version: string | null };
 
   interface Window {
     perimeterIPC?: {
@@ -102,6 +104,15 @@ declare global {
       stopV2Local?(): Promise<PerimeterV2LocalView>;
       /** вид при каждом изменении; резолвится текущим */
       onV2LocalStatus?(cb: (view: PerimeterV2LocalView) => void): Promise<PerimeterV2LocalView>;
+      // ─── хаб-адаптер «бета → хаб» (Н2): по одному на среду ('local' или id VPS) ───
+      /** текущий вид среды (без хаба — «не запущен») */
+      betaHubStatus?(connId: string): Promise<PerimeterBetaHubView>;
+      /** запустить (один запуск за раз; промис — до готовности хаба или отказа словами), статус дальше — событием */
+      startBetaHub?(connId: string): Promise<PerimeterBetaHubView>;
+      /** остановить (и отменить идущий запуск) */
+      stopBetaHub?(connId: string): Promise<PerimeterBetaHubView>;
+      /** вид при каждом изменении (с connId); резолвится текущим списком видов; dispose() — отписаться */
+      onBetaHubStatus?(cb: (view: PerimeterBetaHubView & { connId: string }) => void): Promise<Array<PerimeterBetaHubView & { connId: string }>> & { dispose(): void };
       /** нативный выбор папки на этой машине; null — отменили */
       pickFolder(): Promise<string | null>;
       pathExists(p: string): Promise<boolean>;
