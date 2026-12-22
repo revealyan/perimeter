@@ -1,7 +1,9 @@
 // Хост движков: движки сессий — здесь, сеть и журнал — в @perimeter/hub. Канал — protocol/host-link.ts.
 export { EngineHost, type EngineHostOptions, type EngineDriver, type HostSession, type CommandResult } from './host.js';
 export { SessionOutbox, type OutboxOptions } from './outbox.js';
-export { SessionDriver, startEngineHost, PANELS_FEATURE, RB_FEATURE, HARNESS_FEATURE, DELEGATE_FEATURE, ACCOUNTS_FEATURE, MCP_FEATURE, harnessInstallHint, type SessionDriverOptions, type SessionSeed, type EngineQueryFactory, type ImportSpec, type HarnessRegistryLike, type LaunchExtras, type DelegateOptions, type ProfileSource } from './driver.js';
+export { SessionDriver, startEngineHost, PANELS_FEATURE, RB_FEATURE, HARNESS_FEATURE, DELEGATE_FEATURE, ACCOUNTS_FEATURE, MCP_FEATURE, harnessInstallHint, type SessionDriverOptions, type SessionSeed, type EngineQueryFactory, type ImportSpec, type HarnessRegistryLike, type LaunchExtras, type DelegateOptions, type ProfileSource, type WarmthMeasure } from './driver.js';
+// настройки хоста «сколько живут сессии» (22.12): data/server.json (0600) — простой, N, порог, M; умолчания — из env (host-main.ts)
+export { HostServerSettingsStore, MemoryServerSettingsStore, hostSettingsFromEnv, normalizeHostSettings, toWire, applyWire, type HostServerSettings, type ServerSettingsStoreLike } from './serverSettings.js';
 export { FileSeedStore, normalizeSeed, type SeedStore } from './registry.js';
 export { pickForEviction, evictUntilFree, type WarmthOptions, type WarmthCandidate } from './warmth.js';
 export { rssOfPid, pidOfSession, sessionWeight, freeBytes } from './weight.js';

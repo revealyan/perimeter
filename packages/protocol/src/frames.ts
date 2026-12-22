@@ -339,7 +339,12 @@ export const helloAckSchema = z.object({
 });
 export type HelloAck = z.infer<typeof helloAckSchema>;
 /** Возможности сервера, которые он объявляет в ack на hello. */
-export const HELLO_FEATURES = ['ping', 'delegate-settings'] as const;
+/**
+ * Возможность сервера (бета и хост v2): cmd:server.settings / .set — «сколько живут сессии» (22.12, просьба владельца).
+ * Клиент шлёт команду только тому, кто её объявил (§2.3 п.3): старый сервер выбросил бы её молча.
+ */
+export const SERVER_SETTINGS_FEATURE = 'server.settings';
+export const HELLO_FEATURES = ['ping', 'delegate-settings', SERVER_SETTINGS_FEATURE] as const;
 /** Возможности из ack на hello: пустой или битый ack — старый сервер — ни одной. */
 export function helloFeatures(data: unknown): string[] {
   const parsed = helloAckSchema.safeParse(data);
@@ -886,6 +891,60 @@ export const errFrame = z.object({
 export const poolStatsSchema = z.object({ warm: z.number().int(), target: z.number().int() });
 export type PoolStats = z.infer<typeof poolStatsSchema>;
 
+// ─── Настройки сервера: сколько живут сессии ────────────────────────────────
+
+/** Простой до остановки процесса сессии — верхняя граница настройки (24 ч); шаг — любая миллисекунда. */
+export const IDLE_TIMEOUT_MAX_MS = 24 * 60 * 60_000;
+/** Пороги памяти в настройках сервера, МБ — верхняя граница (1 ТБ). */
+export const SERVER_MB_MAX = 1024 * 1024;
+const idleMsField = z.number().int().min(0).max(IDLE_TIMEOUT_MAX_MS);
+const mbField = z.number().int().min(0).max(SERVER_MB_MAX);
+
+/**
+ * Настройки сервера — «сколько живут сессии» (22.12, просьба владельца: «на v1 нет всё ещё настройки сколько живут
+ * сессии, а очень бы хотелось»). Действуют сразу — без рестарта supervisor'а — и переживают рестарт (файл в данных
+ * сервера; умолчание — из окружения службы, файл важнее).
+ * - idleTimeoutMs: простой спокойной сессии до остановки процесса Claude Code, мс; 0 — не останавливать никогда.
+ *   Скашивание только процесса: сессия и история остаются, сообщение разбудит.
+ * - warm* — теплота по памяти (хост v2, scope-v1 принцип 6: «N и M — в настройках»); бета их не знает и не шлёт:
+ *   warmIdleMs (N) — после какого простоя спокойную сессию можно погасить при нехватке памяти; warmMinFreeMb — гасить,
+ *   пока свободной памяти меньше этого; warmHeavyMb (M) — легче этого не трогаем, 0 — смотреть всех.
+ *   Занятые (ход, карточка) не гаснут никогда; погашенная разбудится сообщением.
+ */
+export const serverSettingsSchema = z.object({
+  idleTimeoutMs: idleMsField,
+  warmIdleMs: idleMsField.optional(),
+  warmMinFreeMb: mbField.optional(),
+  warmHeavyMb: mbField.optional(),
+});
+export type ServerSettings = z.infer<typeof serverSettingsSchema>;
+/** Правка настроек сервера (cmd:server.settings.set): переданные поля, остальных не касается. */
+export type ServerSettingsPatch = Partial<ServerSettings>;
+
+/** Прочитать настройки сервера. ack: { settings }. */
+export const cmdServerSettings = cmdBase.extend({ type: z.literal('cmd:server.settings') });
+/** Изменить настройки сервера: переданные поля; диапазон — как в схеме (иначе SCHEMA). ack: { settings }. */
+export const cmdServerSettingsSet = cmdBase.extend({
+  type: z.literal('cmd:server.settings.set'),
+  idleTimeoutMs: idleMsField.optional(), warmIdleMs: idleMsField.optional(), warmMinFreeMb: mbField.optional(), warmHeavyMb: mbField.optional(),
+});
+
+/** Варианты селекта «Останавливать после простоя»: значение в мс (0 — никогда) и подпись. */
+export const IDLE_CHOICES: ReadonlyArray<readonly [number, string]> = [
+  [5 * 60_000, '5 мин'], [15 * 60_000, '15 мин'], [30 * 60_000, '30 мин'], [60 * 60_000, '1 ч'], [2 * 60 * 60_000, '2 ч'], [4 * 60 * 60_000, '4 ч'],
+];
+/** «никогда» / «5 мин» / «1 ч 30 мин» / «2 с» — простой словами; значение вне списка — своим текстом, чтобы селект не молчал. */
+export function idleTimeoutLabel(ms: number): string {
+  if (ms === 0) return 'никогда';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} с`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} мин`;
+  const h = Math.floor(m / 60);
+  const rest = m % 60;
+  return rest === 0 ? `${h} ч` : `${h} ч ${rest} мин`;
+}
+
 export const eventHello = eventBase.extend({
   type: z.literal('event:hello'),
   server: z.object({ version: z.string(), uptimeMs: z.number().int().nonnegative() }),
@@ -900,6 +959,8 @@ export const eventHello = eventBase.extend({
   storage: storageInfoSchema.optional(),
   /** харнесы сервера и их способности (H0.3): окно не решает «что умеет провайдер» по зашитой таблице; нет — старый supervisor, таблица у клиента */
   harnesses: z.array(harnessInfoSchema).optional(),
+  /** настройки сервера «сколько живут сессии» (22.12): те же, что ack cmd:server.settings; нет — старый supervisor */
+  settings: serverSettingsSchema.optional(),
 });
 
 export const eventSessionState = eventBase.extend({
@@ -1349,6 +1410,7 @@ export const CmdSchema = z.discriminatedUnion('type', [
   cmdMcpList, cmdMcpAdd, cmdMcpRemove, cmdMcpLoginStart, cmdMcpCatalogSearch,
   cmdMcpShared, cmdMcpToggle, cmdMcpSharedAdd, cmdMcpSharedRemove, cmdMcpPreset,
   cmdDelegateSettings, cmdDelegateSettingsSet,
+  cmdServerSettings, cmdServerSettingsSet,
   cmdProjectList, cmdProjectNew, cmdProjectRename, cmdProjectDelete,
   cmdStorageSet, cmdProjectInspect, cmdProjectCreate, cmdProjectScan, cmdProjectMkdir,
   cmdSessionRename, cmdSessionArchive, cmdSessionDelete, cmdSessionExport, cmdSessionImport, cmdSysStats,
@@ -1394,7 +1456,7 @@ export const KNOWN_CMD_TYPES: readonly string[] = [
   'cmd:profile.token.start', 'cmd:profile.token.take',
   'cmd:mcp.list', 'cmd:mcp.add', 'cmd:mcp.remove', 'cmd:mcp.login.start', 'cmd:mcp.catalog.search',
   'cmd:mcp.shared', 'cmd:mcp.toggle', 'cmd:mcp.shared.add', 'cmd:mcp.shared.remove', 'cmd:mcp.preset',
-  'cmd:delegate.settings', 'cmd:delegate.settings.set',
+  'cmd:delegate.settings', 'cmd:delegate.settings.set', 'cmd:server.settings', 'cmd:server.settings.set',
   'cmd:project.list', 'cmd:project.new', 'cmd:project.rename', 'cmd:project.delete',
   'cmd:storage.set', 'cmd:project.inspect', 'cmd:project.create', 'cmd:project.scan', 'cmd:project.mkdir',
   'cmd:session.rename', 'cmd:session.archive', 'cmd:session.delete', 'cmd:session.export', 'cmd:session.import', 'cmd:sys.stats',

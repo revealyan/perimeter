@@ -4,10 +4,17 @@
 // Сокет внедряется: в браузере — WebSocket, в тестах и тонком десктопе — подставной или мост.
 // Вход снаружи (срез 2 «Доступ», §3.2): по ключу устройства — первый кадр сокета сервер присылает вызов, клиент
 // подписывает его; спаривание — присоединиться к талону по секрету ссылки и повторять вход, пока пульт не подтвердит.
-import { DEVICE_RIGHTS, ENVELOPE_VERSION, type DeviceRight, type PoolStats } from '@perimeter/protocol';
+import { DEVICE_RIGHTS, ENVELOPE_VERSION, serverSettingsSchema, type DeviceRight, type PoolStats, type ServerSettings, type ServerSettingsPatch } from '@perimeter/protocol';
 import type { DeviceSigner } from './device';
 
 export type ClientFrame = Record<string, unknown>;
+export type { ServerSettings, ServerSettingsPatch };
+
+/** Настройки «сколько живут сессии» из ack/кадра: по схеме протокола (idleTimeoutMs + warm*), иначе — undefined (старый хост). */
+export function parseServerSettings(v: unknown): ServerSettings | undefined {
+  const r = serverSettingsSchema.safeParse(v);
+  return r.success ? r.data : undefined;
+}
 
 /** Что нужно от сокета: отправить, закрыть, три события. */
 export interface SocketLike {
@@ -80,7 +87,8 @@ export interface ClientOptions {
   /** событие сервера (не ответ): лента, сигналы, сведения */
   onEvent?: (frame: ClientFrame) => void;
 /** рукопожатие прошло: уровень, возможности сервера, своё устройство (внешнему соединению), модели аккаунта сервера */
-  onReady?: (info: { level: number; features: string[]; device?: HelloDevice; models?: ModelInfo[]; defaultModel?: string; profiles?: ProfileInfo[]; harnesses?: HarnessInfo[] }) => void;
+  /** рукопожатие прошло: уровень, возможности сервера, своё устройство (внешнему соединению), модели аккаунта сервера, настройки хоста */
+  onReady?: (info: { level: number; features: string[]; device?: HelloDevice; models?: ModelInfo[]; defaultModel?: string; profiles?: ProfileInfo[]; harnesses?: HarnessInfo[]; settings?: ServerSettings }) => void;
   /** соединение оборвалось (повтор — сам; закрыл клиент — reconnect: false) */
   onClose?: (info: { reconnect: boolean; code?: number; reason?: string }) => void;
   /** устройство присоединилось к талону: код сверки — показать, дальше ждём подтверждения в пульте */
@@ -143,7 +151,9 @@ export class HubClient {
   private _profiles: readonly ProfileInfo[] = [];
   private _harnesses: readonly HarnessInfo[] = [];
   private _server: ServerInfo | undefined;
+/** рукопожатие прошло: уровень, возможности сервера, своё устройство (внешнему соединению), модели аккаунта сервера */
   private _pool: PoolStats | undefined;
+  private _settings: ServerSettings | undefined;
   private _snap: ClientState = { ready: false, generation: 0, blocked: null, rights: this._rights };
 
   constructor(private readonly o: ClientOptions) {
@@ -165,6 +175,8 @@ export class HubClient {
   get server(): ServerInfo | undefined { return this._server; }
   /** Пул тёплых процессов хоста из ack на hello (ЭП-6): на момент рукопожатия; пула нет (PERIMETER_POOL_SIZE=0) или до рукопожатия — undefined. */
   get pool(): PoolStats | undefined { return this._pool; }
+  /** Настройки хоста «сколько живут сессии» (22.12) из ack на hello: на момент рукопожатия; старый хост или до рукопожатия — undefined, свежее — cmd:server.settings. */
+  get settings(): ServerSettings | undefined { return this._settings; }
   /** Модели аккаунта сервера из ack на hello (файл моделей установщика): выбор для новой сессии; пусто — сервер не предлагает. */
   get models(): readonly ModelInfo[] { return this._models; }
   /** Модель новой сессии по умолчанию (id из models), если клиент не выбрал. */
@@ -291,7 +303,7 @@ export class HubClient {
     }
     const ack = await this.request(hello, this.cmdTimeoutMs, true);
     if (this.sock !== sock) return;
-    const data = (ack['data'] ?? {}) as { proto?: number; features?: string[]; device?: HelloDevice; models?: unknown; defaultModel?: unknown; profiles?: unknown; harnesses?: unknown; pool?: unknown };
+    const data = (ack['data'] ?? {}) as { proto?: number; features?: string[]; device?: HelloDevice; models?: unknown; defaultModel?: unknown; profiles?: unknown; harnesses?: unknown; pool?: unknown; settings?: unknown };
     const device = data.device && Array.isArray(data.device.rights) ? data.device : undefined;
     this._models = Array.isArray(data.models) ? data.models.filter((m): m is ModelInfo => !!m && typeof m === 'object' && typeof (m as ModelInfo).id === 'string' && (m as ModelInfo).id !== '') : [];
     this._defaultModel = typeof data.defaultModel === 'string' && this._models.some((m) => m.id === data.defaultModel) ? data.defaultModel : undefined;
@@ -302,8 +314,9 @@ export class HubClient {
     this._harnesses = Array.isArray(data.harnesses) ? (data.harnesses as unknown[]).filter((h): h is HarnessInfo => !!h && typeof h === 'object' && typeof (h as HarnessInfo).id === 'string' && (h as HarnessInfo).id !== '' && typeof (h as HarnessInfo).installed === 'boolean') : [];
     const pool = data.pool as Partial<PoolStats> | undefined;
     this._pool = pool && typeof pool.warm === 'number' && typeof pool.target === 'number' ? { warm: pool.warm, target: pool.target } : undefined;
+    this._settings = parseServerSettings(data.settings);
     this.setReady(true, true);
-    this.o.onReady?.({ level: data.proto ?? 1, features: data.features ?? [], ...(device ? { device } : {}), ...(this._models.length ? { models: [...this._models], ...(this._defaultModel ? { defaultModel: this._defaultModel } : {}) } : {}), ...(this._profiles.length ? { profiles: [...this._profiles] } : {}), ...(this._harnesses.length ? { harnesses: [...this._harnesses] } : {}) });
+    this.o.onReady?.({ level: data.proto ?? 1, features: data.features ?? [], ...(device ? { device } : {}), ...(this._models.length ? { models: [...this._models], ...(this._defaultModel ? { defaultModel: this._defaultModel } : {}) } : {}), ...(this._profiles.length ? { profiles: [...this._profiles] } : {}), ...(this._harnesses.length ? { harnesses: [...this._harnesses] } : {}), ...(this._settings ? { settings: this._settings } : {}) });
     // подписки прежнего соединения — с курсором: сервер дошлёт пропущенное (догон) или снапшот
     for (const [sessionId, s] of this.subs) {
       const since = this.seqs.get(sessionId) ?? s.since;

@@ -33,7 +33,7 @@ import type { PoolLike } from './pool.js';
 import { PanelError, PanelService, type ListenPort, type PanelCmd, type TermSubscriber, type TerminalManager } from './panels/index.js';
 import { RemoteBrowserManager, type RbSubscriber } from './panels/rbrowser.js';
 import {
-  EventSchema, HELLO_FEATURES, PROTOCOL_VERSION, parseFrame,
+  EventSchema, HELLO_FEATURES, PROTOCOL_VERSION, idleTimeoutLabel, parseFrame,
   type Cmd, type EffortLevel, type Event, type Frame, type ModelInfoFrame, type Reply, type SessionRuntime, type UsageInfo,
 } from '@perimeter/protocol';
 import type { SessionManager, SessionCreateOptions, SessionInfo } from './session/manager.js';
@@ -42,6 +42,7 @@ import { HarnessRegistry, type HarnessRegistryLike } from './harness/registry.js
 import type { HarnessRuntimes } from './harness/types.js';
 import { FeedJournal } from './feed/journal.js';
 import { DelegatePrefsStore } from './delegate.js';
+import { ServerSettingsStore, type ServerSettingsLike } from './serverSettings.js';
 import { feedItemsWithTail } from './feed/items.js';
 
 /** Харнес сессии на сервере: поле реестра, нет — выводится из provider (записи до H0.3), иначе claude. */
@@ -123,6 +124,12 @@ export interface WssOptions {
   compress?: boolean;
   /** настройки сабагентов (delegate.json): аккаунт и режим воркера по умолчанию; нет — «как у родителя», в памяти */
   delegatePrefs?: DelegatePrefsStore;
+  /**
+   * настройки сервера «сколько живут сессии» (22.12): файл ~/.perimeter/server-settings.json (0600) — переживает рестарт,
+   * умолчание — из env (main.ts); нет — в памяти с текущим простоем менеджера (тесты, демо-сервер). Правка применяется
+   * сразу: SessionManager.setIdleTimeout
+   */
+  serverSettings?: ServerSettingsLike;
   /** аккаунты из UI: папка аккаунтов, подмены входа и проверки ключа (тесты) */
   /** переезд: где лежат данные, которых нет в реестрах (опись cmd:migrate.inventory) */
   dataPaths?: { thinkingFile: string; rbProfileDir: string };
@@ -196,6 +203,12 @@ export function isDir(path: string): boolean {
   try { return statSync(path).isDirectory(); } catch { return false; }
 }
 
+/** Строка журнала: где хранилище настроек сервера держит значения (файл — путь; без файла — «в памяти»). */
+function SERVER_SETTINGS_FILE_LABEL(store: ServerSettingsLike): string {
+  const file = (store as { file?: string | undefined }).file;
+  return file ? `file ${file}` : 'in memory';
+}
+
 /**
  * Чей Origin пускать на сокет (07.12: у WebSocket нет same-origin — страница в браузере машины открывала
  * ws://127.0.0.1:<порт> и получала терминал от имени службы). Проверяется на рукопожатии, до первой команды.
@@ -263,6 +276,7 @@ export class WssServer {
   private readonly sessionIndex = new SessionIndex();
   private readonly mcpSharedFile: string | undefined;
   private readonly delegatePrefs: DelegatePrefsStore;
+  private readonly serverSettings: ServerSettingsLike;
   private readonly projects: ProjectStore | null;
   private readonly pool: PoolLike | null;
   private readonly modelsFetcher: WssOptions['modelsFetcher'];
@@ -370,6 +384,10 @@ export class WssServer {
     this.catalogDeps = opts.accounts?.mcpCatalog ?? {};
     this.mcpStore = new McpSharedStore(opts.accounts?.mcpSharedFile);
     this.delegatePrefs = opts.delegatePrefs ?? new DelegatePrefsStore();
+    // настройки сервера: без файла — в памяти, простой — как у менеджера (конструктор знал env); с файлом — файл важнее
+    this.serverSettings = opts.serverSettings ?? new ServerSettingsStore(undefined, { idleTimeoutMs: manager.idleTimeout });
+    // с файлом — файл важнее env: менеджер сразу работает с ним (в одном месте: служба, демо-сервер, тесты)
+    manager.setIdleTimeout(this.serverSettings.get().idleTimeoutMs);
     this.panels = new PanelService({
       // null — сессии нет; undefined — сессия без cwd
       sessionCwd: (sid) => {
@@ -1327,6 +1345,26 @@ export class WssServer {
         this.sendReply(ws, this.ack(f.id, this.delegatePrefs.get()));
         return;
       }
+      case 'cmd:server.settings':
+      case 'cmd:server.settings.set': {
+        // «сколько живут сессии» (22.12): простаивающую сессию останавливаем через N мс (0 — никогда). Правка — сразу
+        // (setIdleTimeout пересчитывает таймеры спокойных сессий) и в файл (переживает рестарт); диапазон уже проверен
+        // схемой кадра, здесь — оборона на случай вызова мимо схемы. Право — как у storage.set: все, кто дошёл до сокета
+        if (f.type === 'cmd:server.settings.set') {
+          const prev = this.serverSettings.get().idleTimeoutMs;
+          try {
+            const next = this.serverSettings.set({ ...(f.idleTimeoutMs !== undefined ? { idleTimeoutMs: f.idleTimeoutMs } : {}) });
+            this.manager.setIdleTimeout(next.idleTimeoutMs);
+            console.log(`[settings] sessions: stop idle process after ${idleTimeoutLabel(next.idleTimeoutMs)} (was ${idleTimeoutLabel(prev)}; ${SERVER_SETTINGS_FILE_LABEL(this.serverSettings)})`);
+          } catch (err) {
+            if (!(err instanceof RangeError)) throw err;
+            this.sendReply(ws, this.err(f.id, 'SCHEMA', err.message));
+            return;
+          }
+        }
+        this.sendReply(ws, this.ack(f.id, { settings: this.serverSettings.get() }));
+        return;
+      }
       case 'cmd:mcp.catalog.search': {
         try {
           this.sendReply(ws, this.ack(f.id, await searchCatalog(f.query, this.catalogDeps)));
@@ -1960,6 +1998,8 @@ export class WssServer {
       ...((this.projects?.list().length ?? 0) > 0 ? { projects: this.projects!.list() } : {}),
       ...(this.pool ? { pool: { warm: this.pool.warm, target: this.pool.target } } : {}),
       ...(this.projects ? { storage: this.storageInfo() } : {}),
+      // настройки сервера «сколько живут сессии» (22.12): те же, что ack cmd:server.settings — карточка рисуется сразу
+      settings: this.serverSettings.get(),
       // способности харнесов — кэш реестра (версии спрашивает cmd:harness.probe и старт supervisor'а)
       harnesses: this.harnesses.list(),
     });

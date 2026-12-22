@@ -51,6 +51,18 @@ describe('канал хост↔хаб: кадры', () => {
     expect(bad({ v: 1, ts, type: 'host.attach', hostId: 'h', version: '1', sessions: [], pool: { warm: 'x', target: 2 } })).toBe(true);
   });
 
+  it('настройки сервера (22.12): host.attach с settings — добавка (без неё — как раньше, старый хост); host.settings {settings} — отдельный кадр; битные — кадр мимо', () => {
+    const settings = { idleTimeoutMs: 15 * 60_000, warmIdleMs: 600_000, warmMinFreeMb: 300, warmHeavyMb: 0 };
+    const attach = ok({ v: 1, ts, type: 'host.attach', hostId: 'h', version: '1', sessions: [], settings });
+    expect(attach.type === 'host.attach' && attach.settings).toEqual(settings);
+    const plain = ok({ v: 1, ts, type: 'host.attach', hostId: 'h', version: '1', sessions: [] });
+    expect(plain.type === 'host.attach' && plain.settings).toBeUndefined();
+    expect(ok({ v: 1, ts, type: 'host.settings', settings })).toEqual({ v: 1, ts, type: 'host.settings', settings });
+    expect(bad({ v: 1, ts, type: 'host.settings' })).toBe(true);
+    expect(bad({ v: 1, ts, type: 'host.settings', settings: { idleTimeoutMs: -1 } })).toBe(true);
+    expect(bad({ v: 1, ts, type: 'host.attach', hostId: 'h', version: '1', sessions: [], settings: { idleTimeoutMs: 24 * 60 * 60_000 + 1 } })).toBe(true);
+  });
+
   it('команда и ответ: hub.command {id, frame} с необязательным client (подписчик панели); host.reply ok/err', () => {
     const cmd = ok({ v: 1, ts, type: 'hub.command', id: 'h1', frame: { type: 'cmd:term.open', sessionId: 'x', cols: 80, rows: 24 } });
     expect(cmd).toMatchObject({ type: 'hub.command', id: 'h1', frame: { type: 'cmd:term.open', cols: 80 } });

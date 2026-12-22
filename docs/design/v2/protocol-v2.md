@@ -253,6 +253,7 @@ Supervisor по-прежнему слушает только `127.0.0.1` (инв
 | `device.auth` | ключ устройства в рукопожатии, реестр устройств | 2 |
 | `search` | `cmd:search.query` — поиск по своим сессиям хаба (Э3-7a: имена, реплики, ответы, шаги; сниппет с подсветкой и маской секретов); объявляет сам хаб, без хоста | 2 |
 | `panels`, `rb` | терминал, файлы, git, порты; удалённый браузер (кадры v1) | 1 (кадры), 2 (объявление) |
+| `server.settings` | «сколько живут сессии» (22.12): `cmd:server.settings` / `.set` исполняет хост (`data/server.json`), `settings` в `event:hello` уровня 1 и в ack уровня 2; уровню 1 объявляет только хост, который её исполняет | 1, 2 |
 
 Клиент объявляет своё в `client.features`: `watch` — умеет режим без дельт. Права устройства (`read`, `write`,
 `perm`, `admin`) — не возможности: их выдаёт сервер (`channels-transport.md` §5), и на уровне протокола они
@@ -262,10 +263,10 @@ Supervisor по-прежнему слушает только `127.0.0.1` (инв
 | Право | Команды |
 |---|---|
 | без права | `hello`, `ping`, `device.pair.join` (до hello) |
-| `read` | `session.list`, `session.subscribe`, `session.unsubscribe`, `snapshot.get`, `feed.page`, `feed.item`, `transcript.get`, `transcript.image`, `sessions.search`, `search.query`, `session.context`, `session.runtime`, `profile.list`, `profile.models`, `profile.usage`, `project.list`, `project.inspect`, `fs.list`, `fs.read`, `git.status`, `net.ports`, `sys.stats`, `env.probe`, `harness.probe`, `device.list` |
+| `read` | `session.list`, `session.subscribe`, `session.unsubscribe`, `snapshot.get`, `feed.page`, `feed.item`, `transcript.get`, `transcript.image`, `sessions.search`, `search.query`, `session.context`, `session.runtime`, `profile.list`, `profile.models`, `profile.usage`, `project.list`, `project.inspect`, `fs.list`, `fs.read`, `git.status`, `net.ports`, `sys.stats`, `env.probe`, `harness.probe`, `device.list`, `server.settings` |
 | `write` | `session.new`, `session.open`, `message.send`, `interrupt`, `session.unqueue`, `session.stop`, `session.wake`, `session.rename`, `session.settings`, `session.archive`, `session.delete`, `session.fork`, `sessions.adopt`, `project.new`, `project.create`, `project.rename`, `project.delete`, `project.mkdir`, `project.scan` |
 | `perm` | `permission.respond` |
-| `admin` | ключи и аккаунты (`keys.*`, `profile.add/remove/update/check`, `profile.login.*`, `profile.token.*`), `mcp.*`, переезд (`migrate.*`, `session.export`, `session.import`), `storage.set`, терминал (`term.*`), браузер (`rb.*`), `delegate.settings`, `delegate.settings.set`, управление устройствами (`device.pair.start`, `device.pair.confirm`, `device.pair.cancel`, `device.revoke`) — и **всякая команда, которой в таблице нет** |
+| `admin` | ключи и аккаунты (`keys.*`, `profile.add/remove/update/check`, `profile.login.*`, `profile.token.*`), `mcp.*`, переезд (`migrate.*`, `session.export`, `session.import`), `storage.set`, терминал (`term.*`), браузер (`rb.*`), `delegate.settings`, `delegate.settings.set`, `server.settings.set`, управление устройствами (`device.pair.start`, `device.pair.confirm`, `device.pair.cancel`, `device.revoke`) — и **всякая команда, которой в таблице нет** |
 
 Тест держит таблицу полной: каждая известная команда v1 и v2 классифицирована, новая команда без строки падает в
 `admin` (fail-closed: внешний канал всегда «вниз по доверию»). Локальное соединение имеет все права.
@@ -629,14 +630,16 @@ cmd:feed.page {sessionId, before?: курсор, limit?}      → ack FeedPageDa
 | `cmd:device.pair.join` | `pairId`, `secret`, `name?`, `platform?`, `pubkey` | `{code, expiresAt}`; до hello, только с внешнего соединения, один раз на талон (3.2) |
 | `cmd:device.pair.confirm` | `pairId`, `rights?` | `{device}`; права по умолчанию — `DEVICE_DEFAULT_RIGHTS` |
 | `cmd:device.pair.cancel` | `pairId` | `{cancelled}` |
+| `cmd:server.settings` | — | `{settings: {idleTimeoutMs, warmIdleMs?, warmMinFreeMb?, warmHeavyMb?}}` — «сколько живут сессии» (22.12): простой до остановки процесса (мс, 0 — никогда), N, порог свободной памяти (МБ), M (0 — смотреть всех); исполняет хост (`data/server.json`, переживает рестарт); право `read`; уровню 1 — тоже (кадр v1, возможность `server.settings` в ack) |
+| `cmd:server.settings.set` | `idleTimeoutMs?`, `warmIdleMs?`, `warmMinFreeMb?`, `warmHeavyMb?` (0…24 ч мс / целые МБ — иначе SCHEMA) | `{settings}` — новые; применяется сразу: таймеры простоя спокойных сессий пересчитываются от момента простоя, теплота — следующей проверкой памяти; право `admin`; хабу — запись `host.settings` |
 
 ### 9.2 Изменённые — только добавками
 
 | Кадр | Что добавилось |
 |---|---|
 | `cmd:hello` | `proto`, `client`, `auth` (3.1, 3.2) |
-| ack на `hello` | `proto`, `features`; внешнему соединению — `device: {id, name, rights}` |
-| `event:hello` | на уровне 2 — без `sessions`, `profiles`, `projects` (3.5) |
+| ack на `hello` | `proto`, `features`; внешнему соединению — `device: {id, name, rights}`; `pool`, `settings` (22.12) — с хоста |
+| `event:hello` | на уровне 2 — без `sessions`, `profiles`, `projects` (3.5); уровню 1 — `pool`, `settings` (22.12) с хоста |
 | `event:permission.request` | `kind`, `title`, `options`, `timeoutMs`, `askedAt`; `input` — превью ≤ 32 КБ |
 | сводка сессии (`session.list`, `session.created/updated`, снапшот) | `harness` (строка); `queue[].images` — число |
 

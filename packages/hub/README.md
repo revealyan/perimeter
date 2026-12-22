@@ -89,7 +89,8 @@ server.hub.user(sessionId, 'реплика человека', { clientTag });
 
 - **Рукопожатие.** `cmd:hello` с `proto: 2` → уровень 2: `event:hello` без списков, ack `{proto: 2, features}`.
   Без `proto` → уровень 1: `event:hello` со списками (очередь с base64), догон из ринга по `lastSeq` (не покрыл —
-  `RESYNC_NEEDED`), карточки перевыпуском новым `seq`, ack `{features: ['ping', 'delegate-settings']}`. До hello
+  `RESYNC_NEEDED`), карточки перевыпуском новым `seq`, ack `{features: ['ping', 'delegate-settings']}` (+ возможности хоста; `server.settings` — только когда её
+объявил хост, 22.12; `event:hello` уровня 1 и ack уровня 2 несут `settings` хоста — «сколько живут сессии»). До hello
   команды молча игнорируются; незнакомые — тоже (как сервер v1).
 - **Подписка.** ack → догон (`feed.sync start … feed.item … end`, без дельт) → текущие факты этому клиенту
   (`session.updated`, `session.queue` — картинки числом, висящие карточки с исходным `seq`).

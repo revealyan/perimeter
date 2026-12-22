@@ -18,6 +18,8 @@ const stateFile = process.env.PERIMETER_STATE;
 const profilesFile = process.env.PERIMETER_PROFILES;
 const projectsFile = process.env.PERIMETER_PROJECTS;
 const idleTimeoutMs = Number(process.env.PERIMETER_IDLE_TIMEOUT_MS ?? 15 * 60_000); // 0 = выкл
+// настройка из окна «Останавливать процесс после простоя» (22.12): ~/.perimeter/server-settings.json — важнее env, переживает рестарт
+const serverSettingsFile = process.env.PERIMETER_SERVER_SETTINGS_FILE;
 const poolSize = Number(process.env.PERIMETER_POOL_SIZE ?? 1);
 // тёплые процессы аккаунтов: «all» или «yan,zai»; по умолчанию — только аккаунт supervisor'а
 const poolProfiles = process.env.PERIMETER_POOL_PROFILES;
@@ -28,6 +30,7 @@ const { stop } = await startSupervisor({
   ...(stateFile ? { stateFile } : {}),
   ...(profilesFile ? { profilesFile } : {}),
   ...(projectsFile ? { projectsFile } : {}),
+  ...(serverSettingsFile ? { serverSettingsFile } : {}),
   transport,
 });
 if (transport === 'stdio') console.log(`perimeter-supervisor v${SUPERVISOR_VERSION}: stdio (кадры JSON по строкам stdin → stdout)`);

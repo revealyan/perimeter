@@ -1,5 +1,6 @@
 // Настройки: раздел — строкой сайдбара; каждая страница собрана из одних и тех же строк (заголовок, плитки,
 // переключатель, сегмент, выбор, таблица) — так новые секции встают так же, как старые.
+// readOnly — страница открыта на телефоне: настройки сервера («сколько живут сессии») только читаются.
 import type { JSX } from 'react';
 import type { SectionId } from '../data/mock';
 import { Appearance } from './settings/Appearance';
@@ -15,11 +16,11 @@ import { Projects } from './settings/Projects';
 import { Agents } from './settings/Agents';
 import { Mcp } from './settings/Mcp';
 
-const PAGES: Record<SectionId, () => JSX.Element> = {
+const PAGES: Record<SectionId, (p: { readOnly?: boolean }) => JSX.Element> = {
   general: General, appearance: Appearance, accounts: Accounts, envs: Envs, status: StatusSection, voice: Voice, archive: Archive, access: Access, layer: Layer, projects: Projects, agents: Agents, mcp: Mcp,
 };
 
-export function SettingsPage({ section }: { section: SectionId }) {
+export function SettingsPage({ section, readOnly = false }: { section: SectionId; readOnly?: boolean }) {
   const Page = PAGES[section];
-  return <Page />;
+  return <Page readOnly={readOnly} />;
 }

@@ -11,6 +11,7 @@ import { StateStore } from './state-store.js';
 import { ThinkingStore } from './thinkingStore.js';
 import { ensureDockerHost } from './dockerEnv.js';
 import { createDelegateServerConfig, DELEGATE_SERVER, DelegatePrefsStore, type DelegateDeps } from './delegate.js';
+import { ServerSettingsStore } from './serverSettings.js';
 import { readUserMcp } from './mcp.js';
 import { TASK_TOOLS } from './session/tasks.js';
 import { WssServer } from './wss.js';
@@ -50,6 +51,11 @@ export interface SupervisorOptions {
   poolProfileSize?: number;
   /** скашивание простоя: мс без активности до остановки процесса (0 = выкл; дефолт из env) */
   idleTimeoutMs?: number;
+  /**
+   * файл настроек сервера «сколько живут сессии» (server-settings.json, 22.12): по умолчанию — рядом с profiles.json
+   * (~/.perimeter); значение в нём важнее idleTimeoutMs из env, переживает рестарт. PERIMETER_SERVER_SETTINGS_FILE
+   */
+  serverSettingsFile?: string;
   /** лимиты живых процессов (будим заранее — их надо держать в узде); по умолчанию — от памяти машины */
   liveLimits?: LiveLimits;
   /** спрашивать у Claude Code списки моделей auto-аккаунтов в фоне после старта (по умолчанию да) */
@@ -197,6 +203,11 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
   // настройки сабагентов (10.12): аккаунт и режим воркера по умолчанию — delegate.json рядом с реестром аккаунтов;
   // серверы аккаунта во user scope — инструмент скажет, чего не хватает воркеру на другом аккаунте
   const delegatePrefs = new DelegatePrefsStore(join(dirname(profilesFile), 'delegate.json'));
+  // настройки сервера «сколько живут сессии»: файл рядом с остальными данными (умолчание простоя — из env), файл важнее env;
+  // правка из окна применяется сразу (wss → manager.setIdleTimeout) и живёт дальше рестарта
+  const serverSettings = new ServerSettingsStore(opts.serverSettingsFile ?? process.env['PERIMETER_SERVER_SETTINGS_FILE'] ?? join(dirname(profilesFile), 'server-settings.json'), { idleTimeoutMs: opts.idleTimeoutMs ?? 0 });
+  // файл важнее env: строка в журнал при старте, если разошлись (само значение менеджеру даёт WssServer — в одном месте)
+  if (serverSettings.get().idleTimeoutMs !== manager.idleTimeout) console.log(`[settings] sessions: idle stop after ${serverSettings.get().idleTimeoutMs} ms (file overrides env ${manager.idleTimeout})`);
   const delegateDeps: DelegateDeps = {
     manager,
     profiles,
@@ -270,6 +281,7 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
     profiles,
     projects,
     delegatePrefs,
+    serverSettings,
     accounts: { root: accountsRoot(profilesFile), mcpSharedFile: join(dirname(profilesFile), 'mcp-shared.json') },
     dataPaths: { thinkingFile: join(dirname(stateFile), 'thinking.log'), rbProfileDir: rbProfile },
     ...(pool ? { pool } : {}),

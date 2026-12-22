@@ -7,7 +7,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
-import { HOST_BATCH_MAX, hostLinkFrameSchema, type HostBroadcastEvent, type HostLinkFrame, type HostPanelEvent, type HostRecord, type PoolStats, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
+import { HOST_BATCH_MAX, hostLinkFrameSchema, type HostBroadcastEvent, type HostLinkFrame, type HostPanelEvent, type HostRecord, type PoolStats, type ServerSettings, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { SessionOutbox, type HostRecordDraft, type OutboxOptions } from './outbox.js';
 
 export type CommandResult = { ok: true; data?: unknown } | { ok: false; code: string; message: string; data?: unknown };
@@ -30,6 +30,8 @@ export interface EngineDriver {
   readonly features?: readonly string[];
   /** пул тёплых процессов движка (ЭП-6): тёплые/целевые на сейчас — хост отдаёт хабу в host.attach и host.pool; нет — undefined */
   readonly pool?: PoolStats | null;
+  /** настройки движка «сколько живут сессии» (22.12): host.attach.settings и host.settings — хаб отдаёт их в hello и ack hello; нет — undefined */
+  readonly serverSettings?: ServerSettings | null;
 }
 
 export interface HostSession {
@@ -171,6 +173,13 @@ export class EngineHost {
   pool(stats: PoolStats): void {
     this.send({ v: 1, ts: Date.now(), type: 'host.pool', pool: stats });
   }
+  /**
+   * Настройки «сколько живут сессии» изменились (22.12, cmd:server.settings.set на движке): запись host.settings — хаб запоминает
+   * и показывает свежие в hello уровня 1 и ack уровня 2. Хаба нет — кадр пропадает (attach понесёт текущие).
+   */
+  settings(settings: ServerSettings): void {
+    this.send({ v: 1, ts: Date.now(), type: 'host.settings', settings });
+  }
   /** Сводка сессии изменилась (состояние, имя, очередь): хаб и клиенты узнают в порядке потока. */
   meta(sessionId: string, patch: Partial<Omit<SessionSummaryWithQueueV2, 'id'>>): void {
     const s = this.sessions.get(sessionId);
@@ -252,10 +261,12 @@ export class EngineHost {
     if (this.hubId !== null && this.hubId !== hubId) this.o.driver.detachAll?.();
     this.hubId = hubId ?? null;
     const pool = this.o.driver.pool ?? undefined;
+    const settings = this.o.driver.serverSettings ?? undefined;
     this.send({
       v: 1, ts: Date.now(), type: 'host.attach', hostId: this.hostId, version: this.o.version ?? '0.0.0',
       features: [...(this.o.driver.features ?? [])],
       ...(pool ? { pool } : {}),
+      ...(settings ? { settings } : {}),
       sessions: [...this.sessions.values()].filter((s) => !s.removed).map((s) => ({ session: s.summary, ...(s.outbox.oldestN !== null ? { buffered: s.outbox.oldestN } : {}) })),
     });
   }

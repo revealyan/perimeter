@@ -6,6 +6,7 @@
 // Пул тёплых процессов (ЭП-6): маленькой строкой под сервером — «1 из 1 готово»; из ack на hello, дальше cmd:sys.stats
 // раз в 10 с, пока страница открыта (слоты забираются и греются заново). Пула нет (PERIMETER_POOL_SIZE=0) — строки нет;
 // страницы статуса (ЭП-10) пока нет — здесь.
+// «Сколько живут сессии» (22.12): блок Lifetime (settings/Lifetime.tsx) — простой, N, порог памяти, M; правит admin, телефон — чтение.
 import { useEffect, useState } from 'react';
 import type { Settings } from '../../data/types';
 import type { LiveSource } from '../../data/live';
@@ -18,6 +19,7 @@ import { inAppWindow } from '../../lib/bridge';
 import { useConsole } from '../../app/Console';
 import { Icon } from '../../components/Icon';
 import { PageHead, SecHead, Seg, Select, SetRow, Switch } from '../../components/primitives';
+import { Lifetime } from './Lifetime';
 
 /** «2 часа 15 мин», «15 минут», «40 с» — время в работе. */
 export function uptimeText(ms: number): string {
@@ -74,7 +76,7 @@ export function NotifyRows() {
   );
 }
 
-export function General() {
+export function General({ readOnly = false }: { readOnly?: boolean }) {
   const c = useConsole();
   const s = c.settings;
   const live = c.live && c.source ? c.source : null;
@@ -95,6 +97,8 @@ export function General() {
             Пул тёплых процессов: <span className="mono">{`${pool.warm} из ${pool.target}`}</span> готово — новая сессия стартует без прогрева
           </div>
         )}
+        {/* «сколько живут сессии» (22.12): на телефоне — только чтение (правит администратор с компьютера) */}
+        <Lifetime phone={readOnly} />
         <SetRow title="Адрес" sub="пульт открыт с этого адреса"><span className="mono">{serverLabel()}</span></SetRow>
         <SecHead small="устройство — ключ; отзыв — в «Доступ»">Это устройство</SecHead>
         <SetRow title={device ? `«${device.name}»` : 'локальное соединение'} sub={device ? rightsLabel(device.rights) : 'туннель или приложение — доверие транспорта, без ключа'}>

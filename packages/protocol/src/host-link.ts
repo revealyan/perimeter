@@ -17,7 +17,7 @@
 //
 // Транспорт: WebSocket на 127.0.0.1, хост — сервер, хаб — клиент (переподключается сам). Пароль общий.
 import { z } from 'zod';
-import { eventMcp, eventProfileLogin, eventProfiles, eventRbExit, eventRbFrame, eventRbState, eventTermExit, eventTermOutput, eventUsage, poolStatsSchema } from './frames.js';
+import { eventMcp, eventProfileLogin, eventProfiles, eventRbExit, eventRbFrame, eventRbState, eventTermExit, eventTermOutput, eventUsage, poolStatsSchema, serverSettingsSchema } from './frames.js';
 import { sessionSummaryWithQueueSchemaV2 } from './frames.v2.js';
 
 const base = z.object({ v: z.literal(1), ts: z.number().int().nonnegative() });
@@ -84,11 +84,15 @@ export const hostLinkFrameSchema = z.discriminatedUnion('type', [
     features: z.array(z.string().min(1).max(40)).max(50).optional(),
     /** пул тёплых процессов (ЭП-6) на момент представления: хаб отдаёт его в hello; изменилось — host.pool */
     pool: poolStatsSchema.optional(),
+    /** настройки сервера «сколько живут сессии» (22.12) на момент представления: хаб отдаёт их в hello уровня 1 и ack уровня 2; изменились — host.settings */
+    settings: serverSettingsSchema.optional(),
     /** живые сессии хоста: сводка и первый номер, ещё ждущий в буфере */
     sessions: z.array(z.object({ session: sessionSummaryWithQueueSchemaV2, buffered: n.optional() })),
   }),
   /** пул тёплых процессов изменился (ЭП-6): тёплый готов / забран / пересоздан — хаб показывает свежее в hello уровня 1 и ack уровня 2 */
   base.extend({ type: z.literal('host.pool'), pool: poolStatsSchema }),
+  /** настройки сервера изменились (22.12, cmd:server.settings.set на хосте): хаб показывает свежие в hello уровня 1 и ack уровня 2 */
+  base.extend({ type: z.literal('host.settings'), settings: serverSettingsSchema }),
   /** записи сессии по порядку; live — буфер исчерпан, дальше пойдёт сразу */
   base.extend({ type: z.literal('host.batch'), sessionId: sid, live: z.boolean(), items: z.array(hostRecordSchema).max(2000) }),
   base.extend({ type: z.literal('host.reply'), id, ok: z.boolean(), data: z.unknown().optional(), code: z.string().max(80).optional(), message: z.string().max(2000).optional() }),

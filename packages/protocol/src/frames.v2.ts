@@ -12,8 +12,8 @@
 import { z } from 'zod';
 // Имена своих экспортов не пересекаются с frames.ts: index.ts перепродаёт оба файла через `export *`.
 import {
-  PROTOCOL_VERSION, EffortLevelSchema, eventHello, eventPermissionRequest, eventSessionCreated, harnessInfoSchema, modelInfoSchema, permissionDiffSchema, permissionOptionSchema, poolStatsSchema, profileInfo, projectInfoSchema, sanitizeLastSeq,
-  type HarnessInfo, type ModelInfoFrame, type PoolStats,
+  PROTOCOL_VERSION, EffortLevelSchema, eventHello, eventPermissionRequest, eventSessionCreated, harnessInfoSchema, modelInfoSchema, permissionDiffSchema, permissionOptionSchema, poolStatsSchema, profileInfo, projectInfoSchema, sanitizeLastSeq, serverSettingsSchema,
+  type HarnessInfo, type ModelInfoFrame, type PoolStats, type ServerSettings,
 } from './frames.js';
 
 // ─── Уровень протокола ─────────────────────────────────────────────────────
@@ -218,6 +218,8 @@ const READ_COMMANDS = [
   'cmd:project.list', 'cmd:project.inspect',
   'cmd:fs.list', 'cmd:fs.read', 'cmd:git.status', 'cmd:net.ports', 'cmd:sys.stats', 'cmd:env.probe', 'cmd:harness.probe',
   'cmd:device.list',
+  // настройки сервера «сколько живут сессии» (22.12): чтение — как sys.stats; правка — admin (строкой ниже)
+  'cmd:server.settings',
 ] as const;
 /** Запись: реплика, очередь, ход и жизнь сессии, проекты. */
 const WRITE_COMMANDS = [
@@ -242,6 +244,7 @@ const ADMIN_COMMANDS = [
   'cmd:term.open', 'cmd:term.attach', 'cmd:term.list', 'cmd:term.input', 'cmd:term.resize', 'cmd:term.close',
   'cmd:rb.open', 'cmd:rb.list', 'cmd:rb.attach', 'cmd:rb.ack', 'cmd:rb.navigate', 'cmd:rb.input', 'cmd:rb.resize', 'cmd:rb.close',
   'cmd:delegate.settings', 'cmd:delegate.settings.set',
+  'cmd:server.settings.set',
   'cmd:device.pair.start', 'cmd:device.pair.confirm', 'cmd:device.pair.cancel', 'cmd:device.revoke',
 ] as const;
 
@@ -431,13 +434,15 @@ export const helloAckDataSchema = z.object({
   harnesses: z.array(harnessInfoSchema).max(20).optional(),
   /** пул тёплых процессов хоста (ЭП-6): на момент рукопожатия; свежее — cmd:sys.stats; нет пула — поля нет */
   pool: poolStatsSchema.optional(),
+  /** настройки сервера «сколько живут сессии» (22.12): с хоста (host.attach.settings); то же даёт cmd:server.settings; старый хост — поля нет */
+  settings: serverSettingsSchema.optional(),
 });
 export type HelloAckData = z.infer<typeof helloAckDataSchema>;
 /** Профиль аккаунта сервера в рукопожатии (та же форма, что profileInfo уровня 1). */
 export type ProfileInfo = z.infer<typeof profileInfo>;
 
 /** Данные ack на hello: пустой или битый ack — старый сервер (возможностей нет, уровень 1). */
-export function helloAck(data: unknown): { level: number; features: string[]; device?: HelloDevice; models?: ModelInfoFrame[]; defaultModel?: string; profiles?: ProfileInfo[]; harnesses?: HarnessInfo[]; pool?: PoolStats } {
+export function helloAck(data: unknown): { level: number; features: string[]; device?: HelloDevice; models?: ModelInfoFrame[]; defaultModel?: string; profiles?: ProfileInfo[]; harnesses?: HarnessInfo[]; pool?: PoolStats; settings?: ServerSettings } {
   const parsed = helloAckDataSchema.safeParse(data);
   if (!parsed.success) return { level: MIN_PROTOCOL_LEVEL, features: [] };
   return {
@@ -446,6 +451,7 @@ export function helloAck(data: unknown): { level: number; features: string[]; de
     ...(parsed.data.profiles && parsed.data.profiles.length ? { profiles: parsed.data.profiles } : {}),
     ...(parsed.data.harnesses && parsed.data.harnesses.length ? { harnesses: parsed.data.harnesses } : {}),
     ...(parsed.data.pool ? { pool: parsed.data.pool } : {}),
+    ...(parsed.data.settings ? { settings: parsed.data.settings } : {}),
   };
 }
 

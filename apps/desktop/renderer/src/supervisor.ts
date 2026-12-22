@@ -1,7 +1,7 @@
 // Клиент supervisor'а в рендерере: WSS, реконнект с догоном по lastSeq,
 // дедупликация по seq, живые карточки разрешений, запросы с ответом (ack/err по id).
 
-import { PROTOCOL_VERSION, helloFeatures, parseFrame, sanitizeLastSeq, type CustomModel, type EffortLevel, type Event, type ModelInfoFrame, type SessionRuntime, type StorageInfoFrame, type UsageInfo, type Inventory, type EnvProbe, type HarnessInfo } from '@perimeter/protocol';
+import { PROTOCOL_VERSION, helloFeatures, parseFrame, sanitizeLastSeq, serverSettingsSchema, type CustomModel, type EffortLevel, type Event, type ModelInfoFrame, type SessionRuntime, type StorageInfoFrame, type UsageInfo, type Inventory, type EnvProbe, type HarnessInfo } from '@perimeter/protocol';
 export type { UsageInfo, UsageWindow } from '@perimeter/protocol';
 import {
   parseFsList, parseFsRead, parseGitStatus, parseNetPorts, parseTermInfo, parseTermList,
@@ -281,6 +281,14 @@ function normDelegateSettings(data: unknown): DelegateSettings {
   const d = (data ?? {}) as Partial<DelegateSettings>;
   const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
   return { account: str(d.account), mode: str(d.mode) };
+}
+
+/** Настройки сервера «сколько живут сессии» (22.12): простой спокойной сессии до остановки процесса, мс; 0 — никогда. */
+export type ServerSettings = { idleTimeoutMs: number };
+/** ack { settings } → настройки; пустой ack старого сервера или битые настройки — null (→ UNSUPPORTED словами). */
+function parseServerSettings(data: unknown): ServerSettings | null {
+  const r = serverSettingsSchema.safeParse((data as { settings?: unknown } | undefined)?.settings);
+  return r.success ? { idleTimeoutMs: r.data.idleTimeoutMs } : null;
 }
 
 /** Поле установки из каталога MCP (ключ, адрес, путь…), которое заполняет человек. */
@@ -1715,6 +1723,16 @@ export class SupervisorClient {
   async setDelegateSettings(patch: { account?: string | null; mode?: string | null }): Promise<DelegateSettings> {
     const r = await this.request({ type: 'cmd:delegate.settings.set', ...patch }, 15_000);
     return normDelegateSettings(r.data);
+  }
+
+  /** Настройки сервера «сколько живут сессии» (cmd:server.settings; шлём только серверу с возможностью server.settings). */
+  serverSettings(): Promise<ServerSettings> {
+    return this.panelCmd({ type: 'cmd:server.settings' }, parseServerSettings, 'настройку простоя сессий (server.settings)');
+  }
+
+  /** Останавливать процесс после простоя (мс; 0 — никогда): действует сразу и переживает рестарт supervisor'а. */
+  setServerSettings(patch: { idleTimeoutMs: number }): Promise<ServerSettings> {
+    return this.panelCmd({ type: 'cmd:server.settings.set', ...patch }, parseServerSettings, 'настройку простоя сессий (server.settings)');
   }
 
   async mcpCatalogSearch(query: string): Promise<{ entries: McpCatalogEntry[]; skipped: number }> {

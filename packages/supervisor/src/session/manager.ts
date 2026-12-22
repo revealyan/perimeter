@@ -3,7 +3,7 @@
 
 import { randomUUID } from 'node:crypto';
 import {
-  EventSchema, PROTOCOL_VERSION, type EffortLevel, type Event, type SessionState, type ProviderId, type QueuedMessage,
+  EventSchema, IDLE_TIMEOUT_MAX_MS, PROTOCOL_VERSION, type EffortLevel, type Event, type SessionState, type ProviderId, type QueuedMessage,
 } from '@perimeter/protocol';
 import { assertTransition, SeqCounter } from './state.js';
 import type { SpawnInfo } from '@perimeter/engine/src/session/types';
@@ -130,6 +130,8 @@ interface Entry {
   runPromise: Promise<void>;
   opts: SessionCreateOptions;
   idleTimer: ReturnType<typeof setTimeout> | null;
+  /** с какого момента сессия спокойна (state idle) — таймер простоя считают от него; null — не idle (настройка простоя на ходу пересчитывает идущие таймеры) */
+  idleSince: number | null;
   /** последнее касание (выбор в окне, набор, отправка, смена состояния) — кого вытеснять первым при лимите */
   touchedAt: number;
   /** разбужена заранее (wake) и хода с тех пор не было — гасится по короткому простою */
@@ -218,7 +220,7 @@ export class SessionManager {
    * с рантаймом подниматься не смогут.
    */
   runtimeFor: ((harness: string, profile: string | undefined) => HarnessRuntime | undefined) | null = null;
-  private readonly idleTimeoutMs: number;
+  private idleTimeoutMs: number;
   private readonly live: Required<LiveLimits>;
 
   /**
@@ -233,6 +235,23 @@ export class SessionManager {
       freeMem: live.freeMem ?? (() => Infinity),
       minFreeBytes: live.minFreeBytes ?? 0,
     };
+  }
+
+  /** Текущий простой до остановки процесса, мс (0 — не останавливать). */
+  get idleTimeout(): number { return this.idleTimeoutMs; }
+
+  /**
+   * Простой до остановки — на ходу (cmd:server.settings.set, 22.12): таймеры уже спокойных сессий пересчитываются
+   * от момента, когда они успокоились, — укоротили, а сессия уже перестояла: гасится сразу; удлинили — таймер
+   * ждёт дальше; 0 — выключить (таймеры сняты). Занятых не касается: их таймер встаёт в конце хода с новым значением.
+   */
+  setIdleTimeout(ms: number): void {
+    if (!Number.isInteger(ms) || ms < 0 || ms > IDLE_TIMEOUT_MAX_MS) throw new RangeError(`простой до остановки — целое число миллисекунд от 0 (никогда) до ${IDLE_TIMEOUT_MAX_MS} (24 ч)`);
+    this.idleTimeoutMs = ms;
+    for (const [id, s] of this.sessions) {
+      if (s.info.state !== 'idle') continue;
+      this.armIdle(id, s);
+    }
   }
 
   /** хук персистентности: дёргается после каждого кадра (инвариант 1/2) */
@@ -360,6 +379,7 @@ export class SessionManager {
           ...(forkFactory ? { forkFactory } : {}),
         },
         idleTimer: null,
+        idleSince: null,
         touchedAt: 0,
         wokeUnused: false,
         evicting: false,
@@ -774,7 +794,7 @@ export class SessionManager {
   private launch(id: string, info: SessionInfo, opts: SessionCreateOptions, factory: EngineFactory): void {
     const entry: Entry = {
       info, seq: new SeqCounter(), engine: null as unknown as SessionEngine,
-      runPromise: Promise.resolve(), opts, idleTimer: null, touchedAt: Date.now(), wokeUnused: false, evicting: false, pending: new Map(),
+      runPromise: Promise.resolve(), opts, idleTimer: null, idleSince: null, touchedAt: Date.now(), wokeUnused: false, evicting: false, pending: new Map(),
       queueCheck: null, queueFinal: null, envStale: false,
       runtime: opts.runtime ?? this.runtimeOf(info),
     };
@@ -931,6 +951,7 @@ export class SessionManager {
 
     s.touchedAt = Date.now();
     // idle-reaping: простаивающую живую сессию останавливаем — сообщение поднимет через resume
+    s.idleSince = to === 'idle' ? s.touchedAt : null;
     if (to === 'idle') this.armIdle(sessionId, s);
     else if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
 
@@ -961,11 +982,18 @@ export class SessionManager {
     if (respawn && s.info.queue?.length) this.respawn(sessionId);
   }
 
-  /** Таймер простоя: обычный idleTimeoutMs; разбуженной заранее без хода — короче (wakeIdleMs). */
+  /**
+   * Таймер простоя: обычный idleTimeoutMs; разбуженной заранее без хода — короче (wakeIdleMs). Отсчёт — от момента,
+   * когда сессия успокоилась (idleSince): настройка на ходу (setIdleTimeout) перевооружает уже идущие таймеры, и
+   * перестоявшая с новым коротким пределом гасится сразу, а не получает ещё один полный срок.
+   */
   private armIdle(sessionId: string, s: Entry): void {
     if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
     if (this.idleTimeoutMs <= 0 || !s.engine.isRunning) return;
-    const ms = s.wokeUnused ? Math.min(this.idleTimeoutMs, this.live.wakeIdleMs) : this.idleTimeoutMs;
+    const full = s.wokeUnused ? Math.min(this.idleTimeoutMs, this.live.wakeIdleMs) : this.idleTimeoutMs;
+    const elapsed = s.idleSince === null ? 0 : Math.max(0, Date.now() - s.idleSince);
+    const ms = full - elapsed;
+    if (ms <= 0) { void this.stop(sessionId).catch(() => undefined); return; }
     s.idleTimer = setTimeout(() => {
       s.idleTimer = null;
       if (this.sessions.get(sessionId)?.info.state === 'idle') {

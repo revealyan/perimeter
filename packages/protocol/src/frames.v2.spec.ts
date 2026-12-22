@@ -163,6 +163,11 @@ describe('v2: конверт и выбор уровня в hello', () => {
     expect(helloAck({ proto: 2, features: ['ping'], pool: { warm: 1, target: 1 } })).toEqual({ level: 2, features: ['ping'], pool: { warm: 1, target: 1 } });
     expect('pool' in helloAck({ proto: 2, features: ['ping'] })).toBe(false);
     expect(helloAck({ proto: 2, features: ['ping'], pool: { warm: 1 } })).toEqual({ level: 1, features: [] }); // битый pool — битый ack
+    // настройки сервера «сколько живут сессии» (22.12) — добавка с хоста: нет поля — как раньше, есть — ушёл клиенту; битые — битый ack
+    const settings = { idleTimeoutMs: 0, warmIdleMs: 600_000, warmMinFreeMb: 300, warmHeavyMb: 0 };
+    expect(helloAck({ proto: 2, features: ['ping', 'server.settings'], settings })).toEqual({ level: 2, features: ['ping', 'server.settings'], settings });
+    expect('settings' in helloAck({ proto: 2, features: ['ping'] })).toBe(false);
+    expect(helloAck({ proto: 2, features: ['ping'], settings: { idleTimeoutMs: -1 } })).toEqual({ level: 1, features: [] });
     expect(SERVER_FEATURES[0]).toBe('ping');
     expect(new Set(SERVER_FEATURES).size).toBe(SERVER_FEATURES.length);
   });
@@ -736,7 +741,7 @@ describe('v2: пульс и подписки — константы', () => {
     expect(PING_CLIENT_TIMEOUT_MS).toBe(10_000);
     expect(PING_CLIENT_MISSES_MAX).toBe(2);
     expect(PONG_TIMEOUT_MS).toBe(25_000);
-    expect(v1.HELLO_FEATURES).toEqual(['ping', 'delegate-settings']);
+    expect(v1.HELLO_FEATURES).toEqual(['ping', 'delegate-settings', 'server.settings']);
     expect(SUBSCRIPTION_MAX).toBeGreaterThan(0);
     expect(CLIENT_HARD_GRACE_MS).toBeGreaterThan(0);
   });
@@ -1012,6 +1017,9 @@ describe('v2: поиск по сессиям (Э3-7a)', () => {
     const old = v1.parseFrame({ v: 1, ts, id: 'q', type: 'cmd:search.query', query: 'x' });
     expect(old.ok && 'unknownType' in old).toBe(true);
     expect(rightFor('cmd:search.query')).toBe('read');
+    // настройки сервера «сколько живут сессии» (22.12): читать — как sys.stats, править — admin (локальному соединению — все права)
+    expect(rightFor('cmd:server.settings')).toBe('read');
+    expect(rightFor('cmd:server.settings.set')).toBe('admin');
     expect(V2_CMD_TYPES).toContain('cmd:search.query');
     expect(SERVER_FEATURES).toContain('search');
     // пустой запрос — валиден (ответ пуст); длиннее SEARCH_QUERY_MAX, неизвестный вид, limit больше потолка — не проходит схема

@@ -77,7 +77,9 @@ npx tsx packages/hub/scripts/hub-main.ts            # клиенты на 127.0.
 `PERIMETER_DATA` (по умолчанию `~/.perimeter-v2` — рядом с бетой, ей не мешает), `PERIMETER_HOST_PORT`,
 `PERIMETER_HUB_PORT`, `PERIMETER_HOST_URL`, `PERIMETER_HOST_TOKEN_FILE`, `PERIMETER_IDLE_MS` (простой по таймеру,
 по умолчанию выключен), `PERIMETER_WARM_IDLE_MS` / `PERIMETER_WARM_MIN_FREE_MB` / `PERIMETER_WARM_HEAVY_MB` (теплота:
-N, порог свободной памяти, M). Пароль канала —
+N, порог свободной памяти, M) — эти четыре задают **умолчания**: настройка «Сколько живут сессии» в пульте
+(`cmd:server.settings.set`, 22.12) пишет `<данные>/server.json` (0600; `PERIMETER_SERVER_FILE` — другой путь),
+файл важнее env, правка действует сразу. Пароль канала —
 файлом (0600): хост создаёт, хаб читает (`@perimeter/protocol`, `host-token.ts`). SIGTERM хосту гасит движки и
 записывает реестр. Юниты systemd — шаблоны в `deploy/v2/` (из исходников до своего релизного канала; установщик
 v2 — срез 2).
@@ -666,6 +668,29 @@ driver: { …,
 ```ts
 driver: { …, warmth: { idleMs: 600_000, minFreeBytes: 300 * 2 ** 20, minWeightBytes: 500 * 2 ** 20, freeMem: freeBytes, weightOf: (c) => sessionWeight(c.claudeSessionId, configDir) } }
 ```
+
+## Сколько живут сессии — настройки хоста (`serverSettings.ts`, 22.12)
+
+Владелец: «на v1 нет всё ещё настройки сколько живут сессии, а очень бы хотелось» (принцип 6: «N и M — в настройках»).
+Одна настройка на все сессии хоста, действует сразу и переживает рестарт. Хранилище — `HostServerSettingsStore`:
+`<данные>/server.json` (0600, атомарно) `{ idleMs, warmIdleMs, warmMinFreeMb, warmHeavyMb }`, умолчания —
+`hostSettingsFromEnv` (четыре переменные выше), файл важнее env, битый — умолчание и строка в журнал. На проводе — форма
+protocol (`serverSettingsSchema`: `idleTimeoutMs` + `warm*`; бета знает только `idleTimeoutMs`), пересчёт — `toWire` /
+`applyWire`. Драйверу — `SessionDriverOptions.serverSettings` (нет — в памяти из прежних `idleTimeoutMs` / `warmth`,
+как раньше); `warmth` в опциях теперь обязателен только памятью и весом (`freeMem`, `weightOf`), N / порог / M берёт из
+хранилища.
+
+Маршруты драйвера — обоим уровням, как бета: `cmd:server.settings` → `{ settings }`; `cmd:server.settings.set` (переданные
+поля, диапазон как в схеме — иначе `SCHEMA` словами) → применяется сразу: простои — `setIdleTimeoutMs` пересчитывает
+таймеры **уже спокойных** сессий от момента, как они успокоились (`Live.idleSince`: укоротили, а сессия перестояла — гасится
+сразу, не получая ещё один срок; удлинили — ждёт; 0 — никогда), N / порог / M — копия `WarmthOptions` в драйвере, которую
+правит `applySettings`, а `armWarmth` читает перед каждым шагом проверки. Правка — записью `host.settings` хабу,
+`host.attach` несёт `settings` при представлении; хост объявляет возможность `server.settings` (`features`). Права в
+хабе: чтение — `read`, правка — `admin`. Журнал хоста: `[settings] sessions: stop idle process after …`.
+
+Тесты: `serverSettings.spec.ts` (файл/env/0600/диапазон, форма файла ↔ провода), `serverSettings-driver.spec.ts` (сокеты,
+настоящий хаб: уровни 2 и 1, файл, таймеры простоя на ходу, теплота на ходу, рестарт хоста, hello/ack/`host.settings`,
+право admin). Пульт и стенд — `apps/web/README.md`, «Сколько живут сессии».
 
 ## Приёмка среза 1 и чего не хватает
 

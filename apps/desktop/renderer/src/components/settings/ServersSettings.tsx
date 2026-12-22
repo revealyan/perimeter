@@ -10,6 +10,7 @@ import { STEPS, initialSteps, markStep, stepNumber, stepOfLine, type StepId, typ
 import { ServerUninstall } from '../ServerUninstall';
 import { ServerDetailV2 } from './ServerDetailV2';
 import { ServerKeys } from '../ServerKeys';
+import { SessionsSettings } from './SessionsSettings';
 import { Button } from '../ds/kit';
 import { Icon, type IconName } from '../Icon';
 import { ConnForm, LocalLink, LocalV2Link, TransportPicker, ipcError } from './ConnForm';
@@ -489,6 +490,8 @@ function ServerDetail({ conn, client, st, onRefresh, onMigrate, onAccounts, onRe
           )}
         </>
       )}
+      {/* «сколько живут сессии» (22.12): простои на сервере / на этом компьютере — та же команда через соединение среды */}
+      <SessionsSettings client={client} local={conn.kind === 'local'} />
       <ServerKeys client={client} local={conn.kind === 'local'} />
       <div className="sv-actions">
         <Button icon="arrowLeftRight" onClick={onMigrate}>Переехать отсюда…</Button>

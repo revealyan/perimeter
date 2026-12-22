@@ -61,7 +61,7 @@ import {
   type EngineHooks, type EngineOptions, type EventDraft, type HarnessRuntime, type HarnessRuntimes, type PermissionAnswer, type SdkSessionOptions, type SpawnInfo, type TakenMessage,
 } from '@perimeter/engine';
 import type { DelegateSettings, HarnessInfo, PoolStats, SessionRuntime } from '@perimeter/protocol';
-import { delegateSettingsSchema, FEED_QUEUE_TEXT_MAX, TRANSFER_CHUNK_MAX, type EffortLevel, type ExportMeta, type HostPanelEvent, type QueuedMessageV2, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
+import { delegateSettingsSchema, FEED_QUEUE_TEXT_MAX, SERVER_SETTINGS_FEATURE, TRANSFER_CHUNK_MAX, idleTimeoutLabel, type EffortLevel, type ExportMeta, type HostPanelEvent, type QueuedMessageV2, type ServerSettings, type ServerSettingsPatch, type SessionState, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { createDelegateServerConfig, delegateTool, DELEGATE_ENV, DELEGATE_MODES, DelegatePrefsStore, type DelegateDeps, type DelegateHost, type DelegateProfiles } from './delegate.js';
 import { probeEnv, type ProbeDeps } from './envProbe.js';
 import { EngineHost, type CommandContext, type CommandResult, type EngineDriver, type EngineHostOptions } from './host.js';
@@ -72,6 +72,7 @@ import type { PoolLike } from './pool.js';
 import { outputTokensFor, type ProfileEnvs } from './profiles.js';
 import { Refusal } from './refusal.js';
 import type { SeedStore } from './registry.js';
+import { MemoryServerSettingsStore, toWire, type HostServerSettings, type ServerSettingsStoreLike } from './serverSettings.js';
 import { checkGithub, createKey, listKeys, runCmd, type Runner as SshRunner } from './serverKeys.js';
 import { findToolResultImage } from './transcript.js';
 import { Transfers, decodeChunk, readTranscriptWhole } from './transfer.js';
@@ -135,6 +136,9 @@ export interface DelegateOptions {
 /** Реестр профилей хоста: импорту нужны имена; делегированию — записи и тумблер delegate (ProfileEnvs умеет и то, и другое). */
 export type ProfileSource = { list(): string[] } & Partial<DelegateProfiles>;
 
+/** Теплота в опциях драйвера: как мерить память и вес — обязательно; N / порог / M / период — по умолчанию, пока их не задало хранилище настроек хоста. */
+export type WarmthMeasure = Pick<WarmthOptions, 'freeMem' | 'weightOf'> & Partial<Pick<WarmthOptions, 'idleMs' | 'minFreeBytes' | 'minWeightBytes' | 'checkMs'>>;
+
 export interface SessionDriverOptions {
   /** поднять новую сессию: кто запускает Claude Code и с каким окружением — владелец хоста (аккаунты, модели);
    *  extra — инструменты и режим делегирования (LaunchExtras: mcpServers родителю, readonly воркеру) */
@@ -143,10 +147,17 @@ export interface SessionDriverOptions {
   resumeFactory?: (seed: SessionSeed, extra?: LaunchExtras) => EngineQueryFactory;
   /** таймаут карточки разрешения, мс (нет — без таймаута) */
   permissionTimeoutMs?: number;
-  /** простой спокойной сессии до остановки процесса, мс (нет/0 — не гасить); сообщение поднимет снова */
+  /** простой спокойной сессии до остановки процесса, мс (нет/0 — не гасить); сообщение поднимет снова. Настройки хоста (serverSettings) важнее */
   idleTimeoutMs?: number;
-  /** теплота по памяти (принцип 6): гасить спокойных при нехватке памяти — LRU, тяжелее M МБ, простоявших не меньше N */
-  warmth?: WarmthOptions;
+  /** теплота по памяти (принцип 6): гасить спокойных при нехватке памяти — LRU, тяжелее M МБ, простоявших не меньше N. N / порог / M — из настроек хоста (serverSettings), здесь — как мерить память и вес (и необязательные прежние числа, когда хранилища нет) */
+  warmth?: WarmthMeasure;
+  /**
+   * Настройки хоста «сколько живут сессии» (22.12): хранилище (файл data/server.json — host-main) или в памяти; cmd:server.settings /
+   * .set обоим уровням, hello и ack hello несут их (host.attach.settings / host.settings). Правка применяется сразу: таймеры простоя
+   * спокойных сессий пересчитываются (setIdleTimeoutMs), параметры теплоты — следующей проверкой памяти. Нет — в памяти из
+   * idleTimeoutMs и warmth (как раньше)
+   */
+  serverSettings?: ServerSettingsStoreLike;
   /** печать размышлений с подписью (журнал thinking) и окна лимитов аккаунта */
   onThinking?: (sessionId: string, signature: string, text: string) => void;
   onRateLimit?: (sessionId: string, profile: string | undefined, info: unknown) => void;
@@ -269,6 +280,8 @@ interface Live {
   refs: Map<string, number>;
   full: Map<string, { text: string; images?: string[] }>;
   idleTimer: NodeJS.Timeout | null;
+  /** с какого момента сессия спокойна (state idle) — таймер простоя считают от него; null — не idle (настройка на ходу пересчитывает идущие таймеры) */
+  idleSince: number | null;
   /** отложенная сверка очереди (после шага хода) и финальная (после итога хода) */
   queueCheck: NodeJS.Timeout | null;
   queueFinal: NodeJS.Timeout | null;
@@ -278,6 +291,7 @@ interface Live {
 }
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
+const MB = 1024 * 1024;
 /** Ручка переноса из кадра: нет (схема кадра пустила бы только uuid — это оборона без хаба) — HANDLE_UNKNOWN, как чужая. */
 const handleOf = (f: Record<string, unknown>): string => {
   const h = str(f['handle']);
@@ -362,6 +376,12 @@ export class SessionDriver implements EngineDriver {
   private readonly delegateOn: boolean;
   /** настройки сабагентов: из опций или в памяти («как у родителя») */
   private readonly delegatePrefs: DelegatePrefsStore;
+  /** настройки хоста «сколько живут сессии» (22.12): файл хоста или в памяти; правка — сразу в таймеры и теплоту */
+  private readonly hostSettings: ServerSettingsStoreLike;
+  /** простой до остановки процесса — из настроек хоста (меняется на ходу) */
+  private idleTimeoutMs = 0;
+  /** теплота по памяти — та же опция, что дали, с N / порогом / M из настроек хоста (правятся на ходу, проверка читает перед каждым шагом) */
+  private warmth: WarmthOptions | undefined;
   /** что механике делегирования нужно от драйвера (delegate.ts · DelegateHost) */
   private readonly delegateHost: DelegateHost = {
     seedOf: (id) => this.sessions.get(id)?.seed,
@@ -388,6 +408,21 @@ export class SessionDriver implements EngineDriver {
     this.profileEnvs = p && typeof (p as Partial<ProfileEnvs>).ultracodeAllowed === 'function' ? (p as ProfileEnvs) : undefined;
     this.delegateOn = (o.delegate?.env ?? process.env)[DELEGATE_ENV] !== '0';
     this.delegatePrefs = o.delegate?.prefs ?? new DelegatePrefsStore();
+    // «сколько живут сессии» (22.12): хранилище хоста (файл) задаёт простой, N, порог и M; память и вес меряют warmth.freeMem / weightOf.
+    // Без хранилища (тесты, прежние опции) — тот же объект опции, как есть (числа из него, байты не округляются); с хранилищем —
+    // копия, числа в которой правит applySettings
+    const w = o.warmth;
+    // без хранилища — тот же объект, что дали (прежде опция была полной WarmthOptions и её можно было править снаружи — тесты так
+    // делают); с хранилищем — копия, недостающие числа (N, порог) тут же ставит applySettings
+    this.warmth = w ? ((o.serverSettings ? { ...w } : w) as WarmthOptions) : undefined;
+    this.hostSettings = o.serverSettings ?? new MemoryServerSettingsStore({
+      idleMs: o.idleTimeoutMs ?? 0,
+      warmIdleMs: this.warmth?.idleMs ?? 600_000,
+      warmMinFreeMb: Math.round((this.warmth?.minFreeBytes ?? 300 * MB) / MB),
+      warmHeavyMb: this.warmth?.minWeightBytes !== undefined ? Math.round(this.warmth.minWeightBytes / MB) : 0,
+    });
+    if (o.serverSettings) this.applySettings(this.hostSettings.get());
+    else this.idleTimeoutMs = o.idleTimeoutMs ?? 0;
     // аккаунты из окна (ЭП-3): сервису нужны сессии хоста (занятость аккаунта, перезапуск после смены ключа, лимит ответа
     // живым) и широковещательный кадр клиентам
     o.accounts?.attach({
@@ -405,6 +440,63 @@ export class SessionDriver implements EngineDriver {
   get pool(): PoolStats | undefined {
     const p = this.o.pool;
     return p && p.target > 0 ? { warm: p.warm, target: p.target } : undefined;
+  }
+
+  /** Настройки хоста «сколько живут сессии» в форме провода: host.attach.settings, cmd:server.settings. */
+  get serverSettings(): ServerSettings { return toWire(this.hostSettings.get()); }
+
+  /**
+   * Настройки хоста — в работу (файл при старте или правка cmd:server.settings.set): простой до остановки и N / порог / M
+   * теплоты из хранилища; память и вес меряют прежние freeMem / weightOf. Дальше — таймеры спокойных сессий пересчитать
+   * (setIdleTimeoutMs). Форма хранилища — слова файла (idleMs…), провода — serverSettingsSchema.
+   */
+  private applySettings(s: HostServerSettings): void {
+    this.idleTimeoutMs = s.idleMs;
+    if (this.warmth) {
+      this.warmth.idleMs = s.warmIdleMs;
+      this.warmth.minFreeBytes = s.warmMinFreeMb * MB;
+      this.warmth.minWeightBytes = s.warmHeavyMb > 0 ? s.warmHeavyMb * MB : undefined;
+    }
+  }
+
+  /**
+   * Простои на ходу (cmd:server.settings.set, 22.12): таймеры уже спокойных сессий пересчитываются от момента, когда они
+   * успокоились, — укоротили, а сессия уже перестояла: гасится сразу; удлинили — ждёт дальше; 0 — выключить. Занятых не
+   * касается: их таймер встаёт в конце хода с новым значением. Теплота — следующей проверкой памяти.
+   */
+  private setIdleTimeoutMs(ms: number): void {
+    this.idleTimeoutMs = ms;
+    for (const [id, s] of this.sessions) {
+      if (this.stateOf(id) === 'idle') this.armIdle(id, s);
+    }
+  }
+
+  /** cmd:server.settings / .set (22.12): чтение — текущие; set — переданные поля (диапазон — как в схеме, иначе SCHEMA), применяется сразу, хаб узнает записью host.settings. Ответ — { settings } обоим уровням. */
+  private serverSettingsCommand(f: Record<string, unknown>): { settings: ServerSettings } {
+    if (f['type'] === 'cmd:server.settings.set') {
+      const pick = (k: 'idleTimeoutMs' | 'warmIdleMs' | 'warmMinFreeMb' | 'warmHeavyMb'): number | undefined => {
+        const v = f[k];
+        if (v === undefined) return undefined;
+        if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) throw new Refusal('SCHEMA', `${k}: целое неотрицательное число`);
+        return v;
+      };
+      const patch: ServerSettingsPatch = {
+        ...(pick('idleTimeoutMs') !== undefined ? { idleTimeoutMs: pick('idleTimeoutMs') } : {}),
+        ...(pick('warmIdleMs') !== undefined ? { warmIdleMs: pick('warmIdleMs') } : {}),
+        ...(pick('warmMinFreeMb') !== undefined ? { warmMinFreeMb: pick('warmMinFreeMb') } : {}),
+        ...(pick('warmHeavyMb') !== undefined ? { warmHeavyMb: pick('warmHeavyMb') } : {}),
+      };
+      let next: HostServerSettings;
+      try { next = this.hostSettings.set(patch); } catch (err) {
+        if (err instanceof RangeError) throw new Refusal('SCHEMA', err.message);
+        throw err;
+      }
+      this.applySettings(next);
+      this.setIdleTimeoutMs(next.idleMs);
+      this.o.log?.(`[settings] sessions: stop idle process after ${idleTimeoutLabel(next.idleMs)}, warm: idle ≥ ${idleTimeoutLabel(next.warmIdleMs)}, free < ${next.warmMinFreeMb} MB, weight ≥ ${next.warmHeavyMb || 'any'} MB`);
+      this.host?.settings(toWire(next));
+    }
+    return { settings: this.serverSettings };
   }
 
   /** Зависимости механики делегирования для инструмента конкретного родителя (callerId знает фабрика — модели не доверяем). */
@@ -477,7 +569,7 @@ export class SessionDriver implements EngineDriver {
    */
   get features(): readonly string[] {
     return [
-      'session.transfer', PANELS_FEATURE,
+      'session.transfer', PANELS_FEATURE, SERVER_SETTINGS_FEATURE,
       ...(this.o.harnesses !== undefined ? [HARNESS_FEATURE] : []),
       ...(this.panels.rbrowser !== undefined && (this.o.rbAvailable ?? (() => findChromium() !== null))() ? [RB_FEATURE] : []),
       ...(this.delegateOn ? [DELEGATE_FEATURE] : []),
@@ -494,18 +586,20 @@ export class SessionDriver implements EngineDriver {
     this.armWarmth();
   }
 
-  /** Проверка памяти по расписанию: не хватает — гасим спокойных по старшинству, занятых не трогаем. */
+  /** Проверка памяти по расписанию: не хватает — гасим спокойных по старшинству, занятых не трогаем. N, порог и M — из настроек хоста на момент каждого шага (правка — без рестарта). */
   private armWarmth(): void {
-    const w = this.o.warmth;
-    if (!w || this.warmthTimer !== null) return;
-    const ms = w.checkMs ?? 30_000;
+    if (!this.warmth || this.warmthTimer !== null) return;
+    const ms = this.warmth.checkMs ?? 30_000;
     const tick = async (): Promise<void> => {
       if (!this.warmthOn) return;
+      const w = this.warmth;
       try {
-        await evictUntilFree(() => [...this.sessions.values()]
-          .filter((s) => s.engine?.isRunning === true && isCalmState(this.stateOf(s.seed.id)))
-          .map((s) => ({ id: s.seed.id, claudeSessionId: s.seed.claudeSessionId, idleForMs: Date.now() - s.touchedAt,
-            weightBytes: w.weightOf({ id: s.seed.id, claudeSessionId: s.seed.claudeSessionId, idleForMs: Date.now() - s.touchedAt }) })), w, (id) => this.halt(id));
+        if (w) {
+          await evictUntilFree(() => [...this.sessions.values()]
+            .filter((s) => s.engine?.isRunning === true && isCalmState(this.stateOf(s.seed.id)))
+            .map((s) => ({ id: s.seed.id, claudeSessionId: s.seed.claudeSessionId, idleForMs: Date.now() - s.touchedAt,
+              weightBytes: w.weightOf({ id: s.seed.id, claudeSessionId: s.seed.claudeSessionId, idleForMs: Date.now() - s.touchedAt }) })), w, (id) => this.halt(id));
+        }
       } catch (err) {
         this.o.log?.(`[warmth] проверка памяти не удалась (${String((err as Error)?.message ?? err).slice(0, 200)})`);
       }
@@ -543,7 +637,7 @@ export class SessionDriver implements EngineDriver {
     if (!host) throw new Refusal('HOST_UNAVAILABLE', 'драйвер не подключён к хосту');
     if (this.sessions.has(seed.id)) throw new Refusal('SESSION_EXISTS', `сессия ${seed.id} уже у хоста`);
     host.open(summaryOf(seed, state));
-    const s: Live = { seed: { ...seed }, engine: null, pending: new Map(), refs: new Map(), full: new Map(), idleTimer: null, queueCheck: null, queueFinal: null, touchedAt: Date.now(), wokeUnused: false };
+    const s: Live = { seed: { ...seed }, engine: null, pending: new Map(), refs: new Map(), full: new Map(), idleTimer: null, idleSince: null, queueCheck: null, queueFinal: null, touchedAt: Date.now(), wokeUnused: false };
     this.sessions.set(seed.id, s);
     this.persist();
     // первая запись m: хаб узнаёт сессию (реестр-зеркало, клиентам — session.created), даже пока событий нет
@@ -625,6 +719,9 @@ export class SessionDriver implements EngineDriver {
       // сабагенты (ЭП-1): настройки delegate.json — маршруты хоста, форма ответа беты (wss.ts) обоим уровням
       case 'cmd:delegate.settings': return this.delegateSettings(f);
       case 'cmd:delegate.settings.set': return this.delegateSettings(f);
+      // «сколько живут сессии» (22.12): простои и теплота — маршруты хоста, форма { settings } обоим уровням; hello несёт то же
+      case 'cmd:server.settings': return this.serverSettingsCommand(f);
+      case 'cmd:server.settings.set': return this.serverSettingsCommand(f);
       // аккаунты из окна (ЭП-3): форма и коды — беты, обоим уровням; сервиса нет (хост без реестра) — UNSUPPORTED
       case 'cmd:profile.add':
       case 'cmd:profile.update':
@@ -1529,6 +1626,8 @@ export class SessionDriver implements EngineDriver {
     if (from !== to && !canTransition(from, to)) throw new Error(`запрещённый переход состояния сессии: ${from} → ${to}`);
     const next = needs !== undefined ? needs : to !== 'waiting_permission' && to !== 'waiting_input' ? null : cur.needs ?? null;
     s.touchedAt = Date.now();
+    // простой считают с момента, когда сессия успокоилась (настройка простоя на ходу перевооружает идущие таймеры)
+    s.idleSince = to === 'idle' ? s.touchedAt : null;
     if (to === 'idle') this.armIdle(id, s);
     else if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
     if (from !== to) {
@@ -1565,11 +1664,18 @@ export class SessionDriver implements EngineDriver {
     this.host?.meta(id, { ...patch, needs: cur.needs ?? null } as Partial<Omit<SessionSummaryWithQueueV2, 'id'>>);
   }
 
-  /** Таймер простоя: спокойную живую сессию останавливаем — сообщение поднимет через resume. */
+  /**
+   * Таймер простоя: спокойную живую сессию останавливаем — сообщение поднимет через resume. Отсчёт — от момента, когда
+   * сессия успокоилась (idleSince): настройка на ходу (setIdleTimeoutMs) перевооружает уже идущие таймеры, и перестоявшая
+   * с новым коротким пределом гасится сразу, а не получает ещё один полный срок.
+   */
   private armIdle(id: string, s: Live): void {
     if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
-    const ms = this.o.idleTimeoutMs ?? 0;
-    if (ms <= 0 || !s.engine?.isRunning) return;
+    const full = this.idleTimeoutMs;
+    if (full <= 0 || !s.engine?.isRunning) return;
+    const elapsed = s.idleSince === null ? 0 : Math.max(0, Date.now() - s.idleSince);
+    const ms = full - elapsed;
+    if (ms <= 0) { void this.halt(id).catch(() => undefined); return; }
     s.idleTimer = setTimeout(() => {
       s.idleTimer = null;
       if (this.stateOf(id) === 'idle') void this.halt(id).catch(() => undefined);

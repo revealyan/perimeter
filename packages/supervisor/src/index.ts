@@ -13,5 +13,6 @@ export * from './profiles.js';
 export * from './projects.js';
 export * from './transcript.js';
 export * from './wss.js';
+export * from './serverSettings.js';
 export * from './panels/index.js';
 export * from './supervisor.js';

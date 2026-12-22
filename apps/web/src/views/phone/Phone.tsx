@@ -398,7 +398,7 @@ function PSettings({ section, setSection }: { section: SectionId | null; setSect
   return (
     <>
       <PHeader title={SECTIONS.find((s) => s.id === section)?.name ?? ''} back={() => setSection(null)} />
-      <div className="pbody pscroll page-scroll"><SettingsPage section={section} /></div>
+      <div className="pbody pscroll page-scroll"><SettingsPage section={section} readOnly /></div>
     </>
   );
 }

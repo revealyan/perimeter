@@ -41,6 +41,7 @@ import { HarnessRegistry } from '../src/harness/registry.js';
 import { isInside } from '../src/panels/paths.js';
 import { findChromium } from '../src/panels/rbrowser.js';
 import { WssServer } from '../src/wss.js';
+import { ServerSettingsStore } from '../src/serverSettings.js';
 import { FeedJournal } from '../src/feed/journal.js';
 import { ProfileRegistry } from '../src/profiles.js';
 import { ProjectStore } from '../src/projects.js';
@@ -506,8 +507,12 @@ const flavor = process.env.DEMO_FLAVOR === 'local' ? 'local' : 'vps';
 // выпуск токена подписки на стенде: поддельный `claude setup-token` «возвращается из браузера» сам через секунду
 process.env['FAKE_SETUP_AUTO'] ??= '1';
 const manager = new DemoSessionManager(0);
+// настройка «сколько живут сессии» (22.12): на стенде — 15 мин по умолчанию (как у службы), файл — во временной папке стенда;
+// правка из карточки действует сразу (спокойная сессия стенды гасится, сообщение будит)
+const serverSettings = new ServerSettingsStore(join(root, 'server-settings.json'), { idleTimeoutMs: 15 * 60_000 });
+manager.setIdleTimeout(serverSettings.get().idleTimeoutMs);
 const server = new WssServer(manager, {
-  port, host: '127.0.0.1', profiles, projects, git: demoGit,
+  port, host: '127.0.0.1', profiles, projects, git: demoGit, serverSettings,
   // стенд: страница окна идёт с vite (Origin http://localhost:5173) — в продукте чужие Origin закрываются (1008)
   devOrigins: true,
   // данные стенда (журнал, переезд) — во временной папке стенда, не в настоящем ~/.perimeter

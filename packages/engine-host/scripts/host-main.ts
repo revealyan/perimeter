@@ -12,6 +12,8 @@
 //   PERIMETER_WARM_IDLE_MS    N: после какого простоя сессию можно погасить при нехватке памяти (по умолчанию 600000)
 //   PERIMETER_WARM_MIN_FREE_MB гасить, пока свободно меньше этого (по умолчанию 300)
 //   PERIMETER_WARM_HEAVY_MB   M: легче этого — не кандидат, когда вес известен (по умолчанию 0 — вес не смотрим)
+//                             ↑ четыре переменные — умолчания: настройка «Сколько живут сессии» в пульте (cmd:server.settings.set,
+//                             22.12) пишет <данные>/server.json (0600) и действует сразу, файл важнее env; PERIMETER_SERVER_FILE — другой путь
 //   PERIMETER_PROFILES_FILE    реестр профилей аккаунта (по умолчанию data/profiles.json; единая форма protocol/profile.ts); PERIMETER_PROFILES_DIR — их env (data/profiles)
 //   PERIMETER_ACCOUNTS         0 — команды аккаунтов (cmd:profile.*) выключены: возможность `accounts` не объявляется (ЭП-3; по умолчанию включены)
 //   PERIMETER_MCP              0 — команды MCP (cmd:mcp.*) выключены: возможность `mcp` не объявляется (ЭП-5; по умолчанию включены,
@@ -64,7 +66,7 @@ import { fetchProviderModels, fetchZaiUsage, providerAccess } from '../src/index
 import { fetchSupportedModels, fetchUsageApi, ensureHostToken, writeLaunchSettings, type HarnessRuntime, type HarnessRuntimes } from '@perimeter/engine';
 import { scanTakenMessages, sdkFactory, transcriptPath, type TakenMessage } from '@perimeter/engine';
 import {
-  accountLaunchEnv, AcpAgentFile, AcpRuntimes, claudeLaunch, CodexRuntimes, DelegatePrefsStore, FileSeedStore, HarnessRegistry, launchPool, McpService, ProfileEnvs, ProfileService, ProfileStore, RemoteBrowserManager, TerminalManager,
+  accountLaunchEnv, AcpAgentFile, AcpRuntimes, claudeLaunch, CodexRuntimes, DelegatePrefsStore, FileSeedStore, HarnessRegistry, HostServerSettingsStore, hostSettingsFromEnv, launchPool, McpService, ProfileEnvs, ProfileService, ProfileStore, RemoteBrowserManager, TerminalManager,
   chromiumLauncher, findChromium, freeBytes, loginShellOf, sessionWeight, startEngineHost, sweepTmpProfiles, usageFromUsageApi,
   type SessionDriver,
 } from '../src/index.js';
@@ -192,6 +194,12 @@ const queueTakenProbe = (sessionId: string, fromTs: number, full = false): Taken
 const delegatePrefs = new DelegatePrefsStore(env['PERIMETER_DELEGATE_FILE'] ?? join(dataDir, 'delegate.json'), (l) => console.log(l));
 
 /**
+ * «Сколько живут сессии» (22.12): <данные>/server.json (0600) — простой до остановки, N, порог свободной памяти, M; умолчания — из
+ * env службы, файл важнее. Правка из пульта действует сразу (таймеры простоя пересчитываются, теплота — следующей проверкой памяти).
+ */
+const serverSettings = new HostServerSettingsStore(env['PERIMETER_SERVER_FILE'] ?? join(dataDir, 'server.json'), hostSettingsFromEnv(env), (l) => console.log(l));
+
+/**
  * Пул тёплых процессов (ЭП-6): та же claudeLaunch, что холодный путь — слот профиля греется с окружением аккаунта, TASK_TOOLS,
  * спрятанными нативными субагентами и оверлеем общей settings.json; claim задаёт cwd/модель/режим/усилие. PERIMETER_POOL_SIZE=0
  * (по умолчанию) и без профилей — null: каждая новая сессия стартует холодно, как раньше. Памяти мало — не греем (freemem).
@@ -214,15 +222,14 @@ const { host, driver, url } = await startEngineHost({
       const opts = launch(seed, false, extra);
       return seed.forkOf === undefined ? sdkFactory(opts) : sdkFactory({ ...opts, resume: seed.forkOf, forkSession: true });
     },
-    idleTimeoutMs: Number(env['PERIMETER_IDLE_MS'] ?? 0),
-    // теплота по памяти (принцип 6): занятые не гасим, спокойных — LRU, тяжелее M, простоявших не меньше N
+    // теплота по памяти (принцип 6): занятые не гасим, спокойных — LRU, тяжелее M, простоявших не меньше N; N / порог / M и
+    // простой — в настройках хоста (server.json, правка из пульта cmd:server.settings.set — сразу, переживает рестарт),
+    // умолчания — из env; здесь — как мерить память и вес
     warmth: {
-      idleMs: Number(env['PERIMETER_WARM_IDLE_MS'] ?? 600_000),
-      minFreeBytes: Number(env['PERIMETER_WARM_MIN_FREE_MB'] ?? 300) * 1024 * 1024,
-      minWeightBytes: Number(env['PERIMETER_WARM_HEAVY_MB'] ?? 0) * 1024 * 1024 || undefined,
       freeMem: freeBytes,
       weightOf: (c) => sessionWeight(c.claudeSessionId, env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude')),
     },
+    serverSettings: serverSettings,
     store: new FileSeedStore(join(dataDir, 'sessions.json')),
     queueTakenProbe,
     // перенос сессий (Э2-6): файлы ручек — <данные>/transfers (0700, живут до release/commit и ≤ 60 мин);
@@ -262,6 +269,8 @@ const restored = driver.load();
 console.log(`[host] канал ${url} · данные ${dataDir} · сессий в реестре ${restored}`);
 const dp = delegatePrefs.get();
 console.log(`[host] сабагенты: ${driver.delegateEnabled ? 'включены' : 'выключены (PERIMETER_DELEGATE=0)'} · аккаунт ${dp.account ?? 'как у родителя'} · режим ${dp.mode ?? 'как у родителя'} (${env['PERIMETER_DELEGATE_FILE'] ?? join(dataDir, 'delegate.json')})`);
+const ss = driver.serverSettings;
+console.log(`[host] сессии живут: простой ${ss.idleTimeoutMs} мс → стоп процесса (0 — никогда) · при нехватке памяти гасить спокойных после ${ss.warmIdleMs} мс, пока свободно < ${ss.warmMinFreeMb} МБ, тяжелее ${ss.warmHeavyMb || 'любого'} МБ (${env['PERIMETER_SERVER_FILE'] ?? join(dataDir, 'server.json')})`);
 const chromium = findChromium();
 console.log(chromium ? `[host] браузер: ${chromium} · профиль ${rbProfile === 'temp' ? 'временный' : rbProfile}` : '[host] браузер: Chromium не найден (поставьте chromium и xvfb или укажите PERIMETER_CHROMIUM) — удалённый браузер недоступен');
 console.log(`[host] харнесы: ${harnesses.list().map((h) => `${h.name}${h.installed ? '' : ' (не установлен)'}`).join(' · ')}; свои ACP-агенты — ${agentsFile.load().length} (${env['PERIMETER_HARNESS_FILE'] ?? join(dataDir, 'harness.json')})`);

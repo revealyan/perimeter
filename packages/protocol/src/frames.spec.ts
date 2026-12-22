@@ -1,8 +1,8 @@
 // Инварианты протокола (docs/p0-design.md §5: п.5 — схема и прямая совместимость)
 import { describe, expect, it } from 'vitest';
 import {
-  CmdSchema, EventSchema, HELLO_FEATURES, KNOWN_CMD_TYPES, KNOWN_EVENT_TYPES,
-  PROTOCOL_VERSION, helloAckSchema, helloFeatures, isCmd, isEvent, makeAck, makeErr, parseFrame, sanitizeLastSeq,
+  CmdSchema, EventSchema, HELLO_FEATURES, IDLE_CHOICES, KNOWN_CMD_TYPES, KNOWN_EVENT_TYPES, SERVER_SETTINGS_FEATURE,
+  PROTOCOL_VERSION, helloAckSchema, helloFeatures, idleTimeoutLabel, isCmd, isEvent, makeAck, makeErr, parseFrame, sanitizeLastSeq, serverSettingsSchema,
 } from './frames.js';
 
 const ts = 1794200000000;
@@ -35,6 +35,8 @@ const cmdSamples = [
   { v: PROTOCOL_VERSION, ts, id: 'e1', type: 'cmd:env.probe' },
   { v: PROTOCOL_VERSION, ts, id: 's1', type: 'cmd:sessions.search', query: 'каштан', foreign: true },
   { v: PROTOCOL_VERSION, ts, id: 's2', type: 'cmd:sessions.adopt', account: 'zai', claudeSessionId: '11111111-1111-4111-8111-111111111111' },
+  { v: PROTOCOL_VERSION, ts, id: 'ss1', type: 'cmd:server.settings' },
+  { v: PROTOCOL_VERSION, ts, id: 'ss2', type: 'cmd:server.settings.set', idleTimeoutMs: 15 * 60_000 },
 ] as const;
 
 const eventSamples = [
@@ -107,6 +109,44 @@ describe('протокол v1', () => {
     expect(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'c20', type: 'cmd:profile.update', profile: 'yan', delegate: true }).ok).toBe(true);
   });
 
+  it('настройки сервера «сколько живут сессии» (22.12): cmd:server.settings / .set — простой 0…24 ч любой миллисекундой, 0 — никогда; тёплые поля (v2) — добавкой; event:hello несёт settings; возможность объявлена', () => {
+    expect(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'ss', type: 'cmd:server.settings' }).ok).toBe(true);
+    const set = (idleTimeoutMs: unknown) => parseFrame({ v: PROTOCOL_VERSION, ts, id: 'ss', type: 'cmd:server.settings.set', idleTimeoutMs });
+    expect(set(0).ok).toBe(true);                      // никогда
+    expect(set(1).ok).toBe(true);                      // шаг — любая миллисекунда
+    expect(set(24 * 60 * 60_000).ok).toBe(true);       // верхняя граница
+    expect(set(24 * 60 * 60_000 + 1)).toMatchObject({ ok: false, code: 'SCHEMA' });
+    expect(set(-1)).toMatchObject({ ok: false, code: 'SCHEMA' });
+    expect(set(1500.5)).toMatchObject({ ok: false, code: 'SCHEMA' });
+    expect(set('15 мин')).toMatchObject({ ok: false, code: 'SCHEMA' });
+    expect(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'ss', type: 'cmd:server.settings.set' }).ok).toBe(true); // пустая правка — ничего не меняет
+    // поля теплоты (хост v2): необязательные, в своих границах
+    const warm = parseFrame({ v: PROTOCOL_VERSION, ts, id: 'ss', type: 'cmd:server.settings.set', warmIdleMs: 600_000, warmMinFreeMb: 300, warmHeavyMb: 0 });
+    expect(warm.ok && !('unknownType' in warm) && (warm.frame as { warmMinFreeMb?: number }).warmMinFreeMb).toBe(300);
+    expect(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'ss', type: 'cmd:server.settings.set', warmHeavyMb: -5 })).toMatchObject({ ok: false, code: 'SCHEMA' });
+    expect(serverSettingsSchema.safeParse({ idleTimeoutMs: 0, warmIdleMs: 10 * 60_000, warmMinFreeMb: 300, warmHeavyMb: 0 }).success).toBe(true);
+    expect(serverSettingsSchema.safeParse({ idleTimeoutMs: 5 }).success).toBe(true);      // бета: только простой
+    expect(serverSettingsSchema.safeParse({ idleTimeoutMs: 5, warmMinFreeMb: 'много' }).success).toBe(false);
+    expect(serverSettingsSchema.safeParse({ warmIdleMs: 5 }).success).toBe(false);          // без простоя — не настройки
+    // event:hello несёт настройки (необязательное поле — старый supervisor без него как раньше)
+    const hello = EventSchema.parse({ v: PROTOCOL_VERSION, ts, seq: 0, type: 'event:hello', server: { version: '0.1.0', uptimeMs: 1 }, sessions: [], settings: { idleTimeoutMs: 15 * 60_000 } });
+    expect(hello.type === 'event:hello' && hello.settings).toEqual({ idleTimeoutMs: 900_000 });
+    expect(EventSchema.safeParse({ v: PROTOCOL_VERSION, ts, seq: 0, type: 'event:hello', server: { version: '0.1.0', uptimeMs: 1 }, sessions: [] }).success).toBe(true);
+    expect(EventSchema.safeParse({ v: PROTOCOL_VERSION, ts, seq: 0, type: 'event:hello', server: { version: '0.1.0', uptimeMs: 1 }, sessions: [], settings: { idleTimeoutMs: -1 } }).success).toBe(false);
+    // возможность — в списке ack на hello; клиент шлёт команду только по ней
+    expect(HELLO_FEATURES).toContain(SERVER_SETTINGS_FEATURE);
+    expect(KNOWN_CMD_TYPES).toContain('cmd:server.settings');
+    expect(KNOWN_CMD_TYPES).toContain('cmd:server.settings.set');
+    // подписи селекта: никогда / секунды / минуты / часы; значения вне списка — своим текстом (селект не молчит)
+    expect(idleTimeoutLabel(0)).toBe('никогда');
+    expect(idleTimeoutLabel(2_000)).toBe('2 с');
+    expect(idleTimeoutLabel(15 * 60_000)).toBe('15 мин');
+    expect(idleTimeoutLabel(60 * 60_000)).toBe('1 ч');
+    expect(idleTimeoutLabel(90 * 60_000)).toBe('1 ч 30 мин');
+    expect(IDLE_CHOICES.map(([ms]) => ms)).toEqual([5, 15, 30, 60, 120, 240].map((m) => m * 60_000));
+    for (const [ms, label] of IDLE_CHOICES) expect(idleTimeoutLabel(ms)).toBe(label);
+  });
+
   it('настройки авто-режима у профиля: булево и модель принимаются, null — сброс, пустая модель — SCHEMA', () => {
     expect(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'c21', type: 'cmd:profile.update', profile: 'yan', autoModeServer: false, autoModeModel: 'glm-5.3-flash' }).ok).toBe(true);
     expect(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'c22', type: 'cmd:profile.update', profile: 'yan', autoModeModel: null }).ok).toBe(true);
@@ -134,7 +174,7 @@ describe('протокол v1', () => {
   });
 
   it('ack на hello: features — аддитивно (без смены версии); пустой, битый или без поля ack — старый сервер, возможностей нет (07.12)', () => {
-    expect(HELLO_FEATURES).toEqual(['ping', 'delegate-settings']); // возможности только прибавляются
+    expect(HELLO_FEATURES).toEqual(['ping', 'delegate-settings', 'server.settings']); // возможности только прибавляются
     expect(helloAckSchema.parse({ features: ['ping'] })).toEqual({ features: ['ping'] });
     expect(helloFeatures({ features: ['ping'] })).toEqual(['ping']);
     expect(helloFeatures({ features: ['ping', 'из-будущего'] })).toEqual(['ping', 'из-будущего']); // незнакомые не роняют
