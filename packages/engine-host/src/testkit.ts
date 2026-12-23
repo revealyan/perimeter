@@ -27,11 +27,11 @@ export class TestClient {
     });
   }
   /** Послать кадр и дождаться ответа с тем же id (ack или err). */
-  async cmd(frame: Frame): Promise<Frame> {
+  async cmd(frame: Frame, ms = 6000): Promise<Frame> {
     const id = `c${++this.n}`;
     const from = this.frames.length;
     this.ws.send(JSON.stringify({ v: 1, ts: 1, id, ...frame }));
-    await until(`ответ на ${String(frame['type'])}`, () => this.frames.slice(from).some((f) => f['id'] === id));
+    await until(`ответ на ${String(frame['type'])}`, () => this.frames.slice(from).some((f) => f['id'] === id), ms);
     return this.frames.slice(from).find((f) => f['id'] === id)!;
   }
   hello(): Promise<Frame> { return this.cmd({ type: 'cmd:hello', lastSeq: {}, proto: 2 }); }

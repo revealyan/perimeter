@@ -20,9 +20,23 @@ for (const r of report.testResults ?? []) {
 }
 if (slice === 0 || summaryOnly) console.log(`::notice title=итог::тестов ${report.numTotalTests}, упало ${failed.length} (файлов ${report.numFailedTestSuites ?? '?'})`);
 if (summaryOnly) process.exit(0);
+// диффы «Expected/Received» JSON-отчёт не несёт — берём блоки из текстового вывода (default reporter), если он есть
+const blocks = new Map();
+try {
+  const text = readFileSync(file.replace(/\.json$/, '') + '.txt', 'utf8').replace(/\u001b\[[0-9;]*m/g, '');
+  const start = text.search(/Failed Tests \d+/);
+  if (start >= 0) {
+    const body = text.slice(start, text.search(/\nTest Files\s/));
+    const parts = body.split(/\n(?=\s*FAIL\s)/);
+    for (const b of parts) { const m = /FAIL\s+(\S+)/.exec(b); if (m) blocks.set(m[1].replace(/.*[\\/]perimeter[\\/]/, ''), b.replace(/\s+/g, ' ').slice(0, 1400)); }
+  }
+} catch { /* текстового вывода нет */ }
 for (const f of failed.slice(slice * 10, slice * 10 + 10)) {
   const line = /\.(?:ts|tsx|mjs):(\d+):\d+/.exec(f.msg.split('\n').slice(0, 3).join('\n'))?.[1] ?? '';
   const where = line ? `file=${f.file.replace(/.*[\\/]perimeter[\\/]/, '')},line=${line}` : `file=${f.file.replace(/.*[\\/]perimeter[\\/]/, '')}`;
   const msg = f.msg.split('\n').filter((l) => l.trim() !== '').slice(0, 4).join(' ⏎ ').slice(0, 700);
-  console.log(`::error ${where}::${f.title.slice(0, 160)} — ${msg}`);
+  const rel = f.file.replace(/.*[\\/]perimeter[\\/]/, '');
+  const block = blocks.get(rel);
+  const diff = block ? block.slice(block.indexOf(f.title.slice(0, 40)) >= 0 ? block.indexOf(f.title.slice(0, 40)) : 0).slice(0, 1200) : '';
+  console.log(`::error ${where}::${f.title.slice(0, 160)} — ${msg}${diff ? ` ⏎⏎ БЛОК: ${diff}` : ''}`.slice(0, 3900));
 }

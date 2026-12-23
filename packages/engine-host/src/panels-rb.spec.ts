@@ -122,7 +122,8 @@ const exited = (c: { of(type: string): Frame[] }, rbId: string): Frame | undefin
 const stateUrl = (c: { of(type: string): Frame[] }, rbId: string): string | undefined => rb(c, 'event:rb.state', rbId).at(-1)?.['url'] as string | undefined;
 
 async function open(c: TestClient, o: { url?: string; width?: number; height?: number; ackFrames?: boolean } = {}): Promise<string> {
-  const r = await c.cmd({ type: 'cmd:rb.open', width: o.width ?? 640, height: o.height ?? 480, ...(o.url !== undefined ? { url: o.url } : {}), ...(o.ackFrames ? { ackFrames: true } : {}) });
+  // холодный старт Chromium на свежем windows-раннере (профиль, first-run) дольше 6 с по умолчанию
+  const r = await c.cmd({ type: 'cmd:rb.open', width: o.width ?? 640, height: o.height ?? 480, ...(o.url !== undefined ? { url: o.url } : {}), ...(o.ackFrames ? { ackFrames: true } : {}) }, process.platform === 'win32' ? 60_000 : 6000);
   expect(r['ok'], JSON.stringify(r)).toBe(true);
   expect(typeof data(r)['rbId']).toBe('string');
   return String(data(r)['rbId']);

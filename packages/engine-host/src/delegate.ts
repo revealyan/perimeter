@@ -14,7 +14,7 @@
 // Доступ (отличие от беты): по умолчанию включено для всех аккаунтов; выключение — запись профиля delegate: false в
 // data/profiles.json или PERIMETER_DELEGATE=0 в окружении хоста.
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { createSdkMcpServer, DELEGATE_SERVER, type EventDraft, type McpServerConfig } from '@perimeter/engine';
@@ -116,8 +116,12 @@ export async function makeWorktree(git: GitRunner, cwd: string, sid: string): Pr
   try {
     const inside = await git(['rev-parse', '--is-inside-work-tree'], { timeoutMs: 10_000, cwd });
     if (inside.code !== 0 || inside.stdout.trim() !== 'true') return null;
-    const root = (await git(['rev-parse', '--show-toplevel'], { timeoutMs: 10_000, cwd })).stdout.trim();
-    if (root === '') return null;
+    const top = (await git(['rev-parse', '--show-toplevel'], { timeoutMs: 10_000, cwd })).stdout.trim();
+    if (top === '') return null;
+    // каноническая форма: на Windows git печатает диск маленькой буквой (c:/…) и пути в короткой форме (RUNNER~1) —
+    // дальше путь сравнивается с cwd сессии и показывается человеку
+    let root = top;
+    try { root = realpathSync(top); } catch { /* оставляем как есть */ }
     const short = sid.replace(/-/g, '').slice(0, 8);
     const branch = `perimeter/w-${short}`;
     const path = join(root, '.perimeter', 'wt', short);

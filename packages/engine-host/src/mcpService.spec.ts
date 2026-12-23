@@ -163,7 +163,7 @@ describe('cmd:mcp.list / add / remove — аккаунт', () => {
     expect(r.svc.targets(true).find((x) => x.id === 'sub')?.members).toEqual(['sub']);
     // профиль с именем «default» в реестре — сам себе цель, аккаунт службы отдельной целью не становится
     const r2 = await rig({ registry: { profiles: [{ name: 'default' }] }, envs: { default: `CLAUDE_CONFIG_DIR=${join('/tmp', 'x')}` } });
-    expect(r2.svc.resolve(SERVICE_ACCOUNT)?.dir).toBe('/tmp/x');
+    expect(r2.svc.resolve(SERVICE_ACCOUNT)?.dir).toBe(join('/tmp', 'x'));
     expect(r2.svc.targets().map((x) => x.id)).toEqual(['default']);
   });
 });

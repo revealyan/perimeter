@@ -162,8 +162,8 @@ describe('мост на webview (attachPultBridge)', () => {
     const got: unknown[] = [];
     pult.onmessage = (ev) => { got.push(ev.data); };
     pult.postMessage({ id: 1, type: 'perimeter:forward', port: 3000 });
-    await tick();
-    expect(got).toEqual([{ id: 1, type: 'perimeter:forward', ok: false, reason: 'local', message: expect.stringContaining('Этот компьютер') }]);
+    // ответ идёт через MessagePort (асинхронная доставка): на windows-раннере одного тика не хватило — ждём условия
+    await vi.waitFor(() => expect(got).toEqual([{ id: 1, type: 'perimeter:forward', ok: false, reason: 'local', message: expect.stringContaining('Этот компьютер') }]));
     expect(i.forwardPort).not.toHaveBeenCalled();
     // событие onForwards: локальной среде — пустой список (id null)
     emit!([fwd('c-v2', 3000, 3000)]);
