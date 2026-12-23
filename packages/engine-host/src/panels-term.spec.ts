@@ -7,11 +7,11 @@
 // кадры; чужой termId → TERM_NOT_FOUND; сессия без cwd → NO_CWD; устройство без права → UNAUTHORIZED; другое
 // воплощение хаба — detachAll; остановка хоста гасит терминалы.
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import { afterEach, describe, expect, it as itRaw } from 'vitest';
+import { rmTmp, tmpDir } from '../../../test/fs.js';
 import { DeviceRegistry, MemoryDeviceStore, startHub, type HubWithHost } from '@perimeter/hub';
 import { ENVELOPE_VERSION, EventSchema, deviceFingerprint, exportDeviceKey, generateDeviceKey, rightFor, signDeviceNonce, type DeviceInfo } from '@perimeter/protocol';
 import { EngineHost, PanelService, SessionDriver, TerminalManager, type EngineDriver } from './index.js';
@@ -30,7 +30,8 @@ const cleanups: Array<() => Promise<void>> = [];
 const dirs: string[] = [];
 afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  // rmTmp: на Windows папка — cwd снарядов, после taskkill они выходят не сразу
+  for (const d of dirs.splice(0)) await rmTmp(d);
 });
 
 interface Rig {
@@ -46,7 +47,7 @@ interface Rig {
 
 /** Хост с настоящим драйвером: терминалы — pipe-режим с коротким простоем (гашение без подписчиков видно в тесте). */
 async function rig(o: { panels?: PanelService; terminals?: TerminalManager } = {}): Promise<Rig> {
-  const dir = mkdtempSync(join(tmpdir(), 'engine-term-'));
+  const dir = tmpDir('engine-term-');
   dirs.push(dir);
   const proj = join(dir, 'proj');
   mkdirSync(proj);
@@ -112,11 +113,14 @@ async function open(c: TestClient, sid: string): Promise<{ termId: string; mode:
   const d = data(r);
   return { termId: String(d['termId']), mode: String(d['mode']), shell: String(d['shell']), cwd: String(d['cwd']) };
 }
-/** pid снаряда: `echo PID=$$` — число из вывода (pipe-режим: эхо набора делает хост, строки — целые). */
+/** Выражение «свой pid» в команде echo: POSIX-шелл — `$$`; powershell (pipe-режим на Windows) — `$PID` (автоматическая переменная). */
+const PID_EXPR = process.platform === 'win32' ? '$PID' : '$$';
+/** pid снаряда: `echo PID=<выражение>` — число из вывода (pipe-режим: эхо набора делает хост, строки — целые). */
 async function shellPid(c: TestClient, sid: string, termId: string): Promise<number> {
-  await c.cmd({ type: 'cmd:term.input', sessionId: sid, termId, data: 'echo PID=$$\r' });
+  const cmd = `echo PID=${PID_EXPR}`;
+  await c.cmd({ type: 'cmd:term.input', sessionId: sid, termId, data: `${cmd}\r` });
   let m: RegExpExecArray | null = null;
-  await until('PID в выводе', () => (m = /PID=(\d+)/.exec(out(c, termId).replace('echo PID=$$', ''))) !== null);
+  await until('PID в выводе', () => (m = /PID=(\d+)/.exec(out(c, termId).replace(cmd, ''))) !== null);
   return Number(m![1]);
 }
 /** Все права устройства, кроме нужного: устройству без права right — UNAUTHORIZED. */
@@ -169,7 +173,8 @@ describe('терминал хоста: канал панелей через на
     const sid = await newSession(r, a);
     const t = await open(a, sid);
     expect(t).toMatchObject({ mode: 'pipe', cwd: '' });
-    expect(t.shell).toMatch(/sh$/);
+    // снаряд — что даёт resolveShell платформы: POSIX — шелл пользователя (bash/zsh/sh…), Windows — powershell.exe
+    expect(t.shell).toMatch(process.platform === 'win32' ? /^(powershell|pwsh)(\.exe)?$/i : /sh$/);
     // хост получил id соединения клиента — подписчика (hello хаб не передаёт, session.new и term.open — с ним)
     expect(r.seen.cmds.map((x) => [x.type, x.client])).toEqual([['cmd:session.new', expect.stringMatching(/^c\d+$/)], ['cmd:term.open', expect.stringMatching(/^c\d+$/)]]);
     expect(r.seen.cmds[0]!.client).toBe(r.seen.cmds[1]!.client);

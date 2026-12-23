@@ -1,13 +1,13 @@
 // Какой Claude Code дать Agent SDK (claude-cli.ts): порядок источников, Windows (PATHEXT, claude.cmd), ошибки старта.
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { POSIX, rmTmp, tmpDir } from '../../../../test/fs.js';
 import { CLAUDE_NOT_FOUND, findInPath, platformCli, resolveClaudeCli } from './claude-cli.js';
 
 const dirs: string[] = [];
-afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
-const dir = (tag: string) => { const d = mkdtempSync(join(tmpdir(), `pm-cli-${tag}-`)); dirs.push(d); return d; };
+afterEach(async () => { for (const d of dirs.splice(0)) await rmTmp(d); });
+const dir = (tag: string) => { const d = tmpDir(`pm-cli-${tag}-`); dirs.push(d); return d; };
 /** папка со «программами»: файлы по именам (mode по умолчанию 0755) */
 const binDir = (files: Record<string, number | null>, tag = 'bin') => {
   const d = dir(tag);
@@ -39,18 +39,21 @@ const win = { platform: 'win32' as const, arch: 'x64', home: 'C:\\nonexistent' }
 
 describe('platformCli — бинарь платформенного пакета рядом с бандлом, как ищет SDK', () => {
   it('пакет в node_modules выше бандла → путь к бинарю (linux-x64, musl-кандидат); нет пакета → undefined', () => {
-    expect(platformCli(bundleRoot('linux', 'x64', true).from, 'linux', 'x64')).toMatch(/node_modules\/@anthropic-ai\/claude-agent-sdk-linux-x64\/claude$/);
+    // ожидание — точный путь через join: resolve возвращает путь с разделителями системы (на Windows — «\»)
+    const b = bundleRoot('linux', 'x64', true);
+    expect(platformCli(b.from, 'linux', 'x64')).toBe(join(b.root, 'node_modules', '@anthropic-ai', 'claude-agent-sdk-linux-x64', 'claude'));
     const musl = bundleRoot('linux', 'x64', false);
     const pkg = join(musl.root, 'node_modules', '@anthropic-ai', 'claude-agent-sdk-linux-x64-musl');
     mkdirSync(pkg, { recursive: true });
     writeFileSync(join(pkg, 'package.json'), '{}');
     writeFileSync(join(pkg, 'claude'), '');
-    expect(platformCli(musl.from, 'linux', 'x64')).toMatch(/-musl\/claude$/);
+    expect(platformCli(musl.from, 'linux', 'x64')).toBe(join(pkg, 'claude'));
     expect(platformCli(bundleRoot('linux', 'x64', false).from, 'linux', 'x64')).toBeUndefined();
     expect(platformCli(bundleRoot('darwin', 'arm64', true).from, 'linux', 'x64')).toBeUndefined(); // чужая платформа — не наш бинарь
   });
   it('win32 — claude.exe', () => {
-    expect(platformCli(bundleRoot('win32', 'x64', true).from, 'win32', 'x64')).toMatch(/claude-agent-sdk-win32-x64\/claude\.exe$/);
+    const b = bundleRoot('win32', 'x64', true);
+    expect(platformCli(b.from, 'win32', 'x64')).toBe(join(b.root, 'node_modules', '@anthropic-ai', 'claude-agent-sdk-win32-x64', 'claude.exe'));
   });
 });
 
@@ -75,46 +78,9 @@ describe('resolveClaudeCli — путь к Claude Code для pathToClaudeCodeEx
     expect(() => resolveClaudeCli(env({ PERIMETER_CLAUDE_BIN: '/no/such/claude' }), { from, ...linux })).toThrow(/Claude Code не найден.*PERIMETER_CLAUDE_BIN.*\/no\/such\/claude/);
   });
 
-  it('PERIMETER_CLAUDE_BIN — имя команды: ищем в PATH; нет — ошибка с именем', () => {
-    const path = binDir({ cc: 0o755, 'x/other': 0o755 });
-    const { from } = bundleRoot('linux', 'x64', false);
-    expect(resolveClaudeCli(env({ PERIMETER_CLAUDE_BIN: 'cc', PATH: path }), { from, ...linux })).toBe(join(path, 'cc'));
-    expect(() => resolveClaudeCli(env({ PERIMETER_CLAUDE_BIN: 'cc2', PATH: path }), { from, ...linux })).toThrow(/Claude Code не найден.*PERIMETER_CLAUDE_BIN=cc2/);
-  });
-
   it('платформенный пакет рядом с SDK → undefined: SDK найдёт бинарь сам, PATH не смотрим (бета и сервер v2 не меняются)', () => {
     const { from } = bundleRoot('linux', 'x64', true);
     expect(resolveClaudeCli(env({ PATH: binDir({ claude: 0o755 }) }), { from, ...linux })).toBeUndefined();
-  });
-
-  it('пакета нет (бандл v2 в приложении) → claude из PATH: первая папка, где он есть', () => {
-    const { from } = bundleRoot('linux', 'x64', false);
-    const empty = binDir({ 'other-tool': 0o755 }, 'empty');
-    const first = binDir({ claude: 0o755 }, 'first');
-    const second = binDir({ claude: 0o755 }, 'second');
-    expect(resolveClaudeCli(env({ PATH: `${empty}:${first}:${second}` }), { from, ...linux })).toBe(join(first, 'claude'));
-    expect(resolveClaudeCli(env({ PATH: `${empty}:${second}` }), { from, ...linux })).toBe(join(second, 'claude'));
-    // пустые элементы PATH пропускаются, папка с именем claude — не программа
-    const folder = binDir({}, 'folder');
-    mkdirSync(join(folder, 'claude'));
-    expect(resolveClaudeCli(env({ PATH: `::${folder}:${first}` }), { from, ...linux })).toBe(join(first, 'claude'));
-  });
-
-  it('неисполняемый файл в PATH пропускаем (spawn дал бы EACCES)', () => {
-    const { from } = bundleRoot('linux', 'x64', false);
-    const broken = binDir({ claude: 0o644 }, 'broken');
-    const good = binDir({ claude: 0o755 }, 'good');
-    expect(resolveClaudeCli(env({ PATH: `${broken}:${good}` }), { from, ...linux })).toBe(join(good, 'claude'));
-    expect(() => resolveClaudeCli(env({ PATH: broken }), { from, ...linux })).toThrow(CLAUDE_NOT_FOUND);
-  });
-
-  it('нативный установщик: claude нет в PATH — берём из ~/.local/bin', () => {
-    const { from } = bundleRoot('linux', 'x64', false);
-    const home = dir('home');
-    binDirAt(join(home, '.local', 'bin'), { claude: 0o755 });
-    const inPath = binDir({ claude: 0o755 }, 'inpath');
-    expect(resolveClaudeCli(env({ PATH: '' }), { from, ...linux, home })).toBe(join(home, '.local', 'bin', 'claude'));
-    expect(resolveClaudeCli(env({ PATH: inPath }), { from, ...linux, home })).toBe(join(inPath, 'claude')); // PATH раньше
   });
 
   it('нигде нет → понятная ошибка старта сессии', () => {
@@ -146,6 +112,48 @@ describe('resolveClaudeCli — путь к Claude Code для pathToClaudeCodeEx
     const path = binDir({ 'claude.exe': null }, 'path');
     expect(resolveClaudeCli(env({ PATH: path }), { from: withPkg.from, ...win })).toBeUndefined();
     expect(resolveClaudeCli(env({ PATH: path }), { from: bundleRoot('win32', 'x64', false).from, ...win })).toBe(join(path, 'claude.exe'));
+  });
+});
+
+// Только POSIX: ветка «linux» гоняется на настоящей файловой системе, а абсолютный путь на Windows содержит «C:» — делимиттер
+// POSIX «:» резал бы его («C», «\Users\…»), исполняемость через X_OK — тоже POSIX-вещь. Продукт на Windows эту ветку не идёт
+// (platform = process.platform), win32-ветка проверена выше.
+describe.skipIf(!POSIX)('resolveClaudeCli / findInPath — POSIX: PATH через «:», исполняемость по X_OK', () => {
+  it('PERIMETER_CLAUDE_BIN — имя команды: ищем в PATH; нет — ошибка с именем', () => {
+    const path = binDir({ cc: 0o755, 'x/other': 0o755 });
+    const { from } = bundleRoot('linux', 'x64', false);
+    expect(resolveClaudeCli(env({ PERIMETER_CLAUDE_BIN: 'cc', PATH: path }), { from, ...linux })).toBe(join(path, 'cc'));
+    expect(() => resolveClaudeCli(env({ PERIMETER_CLAUDE_BIN: 'cc2', PATH: path }), { from, ...linux })).toThrow(/Claude Code не найден.*PERIMETER_CLAUDE_BIN=cc2/);
+  });
+
+  it('пакета нет (бандл v2 в приложении) → claude из PATH: первая папка, где он есть', () => {
+    const { from } = bundleRoot('linux', 'x64', false);
+    const empty = binDir({ 'other-tool': 0o755 }, 'empty');
+    const first = binDir({ claude: 0o755 }, 'first');
+    const second = binDir({ claude: 0o755 }, 'second');
+    expect(resolveClaudeCli(env({ PATH: `${empty}:${first}:${second}` }), { from, ...linux })).toBe(join(first, 'claude'));
+    expect(resolveClaudeCli(env({ PATH: `${empty}:${second}` }), { from, ...linux })).toBe(join(second, 'claude'));
+    // пустые элементы PATH пропускаются, папка с именем claude — не программа
+    const folder = binDir({}, 'folder');
+    mkdirSync(join(folder, 'claude'));
+    expect(resolveClaudeCli(env({ PATH: `::${folder}:${first}` }), { from, ...linux })).toBe(join(first, 'claude'));
+  });
+
+  it('неисполняемый файл в PATH пропускаем (spawn дал бы EACCES)', () => {
+    const { from } = bundleRoot('linux', 'x64', false);
+    const broken = binDir({ claude: 0o644 }, 'broken');
+    const good = binDir({ claude: 0o755 }, 'good');
+    expect(resolveClaudeCli(env({ PATH: `${broken}:${good}` }), { from, ...linux })).toBe(join(good, 'claude'));
+    expect(() => resolveClaudeCli(env({ PATH: broken }), { from, ...linux })).toThrow(CLAUDE_NOT_FOUND);
+  });
+
+  it('нативный установщик: claude нет в PATH — берём из ~/.local/bin', () => {
+    const { from } = bundleRoot('linux', 'x64', false);
+    const home = dir('home');
+    binDirAt(join(home, '.local', 'bin'), { claude: 0o755 });
+    const inPath = binDir({ claude: 0o755 }, 'inpath');
+    expect(resolveClaudeCli(env({ PATH: '' }), { from, ...linux, home })).toBe(join(home, '.local', 'bin', 'claude'));
+    expect(resolveClaudeCli(env({ PATH: inPath }), { from, ...linux, home })).toBe(join(inPath, 'claude')); // PATH раньше
   });
 
   it('findInPath — та же находка для другого имени (PERIMETER_CLAUDE_BIN=name)', () => {

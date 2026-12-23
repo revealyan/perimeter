@@ -3,8 +3,9 @@
 // (prepare-pack ставит с --ignore-scripts --omit=optional: готовые сборки darwin/win32 едут в пакете), node-addon-api —
 // в замыкании без пометки optional; бандл приложения содержит ленивый импорт node-pty (external) и host.panel.
 import { readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { appDeps, buildV2App, NODE_PTY } from '../../../deploy/v2/build.mjs';
 
@@ -13,10 +14,11 @@ interface BuildServerModule {
   lockEntry(lock: unknown, name: string): Record<string, unknown> | undefined;
   serverDeps(lock: unknown, names: string[]): { optionalDependencies: Record<string, string>; packages: Record<string, Record<string, unknown>> };
 }
-const m = (await import(pathToFileURL(new URL('../../../packages/supervisor/scripts/build-server.mjs', import.meta.url).pathname).href)) as BuildServerModule;
+// URL файла — как есть: .pathname у file:///D:/… даёт «/D:/…», и pathToFileURL от него собирал бы D:\D:\… (Cannot find module на windows-latest)
+const m = (await import(new URL('../../../packages/supervisor/scripts/build-server.mjs', import.meta.url).href)) as BuildServerModule;
 const { lockEntry, serverDeps } = m;
 
-const repo = new URL('../../..', import.meta.url).pathname;
+const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const rootLock = JSON.parse(readFileSync(join(repo, 'package-lock.json'), 'utf8')) as { packages: Record<string, Record<string, unknown>> };
 
 describe('сборка v2: зависимости с терминалом', () => {
@@ -46,7 +48,8 @@ describe('сборка v2: зависимости с терминалом', () =
   });
 
   it('buildV2App: lock приложения — node-pty в dependencies корня, пакеты в замыкании; host.mjs — node-pty external (ленивый импорт) и запись host.panel; hub.mjs — режим адаптера беты', async () => {
-    const out = join(process.env['TMPDIR'] && process.env['TMPDIR'] !== '' ? process.env['TMPDIR'] : '/tmp', `pm-build-v2-${process.pid}-test`);
+    // временная папка системы (TMPDIR уважается и os.tmpdir): «/tmp» на Windows — корень диска D:\tmp
+    const out = join(tmpdir(), `pm-build-v2-${process.pid}-test`);
     const { dir } = await buildV2App({ outRoot: out, version: '2.0.0-test' });
     try {
     const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { dependencies: Record<string, string>; optionalDependencies?: unknown };

@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { WebSocket } from 'ws';
 import { afterEach, describe, expect, it as itRaw } from 'vitest';
 import { DeviceRegistry, MemoryDeviceStore, startHub, type HubWithHost } from '@perimeter/hub';
@@ -23,6 +23,9 @@ import { fakeQuery, newIo, TestClient, until } from './testkit.js';
 
 type Frame = Record<string, unknown>;
 const it = (name: string, fn: () => Promise<void>) => itRaw(name, fn, 90_000);
+/** Проверки «процессы умерли» — по /proc (<pid>/status: PPid, cmdline): есть только в Linux. */
+const LINUX = process.platform === 'linux';
+const itLinux = (name: string, fn: () => Promise<void>) => itRaw.skipIf(!LINUX)(name, fn, 90_000);
 const ORIGIN = 'https://perimeter.example';
 const VIA = { Origin: ORIGIN, 'X-Perimeter-Via': 'caddy' };
 const data = (f: Frame): Record<string, unknown> => (f['data'] as Record<string, unknown>) ?? {};
@@ -53,7 +56,9 @@ function ownProfiles(): string[] {
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
-  // чистота: после каждого теста ни Xvfb, ни Chromium от этого процесса, ни их временных профилей (иначе — убить и упасть)
+  // чистота: после каждого теста ни Xvfb, ни Chromium от этого процесса, ни их временных профилей (иначе — убить и упасть);
+  // смотрим по /proc — только Linux (на Windows readdirSync('/proc') даёт D:\proc → ENOENT и ронял каждый тест файла)
+  if (!LINUX) return;
   await sleep(50);
   const left = childrenWith('Xvfb').concat(childrenWith('--remote-debugging-port='));
   const profiles = ownProfiles();
@@ -293,7 +298,7 @@ describe.skipIf(!realUsable)(`настоящий Chromium${xvfb ? ' под Xvfb'
     await until('exit обоим', () => exited(a, rbId) !== undefined && exited(b, rbId) !== undefined, 10_000);
   });
 
-  it('close → event:rb.exit, Chromium и Xvfb умерли, временный профиль убран (последняя вкладка гасит браузер); rb.list пуст; после — RB_NOT_FOUND', async () => {
+  itLinux('close → event:rb.exit, Chromium и Xvfb умерли, временный профиль убран (последняя вкладка гасит браузер); rb.list пуст; после — RB_NOT_FOUND', async () => {
     const r = await rig({ rbrowser: realLauncher() });
     const hub = await hubFor(r);
     const a = await client(hub);
@@ -304,7 +309,7 @@ describe.skipIf(!realUsable)(`настоящий Chromium${xvfb ? ' под Xvfb'
     const profile = ownProfiles()[0];
     expect(chrome.length).toBeGreaterThan(0);
     if (xvfb) expect(screens).toHaveLength(1);
-    expect(profile).toMatch(/\/cc-rb-/);
+    expect(basename(profile!)).toMatch(/^cc-rb-/); // имя профиля — без пути: разделители зависят от системы
     expect(ownProfiles()).toEqual([profile]);
     expect((await a.cmd({ type: 'cmd:rb.close', rbId })).ok).toBe(true);
     await until('rb.exit', () => exited(a, rbId) !== undefined, 10_000);
@@ -365,7 +370,7 @@ describe.skipIf(!realUsable)(`настоящий Chromium${xvfb ? ' под Xvfb'
     expect(old.of('event:rb.exit')[0]).toMatchObject({ seq: 0, rbId });
   });
 
-  it('остановка хоста гасит браузер и Xvfb (stopAll ждёт выхода), временный профиль убран', async () => {
+  itLinux('остановка хоста гасит браузер и Xvfb (stopAll ждёт выхода), временный профиль убран', async () => {
     const r = await rig({ rbrowser: realLauncher() });
     const hub = await hubFor(r);
     const a = await client(hub);
@@ -375,7 +380,7 @@ describe.skipIf(!realUsable)(`настоящий Chromium${xvfb ? ' под Xvfb'
     const screens = childrenWith('Xvfb');
     const profile = ownProfiles()[0];
     expect(chrome.length).toBeGreaterThan(0);
-    expect(profile).toMatch(/\/cc-rb-/);
+    expect(basename(profile!)).toMatch(/^cc-rb-/);
     await r.host.close();
     expect(chrome.every((p) => !alive(p))).toBe(true);
     expect(screens.every((p) => !alive(p))).toBe(true);

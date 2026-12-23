@@ -1,10 +1,11 @@
 // Хранилище настроек хоста «сколько живут сессии» (22.12): data/server.json — умолчания из env службы, файл важнее,
 // 0600 и атомарно, битый — умолчание и строка в журнал; форма файла (idleMs…) ↔ форма провода (idleTimeoutMs + warm*);
 // правка вне диапазона — RangeError и ничего не меняется.
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { expectMode } from '../../../test/fs.js';
 import { HostServerSettingsStore, MemoryServerSettingsStore, applyWire, hostSettingsFromEnv, normalizeHostSettings, toWire, type HostServerSettings } from './serverSettings.js';
 
 const dirs: string[] = [];
@@ -40,7 +41,7 @@ describe('HostServerSettingsStore: data/server.json', () => {
     expect(existsSync(file)).toBe(false);
     expect(s.set({ idleTimeoutMs: 2 * 60 * 60_000, warmHeavyMb: 128 })).toEqual({ ...base, idleMs: 7_200_000, warmHeavyMb: 128 });
     expect(existsSync(file)).toBe(true);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expectMode(file, 0o600);
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ idleMs: 7_200_000, warmIdleMs: 600_000, warmMinFreeMb: 300, warmHeavyMb: 128 });
     expect(s.set({})).toEqual({ ...base, idleMs: 7_200_000, warmHeavyMb: 128 });
     expect(() => s.set({ warmMinFreeMb: -1 })).toThrow(RangeError);
@@ -68,7 +69,7 @@ describe('HostServerSettingsStore: data/server.json', () => {
     // файл с другими правами — после set 0600
     writeFileSync(file, '{}', { mode: 0o644 });
     new HostServerSettingsStore(file, base, log).set({ idleTimeoutMs: 1 });
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expectMode(file, 0o600); // файл с другими правами — после set 0600
   });
 
   it('в памяти (стенд, тесты): без файла, как хранилище', () => {

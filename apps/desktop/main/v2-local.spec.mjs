@@ -56,9 +56,10 @@ describe('v2 локально: порты', () => {
 
 describe('v2 локально: что и с чем запускать', () => {
   it('готовые — бандлы из <resources>/v2; dev — исходники репозитория через tsx', () => {
+    // ожидания через join: продукт собирает пути join'ом (на Windows разделитель «\»)
     const shipped = v2Commands({ dist: 'packaged', resourcesDir: '/res', repoRoot: '/repo' });
-    expect(shipped).toEqual({ host: { args: ['/res/v2/host.mjs'], cwd: '/res/v2' }, hub: { args: ['/res/v2/hub.mjs'], cwd: '/res/v2' } });
-    expect(v2Commands({ dist: 'npm', resourcesDir: '/npm', repoRoot: '/repo' }).host.args).toEqual(['/npm/v2/host.mjs']);
+    expect(shipped).toEqual({ host: { args: [join('/res', 'v2', 'host.mjs')], cwd: join('/res', 'v2') }, hub: { args: [join('/res', 'v2', 'hub.mjs')], cwd: join('/res', 'v2') } });
+    expect(v2Commands({ dist: 'npm', resourcesDir: '/npm', repoRoot: '/repo' }).host.args).toEqual([join('/npm', 'v2', 'host.mjs')]);
     const dev = v2Commands({ dist: 'dev', resourcesDir: '/res', repoRoot: '/repo' });
     expect(dev).toEqual({
       host: { args: ['--import', 'tsx', 'packages/engine-host/scripts/host-main.ts'], cwd: '/repo' },
@@ -67,30 +68,36 @@ describe('v2 локально: что и с чем запускать', () => {
   });
 
   it('childPath: недостающие папки — в конец, в порядке списка; имеющиеся не дублируются', () => {
-    const all = '/opt/homebrew/bin:/usr/local/bin:/home/u/.local/bin:/home/u/.npm-global/bin';
-    expect(childPath({ PATH: '/usr/bin:/bin' }, '/home/u')).toBe(`/usr/bin:/bin:${all}`);
-    expect(childPath({ PATH: '/usr/bin:/opt/homebrew/bin:/home/u/.local/bin' }, '/home/u')).toBe('/usr/bin:/opt/homebrew/bin:/home/u/.local/bin:/usr/local/bin:/home/u/.npm-global/bin');
-    expect(childPath({}, '/home/u')).toBe(all);
+    // платформа задана явно (как в win32-строке ниже): правило POSIX проверяется на любой системе; папки пользователя
+    // продукт собирает join'ом — на Windows это «\home\u\.local\bin», поэтому и в ожидании join, а не литерал
+    const home = '/home/u';
+    const extra = ['/opt/homebrew/bin', '/usr/local/bin', join(home, '.local', 'bin'), join(home, '.npm-global', 'bin')];
+    const all = extra.join(':');
+    expect(childPath({ PATH: '/usr/bin:/bin' }, home, 'linux')).toBe(`/usr/bin:/bin:${all}`);
+    // в PATH уже есть homebrew и ~/.local/bin — дописываются только недостающие, в порядке списка
+    expect(childPath({ PATH: ['/usr/bin', extra[0], extra[2]].join(':') }, home, 'linux')).toBe(['/usr/bin', extra[0], extra[2], extra[1], extra[3]].join(':'));
+    expect(childPath({}, home, 'linux')).toBe(all);
     expect(childPath({ PATH: '/usr/bin' }, '/home/u', 'win32')).toBe(['/usr/bin', join('/home/u', '.local', 'bin')].join(';'));
   });
 
   it('окружение packaged: переменные v2, PATH обогащён, без dev-режима и без PERIMETER_CLI_PATH (наследованные — гасим)', () => {
     const env = v2Env({
       baseEnv: { PATH: '/usr/bin', HOME: '/home/u', PERIMETER_DEV_ORIGINS: '1', PERIMETER_CLI_PATH: '/from-shell', PERIMETER_CLAUDE_BIN: 'claude' },
-      home: '/home/u', dataDir: '/data', hostPort: 8791, hubPort: 8792, version: '0.3.34',
+      home: '/home/u', dataDir: '/data', hostPort: 8791, hubPort: 8792, version: '0.3.34', platform: 'linux',
     });
     expect(env).toMatchObject({
       HOME: '/home/u',
-      PATH: '/usr/bin:/opt/homebrew/bin:/usr/local/bin:/home/u/.local/bin:/home/u/.npm-global/bin',
+      // PATH: платформа POSIX задана явно (делимиттер «:», все четыре папки); пути продукт собирает join'ом — так же в ожидании
+      PATH: ['/usr/bin', '/opt/homebrew/bin', '/usr/local/bin', join('/home/u', '.local', 'bin'), join('/home/u', '.npm-global', 'bin')].join(':'),
       PERIMETER_CLAUDE_BIN: 'claude',
       PERIMETER_DATA: '/data',
       PERIMETER_HOST_PORT: '8791',
       PERIMETER_HUB_PORT: '8792',
       PERIMETER_HOST_URL: 'ws://127.0.0.1:8791',
-      PERIMETER_HOST_TOKEN_FILE: '/data/host-token',
-      PERIMETER_PROFILES_FILE: '/data/profiles.json',
-      PERIMETER_PROFILES_DIR: '/data/profiles',
-      PERIMETER_MODELS_FILE: '/data/models.json',
+      PERIMETER_HOST_TOKEN_FILE: join('/data', 'host-token'),
+      PERIMETER_PROFILES_FILE: join('/data', 'profiles.json'),
+      PERIMETER_PROFILES_DIR: join('/data', 'profiles'),
+      PERIMETER_MODELS_FILE: join('/data', 'models.json'),
       // хранилище проектов этого компьютера — как у локальной беты (~/perimeter-projects)
       PERIMETER_PROJECTS_ROOT: join('/home/u', 'perimeter-projects'),
       PERIMETER_VERSION: '0.3.34',

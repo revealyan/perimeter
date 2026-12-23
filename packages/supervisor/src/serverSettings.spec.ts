@@ -1,10 +1,11 @@
 // Настройки сервера «сколько живут сессии» (22.12): хранилище server-settings.json (0600, атомарно, файл важнее env) и
 // SessionManager.setIdleTimeout на ходу — таймеры спокойных сессий пересчитываются от момента простоя (укоротили —
 // перестоявшая гасится сразу; удлинили — ждёт; 0 — выключено), занятых не касается.
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expectMode } from '../../../test/fs.js';
 import { SessionManager, type SessionCreateOptions } from './session/manager.js';
 import type { EngineHooks } from './session/engine.js';
 import type { SdkMsg, SdkUserInput } from './session/types.js';
@@ -58,14 +59,14 @@ describe('ServerSettingsStore: файл важнее env, 0600, атомарно
     expect(existsSync(file)).toBe(false); // до первой правки файла нет: умолчание — env
     s.set({ idleTimeoutMs: 2 * 60 * 60_000 });
     expect(existsSync(file)).toBe(true);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expectMode(file, 0o600);
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ idleTimeoutMs: 7_200_000 });
     expect(new ServerSettingsStore(file, { idleTimeoutMs: 0 }, () => undefined).get()).toEqual({ idleTimeoutMs: 7_200_000 });
     // уже существующий файл с другими правами — chmod 0600 после rename
     const other = join(dir, 'other.json');
     writeFileSync(other, '{}', { mode: 0o644 });
     new ServerSettingsStore(other, { idleTimeoutMs: 0 }, () => undefined).set({ idleTimeoutMs: 1000 });
-    expect(statSync(other).mode & 0o777).toBe(0o600);
+    expectMode(other, 0o600); // chmod 0600 после rename
   });
 
   it('диапазон: 0…24 ч целыми мс; иначе RangeError', () => {

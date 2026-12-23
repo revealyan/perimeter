@@ -1,11 +1,12 @@
 // Команды аккаунтов в сервисе хоста (ЭП-3): без сокетов — реестр и env-файлы во временной папке, вход и проверка токена —
 // поддельный Claude Code (scripts/fake-claude.mjs), мост к драйверу — заглушка (сессии, остановка, лимит, кадры клиентам).
 // Формы ответов и коды — беты (wss.ts): старое окно уровня 1 работает без переделок. На сокетах — profile-driver.spec.ts.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it as itRaw } from 'vitest';
+import { expectMode } from '../../../test/fs.js';
 
 // вход и проверка токена — поддельный Claude Code процессом, фоновые обновления моделей — таймеры: запас против медленного CI
 const it = (name: string, fn: () => Promise<void> | void) => itRaw(name, fn, 15_000);
@@ -46,7 +47,6 @@ interface Rig {
   call: (f: Record<string, unknown>) => Promise<{ ok: boolean; data?: unknown; code?: string; message?: string }>;
   lastProfiles: () => ProfileInfoFrame[];
 }
-const mode = (p: string): number => statSync(p).mode & 0o777;
 
 async function rig(o: { registry?: unknown; envs?: Record<string, string>; fetcher?: boolean; usage?: boolean } = {}): Promise<Rig> {
   const dir = mkdtempSync(join(tmpdir(), 'pm-svc-')); dirs.push(dir);
@@ -109,7 +109,7 @@ describe('cmd:profile.add — аккаунт на ключе по шаблону
     expect(JSON.parse(raw)).toEqual({ profiles: [{ name: 'zai', description: 'z.ai GLM · кодинг-план', model: 'glm-5.3', ultracode: false, models: [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }], modelsAt: expect.any(Number), modelsFrom: 'provider' }] });
     expect(info(r, 'zai')?.modelsSource).toBe('auto');
     const envFile = r.store.envFile('zai');
-    expect(mode(envFile)).toBe(0o600);
+    expectMode(envFile, 0o600);
     expect(parseEnvFile(readFileSync(envFile, 'utf8'))).toEqual({ ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'zai-secret-key-ABCD' });
     expect(r.lastProfiles().map((x) => x.name)).toEqual(['zai']);
     expect(JSON.stringify(r.frames)).not.toContain('zai-secret-key');

@@ -18,6 +18,7 @@
     "apps/*/scripts/**/*.mts",
     "packages/hub/scripts/**/*.ts",
     "packages/engine-host/scripts/**/*.ts",
+    "test/**/*.ts",
     "vitest.config.ts"
   ]
 }

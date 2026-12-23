@@ -2,10 +2,11 @@
 // server.settings; cmd:server.settings → ack { settings }; .set — сразу к таймерам простоя (спокойная сессия гасится,
 // сообщение будит) и в файл (переживает рестарт supervisor'а: новый процесс с другим умолчанием из env читает файл);
 // диапазон 0…24 ч — иначе SCHEMA; 0 — никогда.
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { expectMode } from '../../../test/fs.js';
 import WebSocket from 'ws';
 import { PROTOCOL_VERSION, type Frame } from '@perimeter/protocol';
 import { SessionManager, type SessionCreateOptions } from './session/manager.js';
@@ -182,7 +183,7 @@ describe('cmd:server.settings на настоящих сокетах', () => {
     await s1.stop();
     running.pop();
     expect(existsSync(file)).toBe(true);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expectMode(file, 0o600);
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ idleTimeoutMs: 7_200_000 });
     // рестарт: умолчание из env другое (5 мин) — но файл важнее: hello и get дают 2 ч, менеджер работает с ним
     const m2 = new SessionManager(5 * 60_000);

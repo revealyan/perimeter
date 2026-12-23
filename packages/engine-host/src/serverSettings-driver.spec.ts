@@ -6,11 +6,12 @@
 // возможность server.settings, смена шлётся записью host.settings (новое рукопожатие видит свежее); чтение — право read,
 // правка — admin (устройству с read — UNAUTHORIZED, соединение живёт).
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import { afterEach, describe, expect, it as itRaw } from 'vitest';
+import { expectMode } from '../../../test/fs.js';
 import { ENVELOPE_VERSION, deviceFingerprint, exportDeviceKey, generateDeviceKey, signDeviceNonce } from '@perimeter/protocol';
 import { startHub, DeviceRegistry, MemoryDeviceStore, type HubWithHost } from '@perimeter/hub';
 import { HostServerSettingsStore, startEngineHost, type EngineHost, type SessionDriver, type SessionDriverOptions } from './index.js';
@@ -103,7 +104,7 @@ describe('«Сколько живут сессии»: cmd:server.settings в х�
     expect(settingsOf(s)).toEqual({ idleTimeoutMs: 0, warmIdleMs: 300_000, warmMinFreeMb: 300, warmHeavyMb: 0 });
     expect(settingsOf(await one.cmd({ type: 'cmd:server.settings.set', warmHeavyMb: 500 }))).toEqual({ idleTimeoutMs: 0, warmIdleMs: 300_000, warmMinFreeMb: 300, warmHeavyMb: 500 });
     expect(existsSync(r.file)).toBe(true);
-    expect(statSync(r.file).mode & 0o777).toBe(0o600);
+    expectMode(r.file, 0o600);
     expect(JSON.parse(readFileSync(r.file, 'utf8'))).toEqual({ idleMs: 0, warmIdleMs: 300_000, warmMinFreeMb: 300, warmHeavyMb: 500 });
     // пустая правка ничего не меняет
     expect(settingsOf(await two.cmd({ type: 'cmd:server.settings.set' }))).toEqual({ idleTimeoutMs: 0, warmIdleMs: 300_000, warmMinFreeMb: 300, warmHeavyMb: 500 });

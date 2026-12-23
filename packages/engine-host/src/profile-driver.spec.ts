@@ -5,10 +5,10 @@
 // настоящем Claude Code через подставной шлюз (если CLI есть на машине), PROFILE_IN_USE у аккаунта с сессией.
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { dirname, basename, join } from 'node:path';
 import { afterEach, describe, expect, it as itRaw } from 'vitest';
+import { expectMode, rmTmp, tmpDir } from '../../../test/fs.js';
 import { startHub, AccountStore, type HubWithHost } from '@perimeter/hub';
 import { platformCli, fetchSupportedModels, type SdkSessionOptions } from '@perimeter/engine';
 import type { HostBroadcastEvent, ProfileInfoFrame } from '@perimeter/protocol';
@@ -34,10 +34,9 @@ interface Rig {
   tabs: Array<{ sub: { send: (raw: string, kind: 'frame' | 'state' | 'exit') => void }; closed: boolean }>;
   baseEnv: Record<string, string>;
 }
-const mode = (p: string): number => statSync(p).mode & 0o777;
 
 async function rig(o: { registry?: unknown; sharedSettings?: Record<string, unknown>; noAccounts?: boolean } = {}): Promise<Rig> {
-  const dir = mkdtempSync(join(tmpdir(), 'engine-profiles-'));
+  const dir = tmpDir('engine-profiles-');
   const data = join(dir, 'data');
   const shared = join(dir, 'shared');
   mkdirSync(data, { recursive: true });
@@ -64,7 +63,7 @@ async function rig(o: { registry?: unknown; sharedSettings?: Record<string, unkn
     modelsFetcher: async () => ({ models: [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }], from: 'provider' as const }),
   });
   const started = await startEngineHost({ port: 0, token, driver: { factory: make(false), resumeFactory: make(true), profiles, ...(o.noAccounts ? {} : { accounts: svc }) } });
-  cleanups.push(async () => { try { await started.host.close(); } catch { /* уже остановлен */ } rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  cleanups.push(async () => { try { await started.host.close(); } catch { /* уже остановлен */ } await rmTmp(dir); });
   return { dir, data, shared, file: profilesFile, token, ...started, made, ios, profilesFile, store, svc, tabs, baseEnv };
 }
 
@@ -96,7 +95,7 @@ describe('аккаунты: команды через хаб (уровень 2 �
     expect(res['ok'], JSON.stringify(res)).toBe(true);
     expect((res['data'] as { profile: ProfileInfoFrame }).profile).toMatchObject({ name: 'zai', displayName: 'z.ai · GLM', model: 'glm-5.3', models: [{ id: 'glm-5.3[1m]' }], modelsSource: 'manual', ultracode: false, nativeAgents: false, keyHint: '…ABCD', gatewayHost: 'api.z.ai', usageSource: 'zai' });
     expect(JSON.stringify(c.frames)).not.toContain('zai-secret-key');
-    expect(mode(r.store.envFile('zai'))).toBe(0o600);
+    expectMode(r.store.envFile('zai'), 0o600);
     expect(readFileSync(r.file, 'utf8')).not.toContain('zai-secret-key');
     expect(r.driver.features).toContain(ACCOUNTS_FEATURE);
     // event:profiles — и пульту уровня 2, и старому окну уровня 1
@@ -269,7 +268,11 @@ describe('вход в подписку через хаб', () => {
     // сессия под новым аккаунтом — своя папка Claude Code (CLAUDE_CONFIG_DIR из env-файла)
     expect((await c.cmd({ type: 'cmd:session.new', cwd: r.dir, profile: 'alex', model: 'claude-fake' }))['ok']).toBe(true);
     await until('фабрика', () => r.made.length === 1);
-    expect(r.made[0]!.opts['env']?.['CLAUDE_CONFIG_DIR']).toMatch(/\/accounts\/acc-[a-z0-9]+\/\.claude$/);
+    // <данные>/accounts/acc-…/.claude — по частям пути (на Windows разделители — «\»)
+    const cfgDir = String(r.made[0]!.opts['env']?.['CLAUDE_CONFIG_DIR']);
+    expect(dirname(dirname(cfgDir))).toBe(join(r.data, 'accounts'));
+    expect(basename(dirname(cfgDir))).toMatch(/^acc-[a-z0-9]+$/);
+    expect(basename(cfgDir)).toBe('.claude');
     expect(r.made[0]!.opts['env']?.['ANTHROPIC_API_KEY']).toBeUndefined();
     // выпуск токена подписки: ссылка — окну, токен один раз
     const tok = await c.cmd({ type: 'cmd:profile.token.start' });

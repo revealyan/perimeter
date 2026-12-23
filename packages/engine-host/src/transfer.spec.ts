@@ -5,10 +5,11 @@
 // Семантика и коды — бета (supervisor/src/wss.ts).
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it as itRaw } from 'vitest';
+import { expectMode } from '../../../test/fs.js';
 import { ProjectStore, startHub, type HubWithHost } from '@perimeter/hub';
 import { TRANSFER_CHUNK_MAX, type SessionSummaryWithQueueV2 } from '@perimeter/protocol';
 import { transcriptPath, type SdkMsg } from '@perimeter/engine';
@@ -131,6 +132,9 @@ const git = (cwd: string, ...args: string[]): string => execFileSync('git', ['-C
 function gitRepo(path: string, content = 'один\nдва\nтри\n'): string {
   mkdirSync(path, { recursive: true });
   execFileSync('git', ['init', '-q', '-b', 'main', path], { env: GIT_ENV });
+  // концы строк — как в файлах (LF): на windows-раннере git стоит с core.autocrlf=true, и reset/apply писали бы в рабочую
+  // папку CRLF (репозиторий теста объявляет LF и для своих команд, и для git apply продукта)
+  git(path, 'config', 'core.autocrlf', 'false');
   writeFileSync(join(path, 'a.txt'), content);
   git(path, 'add', '.');
   git(path, 'commit', '-q', '-m', 'init');
@@ -251,8 +255,8 @@ describe('перенос сессий: экспорт — v1 одним кадр
     expect(d.headCommit).toBeNull();
     expect(d.patch).toBeUndefined();
     expect(d.meta).toMatchObject({ claudeSessionId: 'claude-chunks', cwd: r.proj, archived: true, movedTo: 'VPS' });
-    expect(statSync(join(r.transfers, `${d.handle}.jsonl`)).mode & 0o777).toBe(0o600);
-    expect(statSync(r.transfers).mode & 0o777).toBe(0o700);
+    expectMode(join(r.transfers, `${d.handle}.jsonl`), 0o600);
+    expectMode(r.transfers, 0o700);
     // читаем кусками по 100 КБ (меньше chunkMax) с offset, пока не eof
     const got: Buffer[] = [];
     let offset = 0;
@@ -359,7 +363,7 @@ describe('перенос сессий: импорт — v1 одним кадро
     await until('created дошёл уровню 1', () => c.of('event:session.created').some((f) => (f['session'] as { id: string }).id === id));
     const file = transcriptPath(r.cfg, r.proj, 'claude-in-1');
     expect(existsSync(file)).toBe(true);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expectMode(file, 0o600);
     const records = recordsOf(file);
     expect(records.length).toBe(2400);
     expect(records.every((x) => x['cwd'] === r.proj)).toBe(true);
@@ -488,7 +492,7 @@ describe('перенос сессий: импорт — v1 одним кадро
     const half = bytes.subarray(0, 1000);
     const chunk = await c.cmd({ type: 'cmd:session.import.chunk', handle, data: half.toString('base64') });
     expect(chunk['data']).toEqual({ received: 1000 });
-    expect(statSync(join(r.transfers, `${handle}.part`)).mode & 0o777).toBe(0o600);
+    expectMode(join(r.transfers, `${handle}.part`), 0o600);
     expect((await c.cmd({ type: 'cmd:session.import.chunk', handle, data: 'не base64 !!' }))['code']).toBe('SCHEMA');
     const tooBig = await c.cmd({ type: 'cmd:session.import.chunk', handle, data: Buffer.alloc(TRANSFER_CHUNK_MAX + 1, 1).toString('base64') });
     expect(tooBig['code']).toBe('BAD_REQUEST'); // base64 четвёрками — схема пускает ещё байт, режет хост

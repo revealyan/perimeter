@@ -6,6 +6,8 @@
 import { renderToString } from 'react-dom/server';
 import type { ReactNode } from 'react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+// исходники читаем с CRLF → LF: checkout на windows-раннере (autocrlf) даёт \r\n, а ищем многострочные фрагменты
+import { readText } from '../../../../../test/fs.js';
 
 const mem = new Map<string, string>([['perimeter:dev-connections', '[]']]);
 const w = { perimeterIPC: undefined as unknown };
@@ -93,7 +95,6 @@ describe('пульт v2 для сервера беты с «новым инте�
 describe('настройка «Интерфейс: старый | новый» на странице сервера беты', () => {
   it('только с мостом к хабу и только у сервера беты: старый по умолчанию; выбор — подключения (setBetaUi); stdio — «новый» выключен с подсказкой', async () => {
     const { BetaUiPicker } = await import('./settings/ConnForm');
-    const fs = await import('node:fs');
     const { connections, canBetaUi } = await import('../connections');
     expect(html(<BetaUiPicker conn={xxl as never} />)).toBe(''); // без моста
     expect(withIpc(bridge, () => html(<BetaUiPicker conn={{ ...xxl, product: 'v2' } as never} />))).toBe(''); // v2
@@ -118,7 +119,7 @@ describe('настройка «Интерфейс: старый | новый» �
     expect(stdio).toMatch(/role="radio"[^>]*aria-checked="false"[^>]*disabled=""[^>]*>новый<\/button>/);
     expect(stdio).toContain('Новому интерфейсу нужен транспорт «порт»');
     // клик — в стор (setBetaUi: запуск/остановка хаба — в connections.spec)
-    expect(fs.readFileSync(new URL('./settings/ConnForm.tsx', import.meta.url), 'utf8')).toContain('try { connections.setBetaUi(conn.id, ui); } catch (e) { setErr(ipcError(e)); }');
+    expect(readText(new URL('./settings/ConnForm.tsx', import.meta.url))).toContain('try { connections.setBetaUi(conn.id, ui); } catch (e) { setErr(ipcError(e)); }');
     expect(canBetaUi()).toBe(false); // мост снят (withIpc вернул как было)
     mem.delete('perimeter:beta-ui');
   });
@@ -156,8 +157,7 @@ describe('«Этот компьютер: бета | бета · новый UI | 
   });
 
   it('переключение: «бета · новый UI» — сначала интерфейс (транспорт → «порт», хаб), потом продукт; «бета» — продукт и старый интерфейс; «v2» — продукт (хаб и транспорт вернёт стор)', async () => {
-    const fs = await import('node:fs');
-    const src = fs.readFileSync(new URL('./settings/ConnForm.tsx', import.meta.url), 'utf8');
+    const src = readText(new URL('./settings/ConnForm.tsx', import.meta.url));
     expect(src).toContain("if (next === 'beta' && nextUi === 'new') { connections.setBetaUi(LOCAL, 'new'); connections.setLocalProduct('beta'); }");
     expect(src).toContain("else if (next === 'beta') { connections.setLocalProduct('beta'); connections.setBetaUi(LOCAL, 'old'); }");
     expect(src).toContain("else connections.setLocalProduct('v2');");
@@ -181,15 +181,14 @@ describe('«Этот компьютер: бета | бета · новый UI | 
 
 describe('сайдбар и страница серверов', () => {
   it('сайдбар: строка «бета · новый UI» + «открыть пульт →»; страница сервера: выбор интерфейса, карточки клиента — только на старом; карточка списка — хаб', async () => {
-    const fs = await import('node:fs');
-    const sidebar = fs.readFileSync(new URL('./Sidebar.tsx', import.meta.url), 'utf8');
+    const sidebar = readText(new URL('./Sidebar.tsx', import.meta.url));
     expect(sidebar).toContain("if (connections.get(env)?.ui === 'new') return");
     expect(sidebar).toContain('{who}бета · новый UI</span><button className="link-btn" onClick={() => onOpenV2?.(env)}>открыть пульт →</button>');
-    const app = fs.readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+    const app = readText(new URL('../App.tsx', import.meta.url));
     expect(app).toContain("const v2Conn = showNotes === false && showSettings === false ? connections.list.find((c) => c.id === activeEnv && (c.product === 'v2' || betaNewUi(c))) : undefined;");
     expect(app).toContain("const betaNewIds = connections.list.filter((c) => c.enabled && betaNewUi(c)).map((c) => c.id).join(',');");
     expect(app).toContain("for (const id of betaNewIds ? betaNewIds.split(',') : []) void window.perimeterIPC?.startBetaHub?.(id).catch(() => undefined);");
-    const page = fs.readFileSync(new URL('./settings/ServersSettings.tsx', import.meta.url), 'utf8');
+    const page = readText(new URL('./settings/ServersSettings.tsx', import.meta.url));
     expect(page).toContain('<BetaUiPicker conn={conn} />');
     expect(page).toContain("{conn.ui === 'new'\n        ? <div className=\"dim acct-note\">С «новым интерфейсом» клиент беты не подключается");
     expect(page).toContain("${c.ui === 'new' ? ' · новый UI' : ''}");

@@ -5,13 +5,13 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writ
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { expectMode } from '../../../test/fs.js';
 import { ProjectStore, defaultProjectsRoot, type GitResult, type GitRunner } from './index.js';
 
 const dirs: string[] = [];
 const tmp = (prefix = 'hub-projects-'): string => { const d = mkdtempSync(join(tmpdir(), prefix)); dirs.push(d); return d; };
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
-const mode = (f: string): string => (statSync(f).mode & 0o777).toString(8);
 const ok = (stdout: string, code = 0): GitResult => ({ code, stdout, stderr: '', timedOut: false });
 
 /** Подставной git: помнит вызовы; clone создаёт папку (или падает/не укладывается по сценарию); сведения о папке — из origin. */
@@ -47,8 +47,8 @@ describe('ProjectStore: файл', () => {
     expect(s.root()).toBe(join(dir, 'projects'));
     const p = s.newProject({ name: 'периметр', path: join(dir, 'perimeter'), model: 'glm-5.4', permissionMode: 'acceptEdits', profile: 'zai' });
     expect(p.ok).toBe(true);
-    expect(mode(join(dir, 'data'))).toBe('700');
-    expect(mode(file)).toBe('600');
+    expectMode(join(dir, 'data'), 0o700);
+    expectMode(file, 0o600);
     const raw = JSON.parse(readFileSync(file, 'utf8')) as { version: number; projects: unknown[]; root?: string };
     expect(raw).toEqual({ version: 1, projects: [{ id: expect.any(String), name: 'периметр', path: join(dir, 'perimeter'), profile: 'zai', model: 'glm-5.4', permissionMode: 'acceptEdits' }] });
     expect(raw.root).toBeUndefined();
@@ -87,7 +87,7 @@ describe('ProjectStore: файл', () => {
     s.newProject({ name: 'A', path: join(dir, 'a') });
     chmodSync(file, 0o644);
     s.rename(s.list()[0]!.id, 'A2');
-    expect(mode(file)).toBe('644');
+    expectMode(file, 0o644); // права реестра установщика (0644) при атомарной записи сохраняются
     expect(s.setRoot('относительный/путь')).toMatchObject({ ok: false, code: 'STORAGE_PATH' });
     const r = s.setRoot(join(dir, 'store'));
     expect(r.ok).toBe(true);

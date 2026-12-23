@@ -5,6 +5,8 @@
 import { renderToString } from 'react-dom/server';
 import type { ReactNode } from 'react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+// исходники читаем с CRLF → LF: checkout на windows-раннере (autocrlf) даёт \r\n, а ищем многострочные фрагменты
+import { readText } from '../../../../../test/fs.js';
 
 type View = { status: string; wsUrl: string | null; hostPort: number | null; hubPort: number | null; version: string | null };
 const running: View = { status: 'запущен · ws://127.0.0.1:8792', wsUrl: 'ws://127.0.0.1:8792', hostPort: 8791, hubPort: 8792, version: '0.3.34' };
@@ -75,17 +77,16 @@ describe('пульт v2 для «этого компьютера»', () => {
   });
 
   it('сайдбар: строка v2 («Perimeter v2» + «открыть пульт →») — и для локального; «выключен» — по записи локальной среды; окно само запускает v2', async () => {
-    const fs = await import('node:fs');
-    const sidebar = fs.readFileSync(new URL('./Sidebar.tsx', import.meta.url), 'utf8');
+    const sidebar = readText(new URL('./Sidebar.tsx', import.meta.url));
     expect(sidebar).toContain("if (connections.get(env)?.product === 'v2') return");
     expect(sidebar).toContain('открыть пульт →');
     expect(sidebar).toContain('localEntry()?.enabled === false');
-    const app = fs.readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+    const app = readText(new URL('../App.tsx', import.meta.url));
     expect(app).toContain("const localV2On = connections.get(LOCAL_V2)?.enabled === true;");
     expect(app).toContain('if (localV2On) void window.perimeterIPC?.startV2Local?.().catch(() => undefined);');
     expect(app).toContain("if (c.enabled && c.product !== 'v2' && c.ui !== 'new') cl.ensureConnected(); else cl.close();");
     expect(app).toContain("cl.setUrl(c.wsUrl ?? '')");
-    const conns = fs.readFileSync(new URL('../connections.ts', import.meta.url), 'utf8');
+    const conns = readText(new URL('../connections.ts', import.meta.url));
     expect(conns).toContain("export function isRemote(id: string): boolean {\n  return id !== LOCAL && id !== LOCAL_V2;");
   });
 });
@@ -110,7 +111,6 @@ describe('настройки: «Этот компьютер: бета / v2»', (
 
   it('страница локальной v2: включение, статус из main, запуск / перезапуск / остановить, «Открыть пульт»; карточка списка — статус v2', async () => {
     const { LocalV2Link } = await import('./settings/ConnForm');
-    const fs = await import('node:fs');
     const on = withIpc({ startV2Local: async () => running, stopV2Local: async () => running }, () => html(<LocalV2Link conn={localV2 as never} onOpenConsole={() => undefined} />));
     expect(on).toContain('Запускать Perimeter v2 на этом компьютере вместе с приложением');
     expect(on).toContain('ok-text');
@@ -128,7 +128,7 @@ describe('настройки: «Этот компьютер: бета / v2»', (
     expect(down).toMatch(/<button class="btn sm" disabled=""[^>]*>Остановить<\/button>/);
     expect(down).not.toContain('Открыть пульт');
     // страница серверов: локальная v2 — своя страница (не серверная с ssh); бета — как раньше с переключателем
-    const page = fs.readFileSync(new URL('./settings/ServersSettings.tsx', import.meta.url), 'utf8');
+    const page = readText(new URL('./settings/ServersSettings.tsx', import.meta.url));
     expect(page).toContain("sel.kind === 'local' && sel.product === 'v2'");
     expect(page).toContain('<LocalV2Detail');
     expect(page).toContain("`Perimeter v2 · ${c.status ?? 'не запущен'}`");
