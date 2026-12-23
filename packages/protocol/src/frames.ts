@@ -350,6 +350,11 @@ export const SERVER_SETTINGS_FEATURE = 'server.settings';
  * сторожей не исполняет и возможности не заявляет.
  */
 export const WATCH_FEATURE = 'watch.release';
+/**
+ * Возможность сервера (23.12): cmd:hooks.subscribe / .get / .unsubscribe / .rotateSecret — подписка сессии на события
+ * GitHub через вебхук (слушатель /hooks/github за публичным адресом). Как watch.release: только supervisor беты.
+ */
+export const HOOKS_FEATURE = 'hooks';
 export const HELLO_FEATURES = ['ping', 'delegate-settings', SERVER_SETTINGS_FEATURE] as const;
 /** Возможности из ack на hello: пустой или битый ack — старый сервер — ни одной. */
 export function helloFeatures(data: unknown): string[] {
@@ -1013,6 +1018,51 @@ export const cmdWatchList = cmdBase.extend({ type: z.literal('cmd:watch.list') }
 /** Сторож изменился (поставлен, найден прогон, отступил, завершился, снят): всем прошедшим hello, seq 0, мимо ринга. */
 export const eventWatch = eventBase.extend({ type: z.literal('event:watch'), watch: releaseWatchSchema });
 
+// ─── Вебхук GitHub (23.12, «публичный адрес беты»): наружу торчит только /hooks/* → слушатель supervisor'а ───
+
+/**
+ * События, которые подписка принимает (заголовок X-GitHub-Event запроса). issue_comment приходит общим событием
+ * с полем issue: комментарий к PR (issue.pull_request есть) считается pull_request, к issues — issues.
+ */
+export const hookEventSchema = z.enum(['workflow_run', 'push', 'release', 'issues', 'pull_request']);
+export type HookEvent = z.infer<typeof hookEventSchema>;
+/** Умолчание подписки (и MCP-инструмента github_subscribe без аргументов). */
+export const HOOK_EVENTS_DEFAULT: readonly HookEvent[] = ['workflow_run', 'push', 'release', 'issues', 'pull_request'];
+
+/** Что видно клиенту о подписке: без секрета (он показывается один раз — в ack subscribe/rotateSecret). */
+export const githubHookSchema = z.object({
+  /** адрес вебхука для настроек репозитория (`https://<домен>/hooks/github`); '' — публичный адрес не включён */
+  url: z.string().max(600),
+  events: z.array(hookEventSchema),
+  secretConfigured: z.boolean(),
+  /** сессия, которой уходят internal-реплики; нет — подписка есть, но реплики никому не адресованы */
+  sessionId: z.string().uuid().optional(),
+  /** последний ping от GitHub (мс); нет — ещё не было */
+  pingedAt: z.number().int().nonnegative().optional(),
+});
+export type GithubHook = z.infer<typeof githubHookSchema>;
+/** ack subscribe / rotateSecret: подписка + секрет (только что создан; повторно не отдаётся). */
+export const githubHookWithSecretSchema = githubHookSchema.extend({ secret: z.string().min(16).max(128) });
+export type GithubHookWithSecret = z.infer<typeof githubHookWithSecretSchema>;
+export const HOOK_SECRET_RE = /^[A-Za-z0-9_-]{32,64}$/;
+
+/**
+ * Подписать сессию кадра (sessionId в шапке — как cmd:watch.release) на события GitHub: регистрирует подписку в
+ * ~/.perimeter/hooks.json (0600), создаёт секрет, если его ещё нет. events — какие события (нет — все); url — адрес
+ * вебхука, каким его знает окно/установщик (нет — PERIMETER_HOOKS_URL службы, затем прежний).
+ * ack: { github: GithubHook & { secret? } } — secret только при создании (дальше secretConfigured: true).
+ * err: SESSION_NOT_FOUND (сессии нет), HOOKS_BAD_URL.
+ */
+export const cmdHooksSubscribe = cmdBase.extend({
+  type: z.literal('cmd:hooks.subscribe'), events: z.array(hookEventSchema).min(1).max(10).optional(), url: z.string().max(600).optional(),
+});
+/** Подписка сервера. ack: { github: GithubHook | null } (null — подписки нет, слушатель отвечает 404 на всё). */
+export const cmdHooksGet = cmdBase.extend({ type: z.literal('cmd:hooks.get') });
+/** Отписать: подписка и секрет удалены (слушатель снова «пустой»). ack: { github: null }. */
+export const cmdHooksUnsubscribe = cmdBase.extend({ type: z.literal('cmd:hooks.unsubscribe') });
+/** Новый секрет (старый перестаёт действовать сразу — впишите новый в настройках репозитория). ack: { github: GithubHook & { secret } }. err: HOOKS_NOT_CONFIGURED. */
+export const cmdHooksRotateSecret = cmdBase.extend({ type: z.literal('cmd:hooks.rotateSecret') });
+
 export const eventHello = eventBase.extend({
   type: z.literal('event:hello'),
   server: z.object({ version: z.string(), uptimeMs: z.number().int().nonnegative() }),
@@ -1489,6 +1539,7 @@ export const CmdSchema = z.discriminatedUnion('type', [
   cmdDelegateSettings, cmdDelegateSettingsSet,
   cmdServerSettings, cmdServerSettingsSet,
   cmdWatchRelease, cmdWatchReleaseStop, cmdWatchList,
+  cmdHooksSubscribe, cmdHooksGet, cmdHooksUnsubscribe, cmdHooksRotateSecret,
   cmdProjectList, cmdProjectNew, cmdProjectRename, cmdProjectDelete,
   cmdStorageSet, cmdProjectInspect, cmdProjectCreate, cmdProjectScan, cmdProjectMkdir,
   cmdSessionRename, cmdSessionArchive, cmdSessionDelete, cmdSessionExport, cmdSessionImport, cmdSysStats,
@@ -1536,6 +1587,7 @@ export const KNOWN_CMD_TYPES: readonly string[] = [
   'cmd:mcp.shared', 'cmd:mcp.toggle', 'cmd:mcp.shared.add', 'cmd:mcp.shared.remove', 'cmd:mcp.preset',
   'cmd:delegate.settings', 'cmd:delegate.settings.set', 'cmd:server.settings', 'cmd:server.settings.set',
   'cmd:watch.release', 'cmd:watch.release.stop', 'cmd:watch.list',
+  'cmd:hooks.subscribe', 'cmd:hooks.get', 'cmd:hooks.unsubscribe', 'cmd:hooks.rotateSecret',
   'cmd:project.list', 'cmd:project.new', 'cmd:project.rename', 'cmd:project.delete',
   'cmd:storage.set', 'cmd:project.inspect', 'cmd:project.create', 'cmd:project.scan', 'cmd:project.mkdir',
   'cmd:session.rename', 'cmd:session.archive', 'cmd:session.delete', 'cmd:session.export', 'cmd:session.import', 'cmd:sys.stats',

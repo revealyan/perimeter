@@ -43,6 +43,7 @@ import { findChromium } from '../src/panels/rbrowser.js';
 import { WssServer } from '../src/wss.js';
 import { ServerSettingsStore } from '../src/serverSettings.js';
 import { ReleaseWatchers } from '../src/watchers.js';
+import { GitHubHooks } from '../src/hooks.js';
 import { FeedJournal } from '../src/feed/journal.js';
 import { ProfileRegistry } from '../src/profiles.js';
 import { ProjectStore } from '../src/projects.js';
@@ -513,9 +514,13 @@ const manager = new DemoSessionManager(0);
 const serverSettings = new ServerSettingsStore(join(root, 'server-settings.json'), { idleTimeoutMs: 15 * 60_000 });
 manager.setIdleTimeout(serverSettings.get().idleTimeoutMs);
 // сторожа релизов стенда: DEMO_WATCH_API — адрес поддельного API GitHub (сценарий стенда), нет — настоящий API, в памяти
+// вебхук GitHub (23.12): подписка — hooks.json во временной папке стенда; слушатель — только с DEMO_HOOKS_PORT (стенд Caddy)
+const demoHooks = new GitHubHooks({ manager, file: join(root, 'hooks.json'), url: process.env['DEMO_HOOKS_URL'] ?? '', ...(process.env['DEMO_HOOKS_PORT'] ? { port: Number(process.env['DEMO_HOOKS_PORT']) } : {}) });
 const server = new WssServer(manager, {
   port, host: '127.0.0.1', profiles, projects, git: demoGit, serverSettings,
   ...(process.env['DEMO_WATCH_API'] ? { watchers: new ReleaseWatchers({ manager, baseUrl: process.env['DEMO_WATCH_API'] }) } : {}),
+  // вебхук GitHub (23.12): подписка — hooks.json во временной папке стенда; слушатель — только с DEMO_HOOKS_PORT (стенд Caddy)
+  hooks: demoHooks,
   // стенд: страница окна идёт с vite (Origin http://localhost:5173) — в продукте чужие Origin закрываются (1008)
   devOrigins: true,
   // данные стенда (журнал, переезд) — во временной папке стенда, не в настоящем ~/.perimeter
@@ -587,6 +592,7 @@ const server = new WssServer(manager, {
   },
 });
 const actualPort = await server.start();
+if (process.env['DEMO_HOOKS_PORT']) await demoHooks.start();
 void server.refreshStaleModels();
 if (!demoLoggedOut) void server.refreshAuth();
 void harnesses.refresh().catch((err) => console.log(`[harness] версии не получены — ${String((err as Error)?.message ?? err)}`));

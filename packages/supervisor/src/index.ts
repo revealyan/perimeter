@@ -15,5 +15,6 @@ export * from './transcript.js';
 export * from './wss.js';
 export * from './serverSettings.js';
 export * from './watchers.js';
+export * from './hooks.js';
 export * from './panels/index.js';
 export * from './supervisor.js';

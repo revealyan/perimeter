@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { Tunnel, testConnection } from './tunnel.mjs';
 import { ConnectionManager, migrateClientDir, validateInput } from './connections.mjs';
-import { ServerInstaller } from './server-install.mjs';
+import { ServerInstaller, publicProbe } from './server-install.mjs';
 import { V2ServerInstaller, accountEnvText, accountModelsJson, cleanDomain, localProfiles, sslipDomain } from './server-install-v2.mjs';
 import { ensureLocalServer, localSupervisorEnv } from './local-server.mjs';
 import { installKeyWithPassword, keysDir } from './ssh-keys.mjs';
@@ -444,6 +444,36 @@ ipcMain.handle('perimeter:server-packages', async (_e, arg) => {
   const pkgs = (Array.isArray(arg?.pkgs) ? arg.pkgs : []).map(String).filter((p) => /^[a-z0-9][a-z0-9+.-]{0,63}$/.test(p));
   if (pkgs.length === 0) return { ok: false, message: 'нечего ставить' };
   try { return await installer.packages(connOf(id), pkgs, logTo(id)); } catch (e) { return { ok: false, message: e.message }; }
+});
+// ─── публичный адрес беты (23.12): Caddy на сервере, наружу только /hooks/* — установщик perimeter public <домен|off> ───
+ipcMain.handle('perimeter:public-status', async (_e, id) => {
+  try { return await installer.publicStatus(connOf(String(id ?? ''))); } catch (e) { return { ok: false, message: e.message }; }
+});
+ipcMain.handle('perimeter:public-enable', async (_e, arg) => {
+  const id = String(arg?.id ?? '');
+  try {
+    const cur = connOf(id);
+    // пользователь службы (вход под root) и публичный домен запоминаются в подключении — статус и вебхук берут их оттуда
+    if (arg?.serviceUser !== undefined) await conns.update(id, { serviceUser: String(arg.serviceUser) });
+    const r = await installer.publicEnable({ ...cur, serviceUser: arg?.serviceUser !== undefined ? String(arg.serviceUser) : cur.serviceUser }, { domain: typeof arg?.domain === 'string' ? arg.domain : '', sslip: arg?.sslip === true }, logTo(id));
+    if (r.ok && r.domain && r.domain !== cur.publicDomain) await conns.update(id, { publicDomain: r.domain });
+    return r;
+  } catch (e) { return { ok: false, message: e.message }; }
+});
+ipcMain.handle('perimeter:public-disable', async (_e, arg) => {
+  const id = String(arg?.id ?? '');
+  try { return await installer.publicDisable(connOf(id), logTo(id)); } catch (e) { return { ok: false, message: e.message }; }
+});
+/** «Отвечает ли публичный адрес»: GET https://<домен>/hooks/github из main (код чужого источника окну не виден) */
+ipcMain.handle('perimeter:public-check', async (_e, arg) => {
+  const domain = cleanDomain(String(arg?.domain ?? ''));
+  if (!domain) return { ok: false, error: 'домен не задан' };
+  return publicProbe(domain);
+});
+/** Какой автоматический адрес (<имя>.<ip>.sslip.io) получится на этом сервере — показать до включения */
+ipcMain.handle('perimeter:public-sslip', async (_e, id) => {
+  const cur = connOf(String(id ?? ''));
+  return { domain: cur?.publicDomain || sslipDomain(cur?.host) };
 });
 // ─── Perimeter v2 на сервере: установка одной командой, публичный доступ, спаривание по QR, уход ──────────────
 const installer2 = new V2ServerInstaller();

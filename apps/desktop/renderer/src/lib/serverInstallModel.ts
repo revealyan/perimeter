@@ -34,6 +34,11 @@ export interface ServerStatus {
   pkgManager?: 'apt' | 'none';
   /** возможности сервера группами (новый скрипт сервера); нет — старый, тогда строка «не хватает» */
   features?: Partial<Record<FeatureId, { state: 'ok' | 'missing' | 'manual'; why?: string }>>;
+  /** публичный адрес беты (23.12): домен за Caddy ('' — выключен; старый скрипт — тоже ''), порт слушателя вебхуков, Caddy поставлен и его служба */
+  publicDomain?: string;
+  publicPort?: number;
+  caddy?: boolean;
+  caddyActive?: string;
 }
 
 export type FeatureId = 'git' | 'terminal' | 'browser' | 'docker';

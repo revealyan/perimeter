@@ -1,8 +1,8 @@
 // Инварианты протокола (docs/p0-design.md §5: п.5 — схема и прямая совместимость)
 import { describe, expect, it } from 'vitest';
 import {
-  CmdSchema, EventSchema, HELLO_FEATURES, IDLE_CHOICES, KNOWN_CMD_TYPES, KNOWN_EVENT_TYPES, SERVER_SETTINGS_FEATURE, WATCH_FEATURE,
-  PROTOCOL_VERSION, helloAckSchema, helloFeatures, idleTimeoutLabel, isCmd, isEvent, makeAck, makeErr, parseFrame, sanitizeLastSeq, serverSettingsSchema,
+  CmdSchema, EventSchema, HELLO_FEATURES, HOOK_EVENTS_DEFAULT, HOOKS_FEATURE, HOOK_SECRET_RE, IDLE_CHOICES, KNOWN_CMD_TYPES, KNOWN_EVENT_TYPES, SERVER_SETTINGS_FEATURE, WATCH_FEATURE,
+  PROTOCOL_VERSION, githubHookSchema, githubHookWithSecretSchema, helloAckSchema, helloFeatures, idleTimeoutLabel, isCmd, isEvent, makeAck, makeErr, parseFrame, sanitizeLastSeq, serverSettingsSchema,
 } from './frames.js';
 
 const ts = 1794200000000;
@@ -223,6 +223,36 @@ describe('протокол v1', () => {
     expect(HELLO_FEATURES).not.toContain(WATCH_FEATURE);
     expect(KNOWN_CMD_TYPES).toContain('cmd:watch.release');
     expect(KNOWN_EVENT_TYPES).toContain('event:watch');
+  });
+
+  it('вебхук GitHub (23.12): cmd:hooks.subscribe { events?, url? } — события из списка, 1..10, иначе SCHEMA; get/unsubscribe/rotateSecret без полей; githubHookSchema — без секрета, с секретом — 16..128 знаков; возможность hooks своя', () => {
+    const h = (fields: Record<string, unknown>) => parseFrame({ v: PROTOCOL_VERSION, ts, id: 'h', sessionId: sid, type: 'cmd:hooks.subscribe', ...fields });
+    expect(h({}).ok).toBe(true);
+    expect(h({ events: ['push', 'workflow_run'], url: 'https://perimeter.example/hooks/github' }).ok).toBe(true);
+    expect(h({ events: [] })).toMatchObject({ ok: false, code: 'SCHEMA' });           // пустой список — не событие
+    expect(h({ events: ['ping'] })).toMatchObject({ ok: false, code: 'SCHEMA' });      // ping — служебное, не выбирается
+    expect(h({ events: Array(11).fill('push') })).toMatchObject({ ok: false, code: 'SCHEMA' });
+    expect(h({ url: 'x'.repeat(601) })).toMatchObject({ ok: false, code: 'SCHEMA' });
+    for (const t of ['cmd:hooks.get', 'cmd:hooks.unsubscribe', 'cmd:hooks.rotateSecret']) expect(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'x', type: t }).ok).toBe(true);
+    expect(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'x', type: 'cmd:hooks.get', extra: 1 }).ok).toBe(true); // лишние поля — как у остальных команд, не отвергаются
+    // вид подписки: url, events, secretConfigured — обязательны; sessionId/pingedAt — по желанию; секрета в нём нет
+    const base = { url: 'https://perimeter.example/hooks/github', events: ['push'], secretConfigured: true };
+    expect(githubHookSchema.safeParse(base).success).toBe(true);
+    expect(githubHookSchema.safeParse({ ...base, sessionId: sid, pingedAt: ts }).success).toBe(true);
+    expect(githubHookSchema.safeParse({ url: '', events: [], secretConfigured: false }).success).toBe(true);   // публичный адрес выключен
+    expect(githubHookSchema.safeParse({ url: base.url, events: ['nope'], secretConfigured: true }).success).toBe(false);
+    expect(githubHookSchema.safeParse({ url: base.url, events: ['push'] }).success).toBe(false);
+    expect(githubHookSchema.safeParse({ ...base, sessionId: 'not-uuid' }).success).toBe(false);
+    expect(githubHookWithSecretSchema.safeParse({ ...base, secret: 'a'.repeat(16) }).success).toBe(true);
+    expect(githubHookWithSecretSchema.safeParse({ ...base, secret: 'short' }).success).toBe(false);
+    expect(HOOK_EVENTS_DEFAULT).toEqual(['workflow_run', 'push', 'release', 'issues', 'pull_request']);
+    expect(HOOK_SECRET_RE.test('a'.repeat(32))).toBe(true);
+    expect(HOOK_SECRET_RE.test('a'.repeat(31))).toBe(false);
+    expect(HOOK_SECRET_RE.test('a'.repeat(65))).toBe(false);
+    expect(HOOK_SECRET_RE.test('has spaces has spaces has spaces!')).toBe(false);
+    expect(HOOKS_FEATURE).toBe('hooks');
+    expect(HELLO_FEATURES).not.toContain(HOOKS_FEATURE);
+    for (const t of ['cmd:hooks.subscribe', 'cmd:hooks.get', 'cmd:hooks.unsubscribe', 'cmd:hooks.rotateSecret']) expect(KNOWN_CMD_TYPES).toContain(t);
   });
 
   it('KNOWN-списки совпадают с дискриминантами союзов (схема не разъехалась)', () => {

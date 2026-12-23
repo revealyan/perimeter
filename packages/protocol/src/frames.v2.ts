@@ -222,6 +222,8 @@ const READ_COMMANDS = [
   'cmd:server.settings',
   // сторожа релизов (23.12, бета): список — чтение; поставить/снять — запись (в сессию приходит реплика)
   'cmd:watch.list',
+  // подписка на вебхук GitHub (23.12, бета): чтение статуса — как список сторожей; секрет и подписка — admin (строкой ниже)
+  'cmd:hooks.get',
 ] as const;
 /** Запись: реплика, очередь, ход и жизнь сессии, проекты. */
 const WRITE_COMMANDS = [
@@ -248,6 +250,8 @@ const ADMIN_COMMANDS = [
   'cmd:rb.open', 'cmd:rb.list', 'cmd:rb.attach', 'cmd:rb.ack', 'cmd:rb.navigate', 'cmd:rb.input', 'cmd:rb.resize', 'cmd:rb.close',
   'cmd:delegate.settings', 'cmd:delegate.settings.set',
   'cmd:server.settings.set',
+  // подписка на вебхук GitHub (23.12, бета): секрет сервера наружу (один раз) и адресат реплик — admin-подобное
+  'cmd:hooks.subscribe', 'cmd:hooks.unsubscribe', 'cmd:hooks.rotateSecret',
   'cmd:device.pair.start', 'cmd:device.pair.confirm', 'cmd:device.pair.cancel', 'cmd:device.revoke',
 ] as const;
 

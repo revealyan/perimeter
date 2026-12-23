@@ -163,6 +163,47 @@ supervisor'а — только лимиты, в лог не пишется. Ст
 «собран» с 10 ассетами через 1,6 с. Стенд: демо-сервер с `DEMO_WATCH_API=<адрес поддельного API>` → `cmd:watch.release`
 сокетом → снимок ленты с записью и кнопкой (сценарий открывает сессию и ждёт `.block.user.internal[data-release]`).
 
+## Публичный адрес и вебхук GitHub (23.12): блок на странице сервера и стенды `scripts/hooks-stand.mts` / `scripts/public-shot.mts`
+
+Владелец: «ssh канал подразумевает публичный ip, поэтому тут всё ок»; «ну тады делаем». У беты supervisor слушает только
+127.0.0.1 за ssh-туннелем — GitHub не достучится. Установщик (`perimeter-server.sh public <домен>`, раздел «Публичный адрес
+и вебхуки» в `docs/deploy.md`) ставит Caddy, наружу выпускает только `/hooks/*` → HTTP-слушатель supervisor'а
+(`packages/supervisor/src/hooks.ts`: HMAC `X-Hub-Signature-256`, replay-защита, события → internal-реплики `[github · push · main]`
+в подписанную сессию; сторож на опросе остаётся запасным — событие `workflow_run completed` по тегу со сторожем завершает его
+той же репликой). Общий разбор прогона вынесен в `github.ts` (`runOutcome`): шапка зависит от источника — `[сторож · релиз …]` /
+`[github · релиз …]`.
+
+**Main**: `server-install.mjs` — `parseStatus` читает `public=`/`public_port=`/`caddy=`/`caddy_active=` (старый скрипт —
+`publicDomain: ''`), методы `publicStatus` (из статуса), `publicEnable { domain?, sslip? }` (свой домен чистится `cleanDomain`
+из v2-модуля — теперь и регистр схемы; `sslip` — запомненный домен подключения или `<имя>.<ip>.sslip.io` по адресу сервера),
+`publicDisable`; скрипту уходят `public <домен> <пользователь> <порт>` / `public off <пользователь> <порт>` через stdin, ход —
+`onServerLog`. `publicProbe(domain)` — «отвечает»: `GET https://<домен>/hooks/github` без подписи из main (кадр чужого
+источника окну не виден) → `{ ok, status }`, хорошо — 401/404/405 (Caddy и слушатель на месте), 502 — Caddy не достучался.
+IPC: `perimeter:public-status/-enable/-disable/-check/-sslip` (домен запоминается в подключении `publicDomain`, как у v2);
+preload — `publicStatus/publicEnable/publicDisable/publicCheck/publicSslip`; сторож каналов (`ipc-channels.spec.mjs`) на месте.
+
+**Окно**: `components/settings/PublicAddress.tsx` — две карточки на странице сервера беты (только VPS, старый интерфейс):
+«Публичный адрес» (`PublicAddressCard`: выключен — свой домен + «Включить» и «Автоматический адрес» с готовым `<имя>.<ip>.sslip.io`;
+включён — адрес, «отвечает (слушатель на месте)», служба Caddy, «Другой домен», «Выключить»; без установленного supervisor —
+подсказка) и «Вебхук GitHub» (`GithubHookCard`: сессия-адресат, пять чекбоксов событий, «Подписать» → URL и **секрет один раз**
+(«Скопировать URL»/«Скопировать секрет», предупреждение), ping «GitHub на связи» после настоящего ping, «Проверить ping»,
+«Сохранить события», «Сменить секрет», «Отписать», свёрнутая инструкция «Как добавить вебхук в GitHub» — Payload URL,
+Content type json, Secret, события). Клиент (`supervisor.ts`): `hooksGet/hooksSubscribe/hooksUnsubscribe/hooksRotateSecret` —
+секрет читается из `github.secret` ack. Лента: `feedModel.ts` узнаёт шапку `[github · …]` как internal-запись — подпись
+`github · push` / `github · релиз vX` (релиз — с кнопкой «Открыть релиз» и чертой по исходу), шапка не повторяется в теле.
+Без Electron (стенд без подмены IPC) карточка «Публичный адрес» не рисуется — установщик доступен только из приложения.
+
+Тесты: `components/settings/publicAddress.spec.tsx` (обе карточки: выключен/включён/отвечает/502, подписка/секрет/ping,
+SSR в строку), `supervisor.spec.ts` (+`cmd:hooks.*` на фейковом сокете: секрет из `github.secret`, старый сервер —
+`UNSUPPORTED`), `main/server-install.spec.mjs` (parseStatus public*, publicEnable/Disable/Status на поддельном ssh: домен
+чистится, sslip по IP, две операции разом — отказ). Стенды: `npx tsx apps/desktop/scripts/hooks-stand.mts` — настоящий Caddy
+(кэш стенда, `tls internal`, Caddyfile из `perimeter-server.sh caddyfile`) перед слушателем `GitHubHooks`: 404/405/401/200,
+дубль доставки, заголовки, реплики в сессию — «всё сошлось: 18 проверок»; `npx tsx apps/desktop/scripts/public-shot.mts` —
+страница сервера в Chromium без окна: демо-сервер с `DEMO_HOOKS_PORT`, IPC подменён Proxy (транспорт — настоящий WebSocket
+страницы к демо-серверу, `public*` — правдоподобные ответы, `onConnections` — среда «Полигон (демо)»), «Подписать» → секрет
+(43 знака), настоящий `POST ping` с HMAC на слушатель → «GitHub на связи», «Отписать» → `{ github: null }`; снимки
+`~/.cache/tmp/perimeter-stand/public/{public-address-off,public-webhook-secret,public-webhook-pinged}.png` — глазами.
+
 ## Уведомления пульта через окно: кадр `perimeter:notify` моста (`scripts/notify-shot.mts`)
 
 Пульт v2 в `<webview>` решает сам, когда человек должен узнать о конце хода или карточке разрешения, не глядя в окно

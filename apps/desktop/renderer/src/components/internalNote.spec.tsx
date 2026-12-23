@@ -46,6 +46,25 @@ describe('internal-запись: модель', () => {
     expect(internalBody(item({ text: 'сервер перезапущен', internal: true }))).toBe('сервер перезапущен');
   });
 
+  it('вебхук GitHub (23.12): шапка [github · …] — internal-запись с подписью «github · push»; релиз из вебхука — как сторож (тег, кнопка); ping — подписью', async () => {
+    const { isInternalItem, releaseNoteOf, internalTitle, internalBody } = await model();
+    const push = '[github · push · main]\n3 коммита от yan:\n- a1b2c3d первая строка (Yan)\nhttps://github.com/revealyan/perimeter/compare/x...y';
+    expect(isInternalItem(item({ text: push }))).toBe(true);
+    expect(isInternalItem(item({ text: '[github · issues · #12 · opened]\n#12 Падает — @yan' }))).toBe(true);
+    expect(isInternalItem(item({ text: '[github · ping]\nGitHub ping — вебхук доставлен' }))).toBe(true);
+    expect(isInternalItem(item({ text: '[github.com · что-то]' }))).toBe(false);   // не шапка
+    expect(internalTitle(item({ text: push }))).toBe('github · push');
+    expect(internalTitle(item({ text: '[github · issues · #12 · opened]\n…' }))).toBe('github · issues');
+    expect(internalTitle(item({ text: '[github · pull_request · #13 · влит]\n…' }))).toBe('github · pull_request');
+    expect(internalTitle(item({ text: '[github · ping]\n…' }))).toBe('github · ping');
+    expect(internalBody(item({ text: push }))).toBe('3 коммита от yan:\n- a1b2c3d первая строка (Yan)\nhttps://github.com/revealyan/perimeter/compare/x...y');
+    // релиз из вебхука — тот же вид, что у сторожа; «опубликован» — исход хороший
+    expect(internalTitle(item({ text: '[github · релиз v0.3.38 · собран]\nv0.3.38 собран' }))).toBe('github · релиз v0.3.38');
+    expect(releaseNoteOf(item({ text: '[github · релиз v0.3.38 · опубликован]\nv0.3.38 «Perimeter 0.3.38»' }))).toEqual({ tag: 'v0.3.38', ok: true, url: 'https://github.com/revealyan/perimeter/releases/tag/v0.3.38' });
+    expect(releaseNoteOf(item({ text: '[github · релиз v0.3.38 · провал]\n…' }))?.ok).toBe(false);
+    expect(releaseNoteOf(item({ text: push }))).toBeNull();
+  });
+
   it('лента: internal-запись — блок user (не событие); retryPrompt её не повторяет как реплику человека', async () => {
     const { feedBlocks, retryPrompt } = await model();
     const blocks = feedBlocks([item({ text: 'сделай релиз' }), { id: 't', kind: 'turn', data: { subtype: 'success' } }, item({ text: OK_TEXT, internal: true }), { id: 't2', kind: 'turn', data: { subtype: 'error_during_execution', isError: true } }]);
@@ -88,5 +107,20 @@ describe('internal-запись: рендер', () => {
     expect(html).toContain('<b>воркер «обзор»</b>');
     expect(html).toContain('Готово: три панели.');
     expect(html).not.toContain('Открыть релиз');
+  });
+
+  it('вебхук GitHub: push — подпись «github · push», тело без шапки, без кнопки; релиз из вебхука — подпись «github · релиз vX», кнопка, data-release', async () => {
+    const { InternalBlock } = await load();
+    const push = renderToString(<InternalBlock item={item({ text: '[github · push · main]\n3 коммита от yan:\n- a1b2c3d первая (Yan)\nhttps://github.com/revealyan/perimeter/compare/x...y', internal: true })} />);
+    expect(push).toContain('data-internal="true"');
+    expect(push).not.toContain('data-release');
+    expect(push).toContain('<b>github · push</b>');
+    expect(push).toContain('3 коммита от yan:');
+    expect(push).not.toContain('[github · push · main]');
+    expect(push).not.toContain('Открыть релиз');
+    const rel = renderToString(<InternalBlock item={item({ text: '[github · релиз v0.3.38 · опубликован]\nv0.3.38 — @yan: ассеты: a · 96 МБ\nhttps://github.com/revealyan/perimeter/releases/tag/v0.3.38', internal: true, release: { tag: 'v0.3.38', url: 'https://github.com/revealyan/perimeter/releases/tag/v0.3.38', ok: true } })} />);
+    expect(rel).toContain('<b>github · релиз v0.3.38</b>');
+    expect(rel).toContain('data-release="ok"');
+    expect(rel).toContain('aria-label="Открыть релиз"');
   });
 });

@@ -5,16 +5,26 @@
 #   sh perimeter-server.sh rollback [пользователь] [порт]          — вернуть прошлую версию (previous)
 #   sh perimeter-server.sh uninstall-plan [пользователь] [порт] [ключ приложения] — что уйдёт с сервера и сколько весит (только читает)
 #   sh perimeter-server.sh uninstall <проекты 0|1> <claude 0|1> <docker 0|1> <сухой 0|1> <ключ|-> [пользователь] [порт] — убрать Perimeter с сервера
+#   sh perimeter-server.sh public <домен|off> [пользователь] [порт] — публичный адрес (23.12): Caddy с TLS, наружу только /hooks/* → слушатель вебхуков supervisor'а; off — снять
+#   sh perimeter-server.sh caddyfile <домен> <порт слушателя> — только печатает Caddyfile публичного адреса (стенд)
 # Под root — системная служба perimeter с User=<пользователь> (нет такого — создаётся; пусто — берётся из юнита);
 # не под root — служба systemd самого пользователя (переживает выход из ssh только с linger). Root службой не бывает.
 # Раскладка у пользователя службы, ~/.perimeter/server/:
 #   <версия>/  supervisor.mjs, start.sh, node → ../runtime/node-v<N>-linux-<arch>, node_modules (Claude Code, node-pty)
 #   runtime/   свой Node с nodejs.org (sha256 сверяется с закреплённым в сборке)
 #   current → <версия>, previous → <версия> (откат)
+#   caddy/ Caddy (бинарь) и caddy-data/ (сертификаты), Caddyfile, public.env — публичный адрес (public)
 # Вывод — строки по-русски для окна приложения; «ОШИБКА: …» — причина отказа (код выхода не 0).
 set -eu
 
 UNIT=perimeter
+# публичный адрес (23.12): служба Caddy перед слушателем вебхуков supervisor'а
+CADDY_UNIT=perimeter-caddy
+# закреплённый Caddy — как в установщике v2 (deploy/v2/caddy.json: версия и sha256 архива linux_amd64 из официального релиза)
+CADDY_VERSION=2.11.9
+CADDY_SHA256=5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb
+# порт слушателя вебхуков supervisor'а (PERIMETER_HOOKS_PORT; занят — следующий свободный)
+HOOKS_PORT_DEFAULT=8797
 BUSY_STATES='creating initializing working waiting_permission waiting_input'
 
 log() { printf '%s\n' "$*"; }
@@ -37,6 +47,7 @@ setup() {
     # в ssh-команде без сеанса systemd переменной может не быть
     if [ -z "${XDG_RUNTIME_DIR:-}" ]; then XDG_RUNTIME_DIR=/run/user/$(id -u); export XDG_RUNTIME_DIR; fi
   fi
+  CADDY_UNIT_FILE=$(dirname "$UNIT_FILE")/$CADDY_UNIT.service
   SVC_HOME=
   if [ -n "$SVC" ]; then SVC_HOME=$(getent passwd "$SVC" | cut -d: -f6 || true); fi
   # только для проверок скрипта (временная домашняя папка): приложение и ssh-сеанс эту переменную не задают
@@ -161,11 +172,18 @@ lock() {
   trap 'rmdir "$BASE/.lock" 2>/dev/null || true' EXIT
 }
 
-# юнит службы: порт и адрес — от приложения, прочие Environment= прежнего юнита переносятся
+# юнит службы: порт и адрес — от приложения, прочие Environment= прежнего юнита переносятся; переменные публичного
+# адреса (PERIMETER_HOOKS_*) — из public.env (их пишет `public`), а не из прежнего юнита
 write_unit() {
   extra=
   if [ -f "$UNIT_FILE" ]; then
-    extra=$(grep '^Environment=' "$UNIT_FILE" | grep -v -e '^Environment=PERIMETER_PORT=' -e '^Environment=PERIMETER_HOST=' || true)
+    extra=$(grep '^Environment=' "$UNIT_FILE" | grep -v -e '^Environment=PERIMETER_PORT=' -e '^Environment=PERIMETER_HOST=' -e '^Environment=PERIMETER_HOOKS_' || true)
+  fi
+  hooks_env=
+  hdomain=$(public_domain)
+  if [ -n "$hdomain" ]; then
+    hooks_env="Environment=PERIMETER_HOOKS_PORT=$(public_port)
+Environment=PERIMETER_HOOKS_URL=https://$hdomain/hooks/github"
   fi
   case $extra in
     *Environment=PATH=*) ;;
@@ -181,7 +199,7 @@ $extra}" ;;
       "[Unit]" "Description=perimeter supervisor (Claude Code sessions)" \
       "After=network-online.target" "Wants=network-online.target" "" "[Service]" "Type=simple"
     if [ "$MODE" = system ]; then printf '%s\n' "User=$SVC"; fi
-    printf '%s\n' "WorkingDirectory=$SVC_HOME" "Environment=PERIMETER_PORT=$1" "Environment=PERIMETER_HOST=127.0.0.1" "$extra" \
+    printf '%s\n' "WorkingDirectory=$SVC_HOME" "Environment=PERIMETER_PORT=$1" "Environment=PERIMETER_HOST=127.0.0.1" ${hooks_env:+"$hooks_env"} "$extra" \
       "ExecStart=$BASE/current/start.sh" "Restart=always" "RestartSec=3" "KillMode=control-group" "" \
       "[Install]" "WantedBy=$wanted"
   } >"$new"
@@ -270,6 +288,11 @@ cmd_status() {
   out=$(hello "$(any_node || true)" "${port:-8790}" || true)
   log "running=$(printf '%s\n' "$out" | sed -n 1p)"
   log "busy=$(printf '%s\n' "$out" | sed -n 2p)"
+  # публичный адрес (23.12): домен (пусто — выключен), порт слушателя вебхуков, Caddy и его служба
+  log "public=$(public_domain)"
+  log "public_port=$(public_port)"
+  if [ -n "$BASE" ] && [ -x "$BASE/caddy/caddy" ]; then log "caddy=yes"; else log "caddy=no"; fi
+  log "caddy_active=$(sysd is-active "$CADDY_UNIT" 2>/dev/null </dev/null || true)"
 }
 
 # под пользователем службы: Node, папка версии, npm ci (Claude Code, node-pty)
@@ -556,6 +579,244 @@ cmd_feature() {
   esac
 }
 
+# ─── публичный адрес (23.12, владелец: «ssh канал подразумевает публичный ip, поэтому тут всё ок») ─────────────
+# Caddy перед supervisor'ом: HTTPS (Let's Encrypt, домен — свой или <ip>.sslip.io), наружу — ТОЛЬКО /hooks/* → слушатель
+# вебхуков supervisor'а на 127.0.0.1:<PERIMETER_HOOKS_PORT> (подпись HMAC проверяет он). Сокет supervisor'а остаётся
+# только на 127.0.0.1 за ssh-туннелем (инвариант 6). Служба Caddy — под пользователем службы, с правом на 80/443.
+# Настройки — public.env (домен, порт слушателя): их читает write_unit (переменные в юнит supervisor'а) и status.
+
+# что записано: PERIMETER_PUBLIC_DOMAIN / PERIMETER_HOOKS_PORT (пусто — публичный адрес выключен)
+public_domain() {
+  [ -f "$BASE/public.env" ] || return 0
+  sed -n 's/^PERIMETER_PUBLIC_DOMAIN=//p' "$BASE/public.env" | head -n 1
+}
+public_port() {
+  [ -f "$BASE/public.env" ] || return 0
+  sed -n 's/^PERIMETER_HOOKS_PORT=//p' "$BASE/public.env" | head -n 1
+}
+
+# домен: строчные буквы/цифры/дефисы точками (a.b…), без пустых меток
+valid_domain() {
+  case $1 in '' | *[!a-z0-9.-]* | .* | -* | *. | *..* | *-.* | *-) return 1 ;; esac
+  printf '%s' "$1" | grep -Eq '^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+}
+
+# кто-то слушает порт на этой машине (ss; нет ss — считаем свободным)
+port_busy() {
+  command -v ss >/dev/null 2>&1 || return 1
+  ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"
+}
+
+# свободный порт слушателя вебхуков: preferred, занят — следующий (до 20 шагов)
+pick_hooks_port() {
+  p=$1
+  i=0
+  while [ "$i" -lt 20 ]; do
+    if ! port_busy "$p"; then printf '%s' "$p"; return 0; fi
+    p=$((p + 1)); i=$((i + 1))
+  done
+  return 1
+}
+
+# Caddyfile публичного адреса. PERIMETER_CADDY_GLOBAL — добавка в глобальный блок (только стенду: без прав на 80-й порт
+# и без системного хранилища доверия); в продукте не задаётся. Шаблон один для продукта и стенда (как deploy/v2/Caddyfile).
+caddyfile() {
+  cat <<'CADDYFILE'
+# Perimeter — публичный адрес беты (23.12). Ставит perimeter-server.sh public; файл переписывается им, руками не править.
+# Наружу — ТОЛЬКО /hooks/* (вебхук GitHub) → слушатель supervisor'а на 127.0.0.1:__HOOKS_PORT__ (подпись HMAC-SHA256
+# проверяет он); сокет supervisor'а наружу не смотрит (инвариант 6), всё прочее — 404. Сертификат — автоматический
+# (Let's Encrypt): домен должен указывать на этот сервер, порты 80 и 443 открыты.
+{
+	admin off
+	{$PERIMETER_CADDY_GLOBAL:}
+}
+
+__DOMAIN__ {
+	encode
+
+	handle /hooks/* {
+		reverse_proxy 127.0.0.1:__HOOKS_PORT__
+	}
+
+	# всё остальное — как будто здесь ничего нет
+	handle {
+		respond 404
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}
+CADDYFILE
+}
+
+# Caddyfile с подставленными доменом ($1, строчными) и портом слушателя ($2) — на stdout (подстановка sed'ом, не heredoc:
+# в шаблоне есть {$…} — синтаксис самого Caddy)
+render_caddyfile() {
+  caddyfile | sed -e "s/__DOMAIN__/$(printf '%s' "$1" | tr 'A-Z' 'a-z')/g" -e "s/__HOOKS_PORT__/$2/g"
+}
+
+# закреплённый Caddy — официальный бинарь (архив linux_amd64, sha256 сверяется); кладётся в <BASE>/caddy (бинарь) и
+# <BASE>/caddy-data (сертификаты — переживают смену версии); PERIMETER_CADDY_TGZ — готовый архив (стенд), не качать
+install_caddy() {
+  [ "$ARCH" = x64 ] || fail "прокси Caddy: для $ARCH бинарь не закреплён — публичный адрес пока только на x86_64"
+  if [ -x "$BASE/caddy/caddy" ] && [ "$(cat "$BASE/caddy/VERSION" 2>/dev/null || true)" = "$CADDY_VERSION" ]; then
+    log "Caddy $CADDY_VERSION уже есть"
+    return 0
+  fi
+  name=caddy_${CADDY_VERSION}_linux_amd64.tar.gz
+  base="https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION"
+  if [ -n "${PERIMETER_CADDY_TGZ:-}" ] && [ -f "$PERIMETER_CADDY_TGZ" ]; then
+    cp "$PERIMETER_CADDY_TGZ" "$BASE/caddy.tgz"
+    log "Caddy $CADDY_VERSION: архив из $PERIMETER_CADDY_TGZ"
+  else
+    log "Caddy $CADDY_VERSION: качаю с github.com…"
+    fetch "$base/$name" "$BASE/caddy.tgz" || { rm -f "$BASE/caddy.tgz"; fail "не скачался Caddy $CADDY_VERSION"; }
+  fi
+  got=$(sha256sum "$BASE/caddy.tgz" | cut -d' ' -f1)
+  if [ "$got" != "$CADDY_SHA256" ]; then rm -f "$BASE/caddy.tgz"; fail "контрольная сумма Caddy не совпала (ждали $CADDY_SHA256, пришло $got)"; fi
+  rm -rf "$BASE/caddy.tmp" && mkdir -p "$BASE/caddy.tmp"
+  tar -xzf "$BASE/caddy.tgz" -C "$BASE/caddy.tmp" caddy
+  rm -f "$BASE/caddy.tgz"
+  chmod 755 "$BASE/caddy.tmp/caddy"
+  printf '%s\n' "$CADDY_VERSION" >"$BASE/caddy.tmp/VERSION"
+  rm -rf "$BASE/caddy" && mv "$BASE/caddy.tmp" "$BASE/caddy"
+  mkdir -p "$BASE/caddy-data/data" "$BASE/caddy-data/config" "$BASE/caddy-data/cache"
+  if [ "$MODE" = system ]; then chown -R "$SVC:" "$BASE/caddy" "$BASE/caddy-data"; fi
+  log "Caddy $CADDY_VERSION поставлен"
+}
+
+write_caddyfile() {
+  render_caddyfile "$1" "$2" >"$BASE/Caddyfile.new"
+  mv "$BASE/Caddyfile.new" "$BASE/Caddyfile"
+  chmod 644 "$BASE/Caddyfile"
+  if [ "$MODE" = system ]; then chown "$SVC:" "$BASE/Caddyfile"; fi
+  log "Caddyfile записан: $BASE/Caddyfile"
+}
+
+# юнит службы Caddy: под пользователем службы (system) или systemd самого пользователя; порты 80/443 — право CAP_NET_BIND_SERVICE
+write_caddy_unit() {
+  if [ "$MODE" = system ]; then
+    wanted=multi-user.target
+    caps="AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE"
+  else
+    wanted=default.target
+    caps=
+  fi
+  mkdir -p "$(dirname "$CADDY_UNIT_FILE")"
+  new=$CADDY_UNIT_FILE.new
+  {
+    printf '%s\n' "# Perimeter public address — Caddy перед слушателем вебхуков supervisor'а (23.12): HTTPS, наружу только /hooks/*." \
+      "# Файл переписывается установщиком (perimeter-server.sh public); свои переменные — в $CADDY_UNIT.service.d/*.conf." \
+      "[Unit]" "Description=Perimeter public address (Caddy: /hooks -> supervisor)" \
+      "After=network-online.target $UNIT.service" "Wants=network-online.target $UNIT.service" "" "[Service]" "Type=simple"
+    if [ "$MODE" = system ]; then printf '%s\n' "User=$SVC"; fi
+    printf '%s\n' "Environment=XDG_DATA_HOME=$BASE/caddy-data/data" "Environment=XDG_CONFIG_HOME=$BASE/caddy-data/config" \
+      "Environment=XDG_CACHE_HOME=$BASE/caddy-data/cache" \
+      "ExecStart=$BASE/caddy/caddy run --config $BASE/Caddyfile --adapter caddyfile" "Restart=always" "RestartSec=3"
+    [ -n "$caps" ] && printf '%s\n' "$caps"
+    printf '%s\n' "NoNewPrivileges=true" "PrivateTmp=true" "ProtectSystem=strict" "ReadWritePaths=$BASE/caddy-data" \
+      "ProtectHome=read-only" "" "[Install]" "WantedBy=$wanted"
+  } >"$new"
+  if [ -f "$CADDY_UNIT_FILE" ] && cmp -s "$new" "$CADDY_UNIT_FILE"; then
+    rm -f "$new"
+  else
+    mv "$new" "$CADDY_UNIT_FILE"
+    chmod 644 "$CADDY_UNIT_FILE"
+    log "юнит Caddy записан: $CADDY_UNIT_FILE"
+  fi
+}
+
+# под обычным пользователем порты 80/443 — только с правом на них (setcap один раз под root)
+caddy_ports_hint() {
+  [ "$MODE" = user ] || return 0
+  if command -v getcap >/dev/null 2>&1 && getcap "$BASE/caddy/caddy" 2>/dev/null | grep -q cap_net_bind_service; then return 0; fi
+  log "ВНИМАНИЕ: Caddy не откроет 80/443 — у $SVC нет на них права; один раз под root: setcap cap_net_bind_service=+ep $BASE/caddy/caddy"
+}
+
+# ждём до минуты: https://<домен>/hooks/github отвечает слушателем (401/404/405 — не Caddy и не 5xx) — сертификат получен
+check_public() {
+  command -v curl >/dev/null 2>&1 || { log "нет curl — ответ публичного адреса не проверяю"; return 0; }
+  i=0
+  while [ "$i" -lt 40 ]; do
+    i=$((i + 1))
+    code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 6 "https://$1/hooks/github" 2>/dev/null || true)
+    case $code in 401 | 404 | 405) log "публичный адрес отвечает: https://$1 (сертификат получен, слушатель за Caddy)"; return 0 ;; esac
+    sleep 1.5
+  done
+  log "ВНИМАНИЕ: https://$1 не ответил за минуту — смотрите журнал службы $CADDY_UNIT; частые причины: домен ещё не указывает на сервер, закрыты 80/443, нет права на порты"
+  journal_tail "$CADDY_UNIT"
+}
+
+cmd_public() {
+  what=${1:-}
+  if [ $# -gt 0 ]; then shift; fi
+  case $what in
+    off) setup "${1:-}"; public_off; return 0 ;;
+  esac
+  domain=$(printf '%s' "$what" | tr 'A-Z' 'a-z')
+  setup "${1:-}"
+  valid_domain "$domain" || fail "домен «$what» не годится: строчные буквы, цифры, дефисы и точки (например perimeter.example или <ip>.sslip.io)"
+  [ -n "$BASE" ] && [ -d "$BASE/current" ] || fail "supervisor ещё не установлен — сначала «Установить»"
+  [ -f "$UNIT_FILE" ] || fail "юнит службы supervisor не найден — сначала «Установить»"
+  command -v systemctl >/dev/null 2>&1 || fail "на сервере нет systemd — службу Caddy не поставить"
+  port=$(sed -n 's/^Environment=PERIMETER_PORT=//p' "$UNIT_FILE" | head -n 1)
+  port=${port:-8790}
+  # порт слушателя вебхуков: прежний (за ним уже стоит Caddy и вебхук в GitHub) или первый свободный с 8797
+  hport=$(public_port)
+  [ -n "$hport" ] || hport=$(pick_hooks_port "$HOOKS_PORT_DEFAULT")
+  [ -n "$hport" ] || fail "не нашёл свободного порта для слушателя вебхуков (8797–8816 заняты)"
+  detect_arch
+  lock
+  log "публичный адрес: $domain (Caddy $CADDY_VERSION, слушатель вебхуков 127.0.0.1:$hport, служба $CADDY_UNIT под $SVC)"
+  install_caddy
+  write_caddyfile "$domain" "$hport"
+  write_caddy_unit
+  printf '%s\n' "PERIMETER_PUBLIC_DOMAIN=$domain" "PERIMETER_HOOKS_PORT=$hport" >"$BASE/public.env.new"
+  mv "$BASE/public.env.new" "$BASE/public.env"
+  chmod 644 "$BASE/public.env"
+  if [ "$MODE" = system ]; then chown "$SVC:" "$BASE/public.env"; fi
+  # юнит supervisor'а — с переменными слушателя (PERIMETER_HOOKS_PORT / URL); перезапуск — только supervisor
+  write_unit "$port"
+  log "перезапускаю службу $UNIT — слушатель вебхуков…"
+  sysd restart "$UNIT"
+  if ! wait_version "$BASE/current/node/bin/node" "$port" ""; then journal_tail; fail "supervisor не ответил после перезапуска — смотрите journalctl -u $UNIT"; fi
+  caddy_ports_hint
+  sysd enable "$CADDY_UNIT" >/dev/null 2>&1 || true
+  sysd restart "$CADDY_UNIT" </dev/null || fail "служба $CADDY_UNIT не стартовала — смотрите journalctl -u $CADDY_UNIT"
+  check_public "$domain"
+  log "готово: публичный адрес https://$domain — наружу только /hooks/*; вебхук GitHub: https://$domain/hooks/github"
+}
+
+# public off: Caddy остановлен и убран (юнит, Caddyfile, public.env; бинарь остаётся), supervisor — без слушателя
+public_off() {
+  [ -n "$BASE" ] || fail "не знаю пользователя службы"
+  if [ -z "$(public_domain)" ] && [ ! -f "$CADDY_UNIT_FILE" ]; then log "публичный адрес не включён"; return 0; fi
+  lock
+  sysd stop "$CADDY_UNIT" </dev/null >/dev/null 2>&1 || true
+  sysd disable "$CADDY_UNIT" </dev/null >/dev/null 2>&1 || true
+  rm -f "$CADDY_UNIT_FILE" "$BASE/Caddyfile" "$BASE/public.env"
+  sysd daemon-reload
+  log "Caddy остановлен, юнит и Caddyfile убраны"
+  if [ -f "$UNIT_FILE" ] && [ -d "$BASE/current" ]; then
+    port=$(sed -n 's/^Environment=PERIMETER_PORT=//p' "$UNIT_FILE" | head -n 1)
+    write_unit "${port:-8790}"
+    sysd restart "$UNIT" </dev/null || fail "служба $UNIT не перезапустилась"
+    wait_version "$BASE/current/node/bin/node" "${port:-8790}" "" || fail "supervisor не ответил после перезапуска"
+    log "служба $UNIT перезапущена — слушатель вебхуков погашен"
+  fi
+  log "готово: публичный адрес выключен — сокет supervisor'а снова только за ssh-туннелем"
+}
+
 # ─── убрать Perimeter с сервера («чистка после себя», владелец 29.11: «ушёл с впс и почисти всё») ──────────
 # Убираем только своё: службу, ~/.perimeter (сессии, аккаунты, настройки, журнал, сборки), ключ приложения;
 # галками — папки проектов, Claude Code пользователя службы (~/.claude), данные docker без root.
@@ -628,6 +889,7 @@ EOF
   log "claude_home_bytes=$(dir_bytes "$SVC_HOME/.claude")"
   if [ -d "$SVC_HOME/.local/share/docker" ]; then log "docker_data=yes"; else log "docker_data=no"; fi
   log "docker_bytes=$(dir_bytes "$SVC_HOME/.local/share/docker")"
+  log "public=$(public_domain)"
   if [ "$key" != "-" ] && [ -f "$SVC_HOME/.ssh/authorized_keys" ] && grep -qxF -- "$key" "$SVC_HOME/.ssh/authorized_keys"; then log "app_key=yes"; else log "app_key=no"; fi
   out=$(hello "$(any_node || true)" "${2:-8790}" || true)
   log "running=$(printf '%s\n' "$out" | sed -n 1p)"
@@ -677,6 +939,14 @@ cmd_uninstall() {
     fi
   else
     log "юнита службы нет — нечего останавливать"
+  fi
+  # прокси публичного адреса (Caddy): служба и юнит — наш файл (переписывается установщиком)
+  if [ -f "$CADDY_UNIT_FILE" ]; then
+    do_sysd stop "$CADDY_UNIT" || true
+    do_sysd disable "$CADDY_UNIT" || true
+    do_rm "$CADDY_UNIT_FILE"
+    if [ "$dry" = 1 ]; then log "сухой прогон: daemon-reload"; else sysd daemon-reload </dev/null 2>/dev/null || true; fi
+    log "прокси публичного адреса остановлен, юнит убран"
   fi
   # 2. данные Perimeter
   if [ -d "$SVC_HOME/.perimeter" ]; then
@@ -751,5 +1021,7 @@ case $cmd in
   feature) cmd_feature "$@" ;;
   uninstall-plan) cmd_uninstall_plan "$@" ;;
   uninstall) cmd_uninstall "$@" ;;
-  *) fail "неизвестная команда «$cmd» (status | install | rollback | packages | feature | uninstall-plan | uninstall)" ;;
+  public) cmd_public "$@" ;;
+  caddyfile) render_caddyfile "${1:-example.com}" "${2:-$HOOKS_PORT_DEFAULT}" ;;
+  *) fail "неизвестная команда «$cmd» (status | install | rollback | packages | feature | uninstall-plan | uninstall | public)" ;;
 esac

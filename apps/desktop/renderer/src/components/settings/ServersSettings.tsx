@@ -11,6 +11,7 @@ import { ServerUninstall } from '../ServerUninstall';
 import { ServerDetailV2 } from './ServerDetailV2';
 import { ServerKeys } from '../ServerKeys';
 import { SessionsSettings } from './SessionsSettings';
+import { PublicAddress } from './PublicAddress';
 import { Button } from '../ds/kit';
 import { Icon, type IconName } from '../Icon';
 import { BetaUiPicker, ConnForm, LocalLink, LocalV2Link, TransportPicker, ipcError } from './ConnForm';
@@ -497,6 +498,8 @@ function ServerDetail({ conn, client, st, onRefresh, onMigrate, onAccounts, onRe
       {conn.ui === 'new'
         ? <div className="dim acct-note">С «новым интерфейсом» клиент беты не подключается: «Сколько живут сессии» — в настройках пульта («Общие»); ключи сервера — переключите интерфейс на «старый».</div>
         : <>
+            {/* публичный адрес (23.12): Caddy на сервере (установщик, IPC) и вебхук GitHub (сокет) — только для VPS */}
+            {conn.kind === 'vps' && <PublicAddress conn={conn} client={client} st={st} onRefresh={onRefresh} />}
             <SessionsSettings client={client} local={conn.kind === 'local'} />
             <ServerKeys client={client} local={conn.kind === 'local'} />
           </>}

@@ -328,6 +328,59 @@ sudo systemctl restart perimeter   # перечитает profiles.json
 Диапазон настройки — 0…24 ч. Для v2 (`host-main.ts`) то же делают `PERIMETER_IDLE_MS`, `PERIMETER_WARM_*` и
 `<данные>/server.json` — `packages/engine-host/README.md`, «Сколько живут сессии».
 
+## Публичный адрес и вебхуки (23.12): наружу только `/hooks/*`
+
+Инвариант 6 остаётся: сокет supervisor'а (`PERIMETER_PORT`, 8790) слушает только `127.0.0.1` и наружу не смотрит — окно
+ходит через ssh-туннель. Публичный адрес нужен одному: чтобы GitHub (и потом Telegram) достучался до сервера сам —
+вебхук стал мгновенным путём для событий, сторож на опросе (`cmd:watch.release`) остаётся запасным.
+
+**Установщик** — кнопка «Включить» в блоке «Публичный адрес» страницы сервера (или руками: `sh perimeter-server.sh public <домен> [пользователь] [порт]`):
+ставит Caddy (официальный бинарь закреплённой версии `2.11.9`, архив `linux_amd64` сверяется по sha-256 с `deploy/v2/caddy.json`;
+для arm64 бинарь не закреплён — отказ словами), пишет `<BASE>/Caddyfile` и юнит `perimeter-caddy.service` (под пользователем
+службы, право `CAP_NET_BIND_SERVICE` на 80/443; в режиме пользователя — нужен `setcap` один раз под root), настройки —
+`<BASE>/public.env` (`PERIMETER_PUBLIC_DOMAIN`, `PERIMETER_HOOKS_PORT`). Домен — свой (A-запись на сервер, порты 80 и 443
+открыты) или автоматический `<имя>.<ip>.sslip.io` (резолвится в адрес сервера, Let's Encrypt выпускает). Сертификат —
+автоматический. **Наружу торчит только `/hooks/*`** → `reverse_proxy 127.0.0.1:<hooks-port>`; всё прочее — `respond 404`.
+
+| Переменная | По умолчанию | Что |
+|---|---|---|
+| `PERIMETER_HOOKS_PORT` | `8797` | порт HTTP-слушателя вебхуков (только `127.0.0.1`); установщик подбирает первый свободный с 8797 и пишет в юнит supervisor'а. Занят — не беда: строка в журнал, supervisor живёт (сторож — запасной путь) |
+| `PERIMETER_HOOKS_URL` | — | адрес вебхука для окна (`https://<домен>/hooks/github`), пишется в юнит вместе с портом. Слушатель сам свой публичный адрес не знает |
+| `PERIMETER_PUBLIC_ORIGIN` | — | домен Caddy (знает только установщик) |
+
+**Слушатель** (`packages/supervisor/src/hooks.ts`, `GitHubHooks`): только `POST /hooks/github`; без подписки — `404` на всё
+(слушатель «пустой»). Подпись `X-Hub-Signature-256: sha256=<hex>` = HMAC-SHA256(тело, секрет), сравнение за постоянное
+время; нет/неверна — `401`. Повтор доставки по `X-GitHub-Delivery` — в памяти 10 минут: повтор даёт `200 {"duplicate":true}`
+и не вторую реплику. Тело больше 2 МБ — `413`; больше 120 запросов в минуту с адреса (за Caddy — `X-Forwarded-For`) — `429`
+ещё до проверки подписи. Подписка — `~/.perimeter/hooks.json` (0600): `{ version, github: { secret, events, sessionId?, createdAt, pingedAt?, url? } }`.
+
+События → internal-реплика в **подписанную сессию** (`manager.send …, { internal: true }` — будит её), шапка `[github · <вид> · <что>]`:
+`ping` → `[github · ping] GitHub ping — вебхук доставлен: <репозиторий>`; `push` → `[github · push · main]` + коммиты
+списком (до 10, авторы) + compare, тег → `[github · push · тег vX]`, удаление ветки; `release` (published) →
+`[github · релиз vX · опубликован]` + ассеты + ссылка (release-пометка — кнопка «Открыть релиз»); `workflow_run` (completed)
+→ для прогона `release.yml` по тегу `v*` — общий с сторожем разбор (`github.ts · runOutcome`: джобы, шаги, аннотации упавших,
+ассеты; шапка `[github · релиз vX · собран|провал|отменён]`) — **если за тегом стоит сторож, его сессия получает реплику и
+сторож снимается** (`ReleaseWatchers.finishExternal`), иначе — подписанная; прочие workflow — одной строкой;
+`issues` / `pull_request` (opened · closed · assigned · reopened; PR closed → «влит») → `[github · issues · #12 · opened]`
+заголовок — @автор + ссылка; `issue_comment` (created) → `… · commented` к issues или pull_request. Событие не из
+выбранных — `200`, без реплики. API недоступен — реплика всё равно уходит (итог словами из события).
+
+**Протокол** (`frames.ts`, добавки; право — admin-подобное, в бете уровень 1 — все свои): `cmd:hooks.subscribe { sessionId (шапка
+кадра), events?, url? }` → ack `{ github: GithubHook & { secret? }, created }` — **секрет показывается один раз** при создании
+(потом `secretConfigured: true`); `cmd:hooks.get` → `{ github: GithubHook | null }`; `cmd:hooks.unsubscribe` → `{ github: null }`
+(файл удалён, слушатель снова 404); `cmd:hooks.rotateSecret` → новый секрет один раз (`HOOKS_NOT_CONFIGURED` без подписки).
+Ошибки: `SESSION_NOT_FOUND`, `HOOKS_BAD_URL`. Возможность `hooks` — в ack на hello (только supervisor беты). Агенту —
+инструмент `mcp__perimeter__github_subscribe { events? }` (без вопроса; секрет в сессию не выводится — «Сменить секрет» в окне).
+
+**Стенды**: `npx tsx apps/desktop/scripts/hooks-stand.mts` — настоящий Caddy (кэш стенда) с той же Caddyfile, что пишет
+установщик (`perimeter-server.sh caddyfile <домен> <порт>` — печать шаблона), `tls internal` на `localhost:<порт>`, прокси на
+слушатель: `GET /` → 404, `GET /hooks/github` → 405, без подписи → 401, с HMAC → 200 и реплики в сессию, дубль доставки,
+заголовки безопасности — «всё сошлось: 18 проверок». `npx tsx apps/desktop/scripts/public-shot.mts` — страница сервера
+в Chromium без окна (демо-сервер с `DEMO_HOOKS_PORT`, IPC установщика подменён): карточки, «Подписать» → секрет, настоящий
+ping с HMAC → «GitHub на связи», «Отписать» — снимки в `~/.cache/tmp/perimeter-stand/public`. Тесты: `hooks.spec.ts`
+(настоящий http на 127.0.0.1), `wss-hooks.spec.ts` (сокеты), `server-public.spec.ts` (скрипт установщика во временной
+домашней папке с заглушками systemctl/ss/curl/node; настоящий архив Caddy из кэша стенда — sha-256 сходится).
+
 ## Сжатие трафика (permessage-deflate)
 
 WSS договаривается с клиентом о сжатии permessage-deflate (браузерный WebSocket и `ws` предлагают его сами, настройки не нужны). Сообщения от 1 КБ сжимаются (zlib, уровень 6), мелкие уходят как есть; кадры удалённого браузера — без сжатия (JPEG почти не жмётся, жалко CPU). Большие ответы — ресинк ленты, `transcript.get`, `fs.read` — на проводе в разы меньше (в тесте повторяющийся текст ~300 КБ ужимается больше чем в 10 раз). SSH-туннель (`scripts/tunnel.sh`) сам не сжимает, двойного сжатия нет. Выключить можно только в коде — опция `compress: false` у `WssServer`.

@@ -14,12 +14,13 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { createSdkMcpServer, type McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
-import type { DelegateSettings, Event } from '@perimeter/protocol';
+import { HOOK_EVENTS_DEFAULT, type DelegateSettings, type Event, type HookEvent } from '@perimeter/protocol';
 import type { SessionManager, SessionCreateOptions, SpawnInfo } from './session/manager.js';
 import type { ProfileRegistry } from './profiles.js';
 import { realGit, type GitRunner } from './storage.js';
 import { SUPERVISOR_VERSION } from './version.js';
 import type { ReleaseWatchers } from './watchers.js';
+import type { GitHubHooks } from './hooks.js';
 
 // имя сервера делегирования — в ядре сессии (фабрика SDK выставляет ему режим разрешений)
 import { DELEGATE_SERVER } from '@perimeter/engine/src/session/sdk';
@@ -29,6 +30,9 @@ export const DELEGATE_TOOL = 'delegate_to_agent';
 export const WATCH_TOOL = 'watch_release';
 /** Как инструмент зовёт Claude Code (allowedTools — без вопроса: наблюдение безвредно). */
 export const WATCH_TOOL_NAME = `mcp__${DELEGATE_SERVER}__${WATCH_TOOL}`;
+/** Третий инструмент сервера perimeter (23.12): подписка на события GitHub через вебхук — реплики придут в сессию. */
+export const GITHUB_SUBSCRIBE_TOOL = 'github_subscribe';
+export const GITHUB_SUBSCRIBE_TOOL_NAME = `mcp__${DELEGATE_SERVER}__${GITHUB_SUBSCRIBE_TOOL}`;
 /** Сколько наблюдатель ждёт первый ход воркера (итог всё равно приедет родителю сообщением). */
 export const DELEGATE_WAIT_MS = 30 * 60_000;
 /** Фоновый предел наблюдения за воркером: дольше — сообщение «работает дольше обычного». */
@@ -90,6 +94,8 @@ export interface DelegateDeps {
   mcpNamesOf?: (profileExternal: string | undefined) => string[];
   /** сторожа релизов (23.12) для инструмента watch_release; нет — инструмент отвечает «недоступно» (тесты делегирования) */
   watchers?: Pick<ReleaseWatchers, 'start'>;
+  /** вебхук GitHub (23.12) для инструмента github_subscribe; нет — «недоступно» */
+  hooks?: Pick<GitHubHooks, 'subscribe' | 'get'>;
 }
 
 /** Worktree воркера: своя копия рабочей папки на отдельной ветке — воркер может править файлы,
@@ -163,6 +169,15 @@ export const watchArgsSchema = z.object({
   tag: z.string().min(2).max(120).regex(/^v\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?$/).describe('тег релиза: vX.Y.Z (например v0.3.37)'),
 });
 export type WatchArgs = z.infer<typeof watchArgsSchema>;
+
+/** Аргументы github_subscribe: какие события (нет — все). */
+export const githubSubscribeArgsSchema = z.object({
+  events: z.array(z.enum([...HOOK_EVENTS_DEFAULT] as [HookEvent, ...HookEvent[]])).min(1).max(10).optional().describe('какие события получать (нет — все): workflow_run · push · release · issues · pull_request'),
+});
+export type GithubSubscribeArgs = z.infer<typeof githubSubscribeArgsSchema>;
+
+/** Описание github_subscribe: события GitHub приходят в сессию сообщениями; вебхук в настройках репозитория ставит человек. */
+export const GITHUB_SUBSCRIBE_TOOL_DESCRIPTION = 'Подписать ЭТУ сессию на события репозитория GitHub через вебхук сервера Perimeter: push, pull_request, issues, release, workflow_run (итог прогона релиза — с джобами и аннотациями) придут сюда отдельными сообщениями вида [github · push · main]. Работает только если у сервера включён публичный адрес (окно Perimeter → Серверы → Публичный адрес) и вебхук добавлен в настройках репозитория (Settings → Webhooks: адрес и секрет — там же в окне). Секрет в сессию не выводится. Для итога конкретного релиза prefer watch_release { tag }: он не зависит от вебхука. Повторный вызов ничего не дублирует (можно сменить набор событий).';
 
 /** Описание watch_release: модель не должна слежить сама (relwatch.py умирал вместе с сессией — просьба владельца 23.12). */
 export const WATCH_TOOL_DESCRIPTION = 'Следить за релизным прогоном тега (workflow release в GitHub Actions) и принести итог в ЭТУ сессию отдельным сообщением, когда прогон закончится (~10–15 мин; уже завершённый — через пару секунд): «собран: windows ✓ mac ✓, ассеты с размерами» или «провал: джобы, шаги, аннотации». Слежение живёт в supervisor и переживает рестарт процесса сессии. После пуска релиза (пуш тега) вызови это и продолжай работу — не жди. НЕ запускай relwatch.py, не опрашивай API GitHub через curl и не спи в ожидании: только этот инструмент. Повторный вызов с тем же тегом ничего не дублирует.';
@@ -410,9 +425,37 @@ export async function watchReleaseTool(
 }
 
 /**
+ * github_subscribe { events? }: подписать сессию-клиента на события GitHub (callerId — сессия инструмента, не модель). Секрет
+ * в ответ не входит (в транскрипте ему не место): если он создан этим вызовом — человек берёт его в окне («Сменить секрет»).
+ */
+export async function githubSubscribeTool(
+  deps: DelegateDeps,
+  callerId: string,
+  args: GithubSubscribeArgs,
+): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
+  if (!deps.hooks) return { content: [{ type: 'text', text: 'GITHUB_HOOKS_UNAVAILABLE: этот сервер не принимает вебхуки GitHub' }], isError: true };
+  if (!deps.manager.get(callerId)) return { content: [{ type: 'text', text: 'GITHUB_HOOKS_NO_CALLER: сессия не найдена' }], isError: true };
+  const r = deps.hooks.subscribe(callerId, args.events);
+  if (!r.ok) return { content: [{ type: 'text', text: `${r.code}: ${r.error}` }], isError: true };
+  const g = r.value.github;
+  const events = g.events.join(', ');
+  const where = g.url
+    ? `Вебхук в настройках репозитория: ${g.url} (Content type application/json, Secret — секрет сервера, события — Send me everything).`
+    : 'Публичный адрес сервера не включён: включите его в окне Perimeter (Серверы → Публичный адрес), затем добавьте вебхук в настройках репозитория.';
+  return {
+    content: [{
+      type: 'text',
+      text: r.value.created
+        ? `Подписал эту сессию на события GitHub: ${events}. Секрет вебхука создан, но сюда не выводится — его покажет окно Perimeter (Серверы → Вебхук GitHub → «Сменить секрет», один раз). ${where} События придут сюда отдельными сообщениями, ничего не жди.`
+        : `Эта сессия уже подписана на события GitHub: ${events}. ${where} События приходят сюда отдельными сообщениями; ничего не жди и не опрашивай GitHub.`,
+    }],
+  };
+}
+
+/**
  * Конфиг встроенного MCP-сервера делегирования для options.mcpServers конкретной сессии-родителя.
  * Политика always_ask: каждый вызов delegate_to_agent идёт через canUseTool → карточка «Разрешить делегирование» в UI.
- * watch_release — без вопроса (наблюдение безвредно): имя уходит в allowedTools фабрики (supervisor.ts, WATCH_TOOL_NAME).
+ * watch_release и github_subscribe — без вопроса (наблюдение безвредно): имена уходят в allowedTools фабрики (supervisor.ts).
  */
 export function createDelegateServerConfig(deps: DelegateDeps, caller: DelegateCaller): McpServerConfig {
   const server = createSdkMcpServer({
@@ -428,6 +471,11 @@ export function createDelegateServerConfig(deps: DelegateDeps, caller: DelegateC
       description: WATCH_TOOL_DESCRIPTION,
       inputSchema: watchArgsSchema.shape,
       handler: async (args) => watchReleaseTool(deps, caller.callerId, watchArgsSchema.parse(args)),
+    }, {
+      name: GITHUB_SUBSCRIBE_TOOL,
+      description: GITHUB_SUBSCRIBE_TOOL_DESCRIPTION,
+      inputSchema: githubSubscribeArgsSchema.shape,
+      handler: async (args) => githubSubscribeTool(deps, caller.callerId, githubSubscribeArgsSchema.parse(args)),
     }],
   });
   return { ...server, tools: [{ name: DELEGATE_TOOL, permission_policy: 'always_ask' as const }] };

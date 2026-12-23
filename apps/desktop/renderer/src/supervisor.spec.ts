@@ -908,6 +908,62 @@ describe('SupervisorClient', () => {
       expect(computeSyncSuggestions([P('Perimeter ', 'x')], [P('perimeter', '/opt/perimeter')], 'vps')).toEqual([]);
     });
   });
+
+  describe('вебхук GitHub (23.12): cmd:hooks.*', () => {
+    const GH = { url: 'https://perimeter.example/hooks/github', events: ['push', 'issues'], secretConfigured: true, sessionId: S1 };
+    it('get → подписка без секрета или null; subscribe — sessionId в шапке, события и url полями, секрет — из github ack (один раз), created; rotateSecret — секрет; unsubscribe → {}', async () => {
+      const { c, ws } = connected();
+      ws.recv(hello([]));
+      ws.recv(ack(ws.last('cmd:hello')!['id'], { features: ['ping', 'hooks'] }));
+      await vi.advanceTimersByTimeAsync(0);
+      // нет подписки
+      const g0 = c.hooksGet();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ws.last('cmd:hooks.get')).toBeTruthy();
+      ws.recv(ack(ws.last('cmd:hooks.get')!['id'], { github: null }));
+      expect(await g0).toBeNull();
+      // подписка: кадр с sessionId в шапке, events и url — полями
+      const s1 = c.hooksSubscribe({ sessionId: S1, events: ['push', 'issues'], url: GH.url });
+      await vi.advanceTimersByTimeAsync(0);
+      const f = ws.last('cmd:hooks.subscribe')!;
+      expect(f['sessionId']).toBe(S1);
+      expect(f['events']).toEqual(['push', 'issues']);
+      expect(f['url']).toBe(GH.url);
+      ws.recv(ack(f['id'], { github: { ...GH, secret: 'k'.repeat(43) }, created: true }));
+      expect(await s1).toEqual({ github: GH, secret: 'k'.repeat(43), created: true });
+      // повторно — без секрета
+      const s2 = c.hooksSubscribe({ sessionId: S1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ws.last('cmd:hooks.subscribe')!['events']).toBeUndefined();
+      ws.recv(ack(ws.last('cmd:hooks.subscribe')!['id'], { github: GH, created: false }));
+      expect(await s2).toEqual({ github: GH, created: false });
+      // get — статус с pingedAt
+      const g1 = c.hooksGet();
+      await vi.advanceTimersByTimeAsync(0);
+      ws.recv(ack(ws.last('cmd:hooks.get')!['id'], { github: { ...GH, pingedAt: 5 } }));
+      expect(await g1).toEqual({ ...GH, pingedAt: 5 });
+      // смена секрета
+      const r = c.hooksRotateSecret();
+      await vi.advanceTimersByTimeAsync(0);
+      ws.recv(ack(ws.last('cmd:hooks.rotateSecret')!['id'], { github: { ...GH, secret: 'n'.repeat(43) } }));
+      expect(await r).toEqual({ github: GH, secret: 'n'.repeat(43) });
+      // отписка
+      const u = c.hooksUnsubscribe();
+      await vi.advanceTimersByTimeAsync(0);
+      ws.recv(ack(ws.last('cmd:hooks.unsubscribe')!['id'], { github: null }));
+      await u;
+      // старый сервер (пустой ack) — UNSUPPORTED словами
+      const g2 = c.hooksGet();
+      await vi.advanceTimersByTimeAsync(0);
+      ws.recv(ack(ws.last('cmd:hooks.get')!['id']));
+      await expect(g2).rejects.toMatchObject({ code: 'UNSUPPORTED' });
+      // ответ без секрета на rotate — BAD_REPLY
+      const r2 = c.hooksRotateSecret();
+      await vi.advanceTimersByTimeAsync(0);
+      ws.recv(ack(ws.last('cmd:hooks.rotateSecret')!['id'], { github: GH }));
+      await expect(r2).rejects.toMatchObject({ code: 'BAD_REPLY' });
+    });
+  });
 });
 
 describe('Esc — тихий стоп, а не «ход упал»', () => {

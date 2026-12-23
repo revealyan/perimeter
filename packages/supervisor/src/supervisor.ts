@@ -11,7 +11,7 @@ import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { StateStore } from './state-store.js';
 import { ThinkingStore } from './thinkingStore.js';
 import { ensureDockerHost } from './dockerEnv.js';
-import { createDelegateServerConfig, DELEGATE_SERVER, DelegatePrefsStore, WATCH_TOOL_NAME, type DelegateDeps } from './delegate.js';
+import { createDelegateServerConfig, DELEGATE_SERVER, DelegatePrefsStore, GITHUB_SUBSCRIBE_TOOL_NAME, WATCH_TOOL_NAME, type DelegateDeps } from './delegate.js';
 import { ServerSettingsStore } from './serverSettings.js';
 import { readUserMcp } from './mcp.js';
 import { TASK_TOOLS } from './session/tasks.js';
@@ -26,6 +26,7 @@ import { PrewarmPool, ProfilePools, poolProfiles } from './pool.js';
 import { HarnessRegistry } from './harness/registry.js';
 import { FeedJournal } from './feed/journal.js';
 import { ReleaseWatchers, releaseRepo } from './watchers.js';
+import { GitHubHooks } from './hooks.js';
 
 export interface SupervisorOptions {
   port: number;
@@ -69,7 +70,7 @@ export interface SupervisorOptions {
   rbProfileDir?: string;
 }
 
-export async function startSupervisor(opts: SupervisorOptions): Promise<{ manager: SessionManager; server: WssServer; port: number; stop: () => Promise<void>; pool: ProfilePools | null }> {
+export async function startSupervisor(opts: SupervisorOptions): Promise<{ manager: SessionManager; server: WssServer; port: number; hooks: GitHubHooks; stop: () => Promise<void>; pool: ProfilePools | null }> {
   // временные профили браузеров прошлых запусков: хромиум умирает вместе со службой раньше своего cleanup()
   // (30.11: 219 каталогов, 1.9 ГБ — tmpfs /tmp на сервере переполнился); живые браузеры не трогаем
   const swept = sweepTmpProfiles();
@@ -186,8 +187,8 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
       ...(sess.parentSessionId !== undefined && sess.editable !== true ? { readonly: true } : {}),
       ...tools,
       ...(delegateOn
-        // watch_release — без вопроса (наблюдение безвредно): в allowedTools; delegate_to_agent — always_ask в конфиге сервера
-        ? { allowedTools: [...(tools.allowedTools ?? []), WATCH_TOOL_NAME], mcpServers: { [DELEGATE_SERVER]: createDelegateServerConfig(delegateDeps, { callerId: sessionId }) } }
+        // watch_release и github_subscribe — без вопроса (наблюдение безвредно): в allowedTools; delegate_to_agent — always_ask в конфиге сервера
+        ? { allowedTools: [...(tools.allowedTools ?? []), WATCH_TOOL_NAME, GITHUB_SUBSCRIBE_TOOL_NAME], mcpServers: { [DELEGATE_SERVER]: createDelegateServerConfig(delegateDeps, { callerId: sessionId }) } }
         : {}),
     });
   };
@@ -219,6 +220,16 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
     file: join(dirname(stateFile), 'watchers.json'),
     repo: releaseRepo(join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'apps', 'desktop', 'package.json')),
   });
+  // вебхук GitHub (23.12): подписка и секрет — hooks.json рядом с реестром (0600, переживает рестарт); слушатель —
+  // 127.0.0.1:<PERIMETER_HOOKS_PORT> (8797), наружу его выпускает Caddy публичного адреса (установщик); адрес вебхука
+  // для окна — PERIMETER_HOOKS_URL службы. Занятый порт — не беда: сторож на опросе остаётся запасным путём
+  const hooks = new GitHubHooks({
+    manager,
+    file: join(dirname(stateFile), 'hooks.json'),
+    url: process.env['PERIMETER_HOOKS_URL'],
+    watchers,
+    log: (l) => console.log(l),
+  });
   const delegateDeps: DelegateDeps = {
     manager,
     profiles,
@@ -226,6 +237,7 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
     resumeFactory: (sid, info) => resumeFactory(sid, info),
     prefs: delegatePrefs,
     watchers,
+    hooks,
     mcpNamesOf: (name) => {
       try { return Object.keys(readUserMcp(explicitConfigDir(profiles.get(profiles.external(name))))); } catch { return []; }
     },
@@ -295,6 +307,7 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
     delegatePrefs,
     serverSettings,
     watchers,
+    hooks,
     accounts: { root: accountsRoot(profilesFile), mcpSharedFile: join(dirname(profilesFile), 'mcp-shared.json') },
     dataPaths: { thinkingFile: join(dirname(stateFile), 'thinking.log'), rbProfileDir: rbProfile },
     ...(pool ? { pool } : {}),
@@ -345,6 +358,9 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
   void harnesses.refresh().catch((err) => console.log(`[harness] версии не получены — ${String((err as Error)?.message ?? err)}`));
   // сторожа релизов прошлого процесса — продолжают (опрос пойдёт по очереди, не залпом)
   watchers.resume();
+  // слушатель вебхуков (только loopback; локальному supervisor «этого компьютера» он не нужен): занят — строка в журнал,
+  // supervisor живёт (сторож — запасной путь)
+  if (opts.transport !== 'stdio') await hooks.start();
 
   let persistWarned = false;
   const persist = () => {
@@ -374,5 +390,5 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
     pool?.stop();
     await server.stop();
   };
-  return { manager, server, port, stop, pool };
+  return { manager, server, port, hooks, stop, pool };
 }

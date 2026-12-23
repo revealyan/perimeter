@@ -180,6 +180,17 @@ declare global {
       serverUninstall?(connId: string, opts: { projects: boolean; claudeHome: boolean; docker: boolean; dry: boolean }): Promise<{ ok: boolean; message: string }>;
       /** ход установки/отката строками; возвращает отписку */
       onServerLog?(cb: (m: { connId: string; line: string }) => void): () => void;
+      // ─── публичный адрес беты (23.12): Caddy на сервере, наружу только /hooks/* ───
+      /** что с публичным адресом: домен (пусто — выключен), порт слушателя вебхуков, Caddy и его служба */
+      publicStatus?(connId: string): Promise<{ ok: boolean; message?: string; publicDomain?: string; publicPort?: number; caddy?: boolean; caddyActive?: string; managed?: boolean; plan?: string }>;
+      /** включить: свой домен или автоматический <имя>.<ip>.sslip.io; serviceUser — при входе под root */
+      publicEnable?(connId: string, opts: { domain?: string; sslip?: boolean }, serviceUser?: string): Promise<{ ok: boolean; message: string; domain: string }>;
+      /** выключить: Caddy снят, supervisor перезапущен без слушателя */
+      publicDisable?(connId: string): Promise<{ ok: boolean; message: string }>;
+      /** «отвечает»: GET https://<домен>/hooks/github без подписи — код слушателя (401/404/405 — Caddy и слушатель на месте) */
+      publicCheck?(domain: string): Promise<{ ok: boolean; status?: number; error?: string }>;
+      /** какой автоматический адрес получится на сервере (показать до включения) */
+      publicSslip?(connId: string): Promise<{ domain: string }>;
       // ─── Perimeter v2 на сервере ───
       /** что стоит и под кем окажемся (perimeter-v2 status) */
       v2Status?(connId: string): Promise<PerimeterV2Status>;

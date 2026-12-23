@@ -412,12 +412,14 @@ export function lastAction(items: FeedItem[], printing: string | null): string {
   return printing ? 'пишет ответ…' : 'думает…';
 }
 
-// ─── internal-записи: итог воркера, сторож релиза ──────────────────────────────
+// ─── internal-записи: итог воркера, сторож релиза, вебхук GitHub ───────────────
 
 /** Репозиторий релизов — как у сервера (watchers.ts · DEFAULT_REPO): страница релиза по тегу, когда флаг кадра потерялся. */
 const RELEASE_REPO = 'revealyan/perimeter';
-/** Шапка реплики сторожа релиза (supervisor/src/watchers.ts): `[сторож · релиз v0.3.37 · собран|провал|отменён]`. */
-const RELEASE_HEAD = /^\[сторож · релиз (v\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?) · ([^\]]+)\]/;
+/** Шапка итога релиза — сторож на опросе или вебхук GitHub (supervisor/src/github.ts · runOutcome): `[сторож|github · релиз v0.3.37 · собран|провал|отменён|опубликован]`. */
+const RELEASE_HEAD = /^\[(сторож|github) · релиз (v\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?) · ([^\]]+)\]/;
+/** Шапка реплики вебхука GitHub (supervisor/src/hooks.ts): `[github · push · main]`, `[github · issues · #12 · opened]`, `[github · ping]`. */
+const GITHUB_HEAD = /^\[github · ([a-z_]+|ping|релиз)[ ·\]]/;
 /** Шапка итога воркера (supervisor/src/delegate.ts · workerDoneText): `[воркер «…» · …]`. */
 const WORKER_HEAD = /^\[воркер «/;
 
@@ -432,7 +434,7 @@ export function isInternalItem(it: FeedItem): boolean {
   if (it.kind !== 'user') return false;
   if (it.data['internal'] === true) return true;
   const t = str(it.data['text']);
-  return RELEASE_HEAD.test(t) || WORKER_HEAD.test(t);
+  return RELEASE_HEAD.test(t) || GITHUB_HEAD.test(t) || WORKER_HEAD.test(t);
 }
 
 /** Итог релиза в записи (тег, страница, собран ли): из кадра (release) или по шапке текста; не релиз — null. */
@@ -441,20 +443,22 @@ export function releaseNoteOf(it: FeedItem): ReleaseNoteView | null {
   const r = asObj(it.data['release']);
   if (r && str(r['tag']) !== '' && str(r['url']) !== '') return { tag: str(r['tag']), url: str(r['url']), ok: r['ok'] === true };
   const m = RELEASE_HEAD.exec(str(it.data['text']));
-  return m ? { tag: m[1]!, url: `https://github.com/${RELEASE_REPO}/releases/tag/${m[1]}`, ok: m[2] === 'собран' } : null;
+  return m ? { tag: m[2]!, url: `https://github.com/${RELEASE_REPO}/releases/tag/${m[2]}`, ok: m[3] === 'собран' || m[3] === 'опубликован' } : null;
 }
 
-/** Подпись internal-записи вместо «ты»: «сторож · релиз vX», «воркер», иначе «сервер». */
+/** Подпись internal-записи вместо «ты»: «сторож · релиз vX», «github · push», «воркер», иначе «сервер». */
 export function internalTitle(it: FeedItem): string {
   const t = str(it.data['text']);
   const m = RELEASE_HEAD.exec(t);
-  if (m) return `сторож · релиз ${m[1]}`;
+  if (m) return `${m[1]} · релиз ${m[2]}`;
+  const g = GITHUB_HEAD.exec(t);
+  if (g) return g[1] === 'ping' ? 'github · ping' : `github · ${g[1]}`;
   const w = /^\[воркер «(.+?)»/.exec(t);
   if (w) return `воркер «${w[1]}»`;
   return 'сервер';
 }
 
-/** Первая строка шапки `[сторож · релиз vX · исход]` / `[воркер «…» · …]` — записью в ленте она не нужна (подпись уже есть). */
+/** Первая строка шапки `[сторож · релиз vX · исход]` / `[github · push · main]` / `[воркер «…» · …]` — записью в ленте она не нужна (подпись уже есть). */
 export function internalBody(it: FeedItem): string {
   const t = str(it.data['text']);
   const nl = t.indexOf('\n');

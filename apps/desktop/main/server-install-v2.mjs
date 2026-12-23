@@ -83,7 +83,7 @@ export function parseUninstallPlanV2(text) {
 
 /** Домен или пусто: без схемы, без пути, без пробелов; порт оставляем (стенд). */
 export function cleanDomain(s) {
-  const d = String(s ?? '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '').toLowerCase();
+  const d = String(s ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
   if (!d || /\s/.test(d)) return '';
   if (!/^[a-z0-9.-]+(:\d{1,5})?$/.test(d)) return '';
   return d;

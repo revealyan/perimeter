@@ -1,7 +1,7 @@
 // Клиент supervisor'а в рендерере: WSS, реконнект с догоном по lastSeq,
 // дедупликация по seq, живые карточки разрешений, запросы с ответом (ack/err по id).
 
-import { PROTOCOL_VERSION, helloFeatures, parseFrame, sanitizeLastSeq, serverSettingsSchema, type CustomModel, type EffortLevel, type Event, type ModelInfoFrame, type SessionRuntime, type StorageInfoFrame, type UsageInfo, type Inventory, type EnvProbe, type HarnessInfo } from '@perimeter/protocol';
+import { PROTOCOL_VERSION, githubHookSchema, helloFeatures, parseFrame, sanitizeLastSeq, serverSettingsSchema, type CustomModel, type EffortLevel, type Event, type GithubHook, type HookEvent, type ModelInfoFrame, type SessionRuntime, type StorageInfoFrame, type UsageInfo, type Inventory, type EnvProbe, type HarnessInfo } from '@perimeter/protocol';
 export type { UsageInfo, UsageWindow } from '@perimeter/protocol';
 import {
   parseFsList, parseFsRead, parseGitStatus, parseNetPorts, parseTermInfo, parseTermList,
@@ -281,6 +281,21 @@ function normDelegateSettings(data: unknown): DelegateSettings {
   const d = (data ?? {}) as Partial<DelegateSettings>;
   const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
   return { account: str(d.account), mode: str(d.mode) };
+}
+
+/** Подписка на вебхук GitHub (23.12): вид для окна — без секрета; `github: null` — подписки нет (слушатель 404 на всё). */
+export type GithubHookView = GithubHook;
+/** ack cmd:hooks.* → { github, secret?, created? }; пустой ack старого сервера или вид не той формы — null (→ UNSUPPORTED словами). */
+function parseGithubAck(data: unknown): { github: GithubHook | null; secret?: string; created?: boolean } | null {
+  if (data === null || typeof data !== 'object' || !('github' in data)) return null;
+  const d = data as { github: unknown; created?: unknown };
+  if (d.github === null) return { github: null };
+  if (typeof d.github !== 'object' || d.github === null) return null;
+  // секрет — внутри github (GithubHook & { secret }), только при создании/смене
+  const { secret, ...rest } = d.github as Record<string, unknown>;
+  const r = githubHookSchema.safeParse(rest);
+  if (!r.success) return null;
+  return { github: r.data, ...(typeof secret === 'string' && secret ? { secret } : {}), ...(typeof d.created === 'boolean' ? { created: d.created } : {}) };
 }
 
 /** Настройки сервера «сколько живут сессии» (22.12): простой спокойной сессии до остановки процесса, мс; 0 — никогда. */
@@ -1733,6 +1748,32 @@ export class SupervisorClient {
   /** Останавливать процесс после простоя (мс; 0 — никогда): действует сразу и переживает рестарт supervisor'а. */
   setServerSettings(patch: { idleTimeoutMs: number }): Promise<ServerSettings> {
     return this.panelCmd({ type: 'cmd:server.settings.set', ...patch }, parseServerSettings, 'настройку простоя сессий (server.settings)');
+  }
+
+  // ─── вебхук GitHub (23.12): подписка сессии на события; секрет показывается один раз (ack subscribe / rotateSecret) ───
+
+  /** Подписка сервера (null — её нет). Шлём только серверу с возможностью hooks. */
+  async hooksGet(): Promise<GithubHookView | null> {
+    return (await this.panelCmd({ type: 'cmd:hooks.get' }, parseGithubAck, 'вебхук GitHub (hooks)')).github;
+  }
+
+  /** Подписать сессию на события (все, если events не заданы); url — адрес вебхука от окна (публичный адрес установщика). Секрет — в ответе, только при создании. */
+  async hooksSubscribe(o: { sessionId: string; events?: HookEvent[]; url?: string }): Promise<{ github: GithubHookView; secret?: string; created: boolean }> {
+    const r = await this.panelCmd({ type: 'cmd:hooks.subscribe', sessionId: o.sessionId, ...(o.events ? { events: o.events } : {}), ...(o.url ? { url: o.url } : {}) }, parseGithubAck, 'вебхук GitHub (hooks)');
+    if (r.github === null) throw new CmdError('BAD_REPLY', 'supervisor не вернул подписку');
+    return { github: r.github, ...(r.secret ? { secret: r.secret } : {}), created: r.created === true };
+  }
+
+  /** Отписать: подписка и секрет удалены, слушатель снова «пустой». */
+  async hooksUnsubscribe(): Promise<void> {
+    await this.panelCmd({ type: 'cmd:hooks.unsubscribe' }, parseGithubAck, 'вебхук GitHub (hooks)');
+  }
+
+  /** Новый секрет — в ответе один раз; старый перестаёт действовать сразу. */
+  async hooksRotateSecret(): Promise<{ github: GithubHookView; secret: string }> {
+    const r = await this.panelCmd({ type: 'cmd:hooks.rotateSecret' }, parseGithubAck, 'вебхук GitHub (hooks)');
+    if (r.github === null || !r.secret) throw new CmdError('BAD_REPLY', 'supervisor не вернул новый секрет');
+    return { github: r.github, secret: r.secret };
   }
 
   async mcpCatalogSearch(query: string): Promise<{ entries: McpCatalogEntry[]; skipped: number }> {

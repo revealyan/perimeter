@@ -8,8 +8,10 @@ import { isWriteTool, wrapReadonly } from './session/sdk.js';
 import {
   createDelegateServerConfig, delegateRun, delegateValidate, makeWorktree, waitChildResult, watchArgsSchema, watchReleaseTool, worktreeChanges,
   DelegatePrefsStore, DELEGATE_TOOL, WATCH_TOOL, WATCH_TOOL_DESCRIPTION, WATCH_TOOL_NAME,
+  GITHUB_SUBSCRIBE_TOOL, GITHUB_SUBSCRIBE_TOOL_DESCRIPTION, GITHUB_SUBSCRIBE_TOOL_NAME, githubSubscribeArgsSchema, githubSubscribeTool,
   type DelegateDeps,
 } from './delegate.js';
+import type { HookEvent } from '@perimeter/protocol';
 import type { GitRunner } from './storage.js';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -323,6 +325,49 @@ describe('watch_release (23.12): второй инструмент сервер�
     const cfg = createDelegateServerConfig(deps, { callerId: '11111111-1111-4111-8111-111111111111' }) as unknown as { tools: unknown; name: string };
     expect(cfg.tools).toEqual([{ name: DELEGATE_TOOL, permission_policy: 'always_ask' }]);
     expect(cfg.name).toBe('perimeter');
+  });
+});
+
+describe('github_subscribe (23.12): третий инструмент сервера perimeter — события GitHub через вебхук в эту сессию', () => {
+  it('обработчик напрямую: подписывает сессию-клиента; созданный секрет в ответ НЕ входит (окно покажет); повторно — «уже подписана»; нет сессии — NO_CALLER; сервер без вебхуков — UNAVAILABLE; ошибка подписки — с кодом', async () => {
+    const { manager, deps } = setup();
+    const parentId = manager.create({ name: 'родитель', cwd: process.cwd(), profile: 'yan', factory: queryLike(workerScript) });
+    const calls: Array<[string, HookEvent[] | undefined]> = [];
+    deps.hooks = {
+      subscribe: (sid, events) => { calls.push([sid, events]); return { ok: true, value: { created: true, github: { url: 'https://perimeter.example/hooks/github', events: events ?? ['push'], secretConfigured: true, sessionId: sid, secret: 'S'.repeat(43) } } }; },
+      get: () => null,
+    };
+    const res = await githubSubscribeTool(deps, parentId, { events: ['push', 'pull_request'] });
+    expect(res.isError).toBeUndefined();
+    expect(res.content[0]!.text).toContain('Подписал эту сессию на события GitHub: push, pull_request');
+    expect(res.content[0]!.text).toContain('https://perimeter.example/hooks/github');
+    expect(res.content[0]!.text).not.toContain('S'.repeat(43)); // секрет — не в транскрипт
+    expect(res.content[0]!.text).toContain('Сменить секрет');
+    expect(calls).toEqual([[parentId, ['push', 'pull_request']]]);
+    deps.hooks = { subscribe: () => ({ ok: true, value: { created: false, github: { url: '', events: ['push'], secretConfigured: true, sessionId: parentId } } }), get: () => null };
+    const again = await githubSubscribeTool(deps, parentId, {});
+    expect(again.isError).toBeUndefined();
+    expect(again.content[0]!.text).toContain('уже подписана на события GitHub: push');
+    expect(again.content[0]!.text).toContain('Публичный адрес сервера не включён');
+    expect((await githubSubscribeTool(deps, 'нет-сессии', {})).content[0]!.text).toContain('GITHUB_HOOKS_NO_CALLER');
+    const bare = setup();
+    const p2 = bare.manager.create({ name: 'р', cwd: process.cwd(), profile: 'yan', factory: queryLike(workerScript) });
+    expect((await githubSubscribeTool(bare.deps, p2, {})).content[0]!.text).toContain('GITHUB_HOOKS_UNAVAILABLE');
+    deps.hooks = { subscribe: () => ({ ok: false, code: 'SESSION_NOT_FOUND', error: 'нет сессии' }), get: () => null };
+    const bad = await githubSubscribeTool(deps, parentId, {});
+    expect(bad.isError).toBe(true);
+    expect(bad.content[0]!.text).toContain('SESSION_NOT_FOUND: нет сессии');
+  });
+
+  it('аргумент — события из списка (1..10) или пусто; имя — mcp__perimeter__github_subscribe; описание: куда смотреть и что секрет не выводится', () => {
+    expect(githubSubscribeArgsSchema.safeParse({}).success).toBe(true);
+    expect(githubSubscribeArgsSchema.safeParse({ events: ['push'] }).success).toBe(true);
+    expect(githubSubscribeArgsSchema.safeParse({ events: ['ping'] }).success).toBe(false);
+    expect(githubSubscribeArgsSchema.safeParse({ events: [] }).success).toBe(false);
+    expect(GITHUB_SUBSCRIBE_TOOL).toBe('github_subscribe');
+    expect(GITHUB_SUBSCRIBE_TOOL_NAME).toBe('mcp__perimeter__github_subscribe');
+    expect(GITHUB_SUBSCRIBE_TOOL_DESCRIPTION).toContain('Секрет в сессию не выводится');
+    expect(GITHUB_SUBSCRIBE_TOOL_DESCRIPTION).toContain('[github · push · main]');
   });
 });
 

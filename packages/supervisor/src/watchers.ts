@@ -2,19 +2,31 @@
 // supervisor'е, а не в сессии агента: переживает рестарт supervisor'а (~/.perimeter/watchers.json) и смерть сессии
 // (дважды за сутки relwatch.py в сессии умирал вместе с её процессом, итог релиза смотрели руками). Итог — internal-реплика
 // в сессию, которая попросила (как итог воркера делегирования: manager.send …, { internal: true }) — она же будит сессию.
-// Опрос публичного API GitHub (supervisor слушает только 127.0.0.1 за ssh-туннелем — инвариант 6, вебхуков нет):
+// Опрос публичного API GitHub (запасной путь — с 23.12 есть и вебхук, hooks.ts):
 //   actions/workflows/release.yml/runs?branch=<tag> → run по тегу (и sha, если указан), пока status != completed;
-//   по завершении — runs/<id>/jobs, для упавших — check-runs/<job_id>/annotations (до 10, с диффами Expected/Received),
-//   releases/tags/<tag> — ассеты. Лимит без токена — 60 запросов/час: один сторож ≈ 15–20 запросов за релиз (опрос
-//   раз в минуту, пока идёт), несколько тегов — интервал 90 с; 403/429 — отступ до сброса часа (x-ratelimit-reset).
+//   по завершении — разбор итога общий с вебхуком (github.ts · runOutcome: джобы, аннотации упавших, ассеты).
+//   Лимит без токена — 60 запросов/час: один сторож ≈ 15–20 запросов за релиз (опрос раз в минуту, пока идёт),
+//   несколько тегов — интервал 90 с; 403/429 — отступ до сброса часа (x-ratelimit-reset).
 // Сессии нет (удалена) — сторож заканчивает молча, итог — в журнал сервера. GITHUB_TOKEN окружения — только лимиты,
-// в лог не пишется.
+// в лог не пишется. Вебхук принёс итог раньше (workflow_run completed) — finishExternal снимает сторожа той же репликой.
 
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ReleaseNote, ReleaseWatch } from '@perimeter/protocol';
 import type { SessionManager } from './session/manager.js';
+import {
+  ANNOTATION_MAX, ApiFailure, GITHUB_API, RATE_RETRY_MS, RELEASE_WORKFLOW, REPLY_MAX, RateLimited,
+  clipText, elapsedLabel, githubApi, isObj, objs, releaseRepo, releaseUrl, runOutcome, runUrl,
+  type GhRun, type GitHubApi, type RunOutcome, type WatchFetch,
+} from './github.js';
+
+// публичные имена общего модуля — на прежнем месте (спеки, demo-server, index.ts)
+export {
+  ANNOTATION_MAX as WATCH_ANNOTATION_MAX, ApiFailure, DEFAULT_REPO, GITHUB_API, RateLimited, RELEASE_WORKFLOW, REPLY_MAX as WATCH_REPLY_MAX, RATE_RETRY_MS as WATCH_RATE_RETRY_MS,
+  clipText, fmtSize, releaseRepo, releaseUrl, repoOfUrl, runUrl,
+  type ApiResponse, type GhAnnotation, type GhAsset, type GhJob, type GhRelease, type GhRun, type WatchFetch, type WatchFetchResponse,
+} from './github.js';
 
 /** Опрос одного сторожа. */
 export const WATCH_POLL_MS = 60_000;
@@ -22,81 +34,10 @@ export const WATCH_POLL_MS = 60_000;
 export const WATCH_POLL_MS_MANY = 90_000;
 /** Дольше часа прогон не завершился (или не появился) — «не дождался», сторож снят: лимит API не бесконечный. */
 export const WATCH_MAX_MS = 60 * 60_000;
-/** 403/429 без заголовка сброса — отступ на 5 минут. */
-export const WATCH_RATE_RETRY_MS = 5 * 60_000;
 /** Одновременно (каждый — запрос в минуту-полторы). */
 export const WATCH_LIMIT = 5;
-/** Аннотаций упавших джобов в реплике — не больше (остальное — в Actions). */
-export const WATCH_ANNOTATION_MAX = 10;
-/** Реплика целиком — не длиннее (кадр и лента окну). */
-export const WATCH_REPLY_MAX = 8 * 1024;
-export const GITHUB_API = 'https://api.github.com';
-/** Файл workflow релиза беты (тег v* → release.yml). */
-export const RELEASE_WORKFLOW = 'release.yml';
-/** Репозиторий по умолчанию — как scripts/relwatch.py; на сервере сборка без package.json проекта. */
-export const DEFAULT_REPO = 'revealyan/perimeter';
 /** Первый опрос после рестарта — по очереди с таким шагом (не залпом). */
 const RESUME_STAGGER_MS = 1500;
-/** Один запрос к API — не дольше. */
-const REQUEST_TIMEOUT_MS = 20_000;
-
-export function releaseUrl(repo: string, tag: string): string {
-  return `https://github.com/${repo}/releases/tag/${tag}`;
-}
-function runUrl(repo: string, runId: number): string {
-  return `https://github.com/${repo}/actions/runs/${runId}`;
-}
-
-/** `git+https://github.com/owner/repo.git` | `https://github.com/owner/repo` | `ssh://git@github.com/owner/repo.git` | `owner/repo` → `owner/repo`; иначе null. */
-export function repoOfUrl(url: string | undefined): string | null {
-  if (!url) return null;
-  const m = /(?:github\.com[:/]|^)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(url.trim());
-  return m ? `${m[1]}/${m[2]}` : null;
-}
-
-/**
- * Репозиторий релизов: PERIMETER_RELEASE_REPO (`owner/repo` или url) → `repository.url` в package.json приложения
- * (путь даёт startSupervisor: запуск из исходников; сборка сервера — один файл, package.json проекта при ней нет) →
- * по умолчанию — репозиторий Perimeter, как в relwatch.py.
- */
-export function releaseRepo(appPackageJson?: string): string {
-  const env = process.env['PERIMETER_RELEASE_REPO'];
-  const fromEnv = repoOfUrl(env) ?? (env && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(env) ? env : null);
-  if (fromEnv) return fromEnv;
-  if (appPackageJson && existsSync(appPackageJson)) {
-    try {
-      const pkg = JSON.parse(readFileSync(appPackageJson, 'utf8')) as { repository?: string | { url?: string } };
-      const url = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url;
-      const repo = repoOfUrl(url);
-      if (repo) return repo;
-    } catch { /* битый — умолчание */ }
-  }
-  return DEFAULT_REPO;
-}
-
-export interface WatchFetchResponse {
-  status: number;
-  text(): Promise<string>;
-  json(): Promise<unknown>;
-  headers: { get(name: string): string | null };
-}
-export type WatchFetch = (url: string, init: { headers: Record<string, string>; signal: AbortSignal }) => Promise<WatchFetchResponse>;
-
-/** Ответ API, который ждёт разбор: статус, тело, заголовки (Headers настоящего fetch или словарь фейка). */
-export interface ApiResponse {
-  status: number;
-  body: unknown;
-  header(name: string): string | null;
-}
-
-/** 403/429 — лимит API: сторож отступает до retryAt. */
-export class RateLimited extends Error {
-  constructor(readonly retryAt: number, message: string) { super(message); }
-}
-/** Другой отказ API (сеть, 5xx, 404 не там, где ждали): сторож попробует в следующий опрос. */
-export class ApiFailure extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
-}
 
 /** Зависимости сторожей — всё уже есть в startSupervisor; в тестах подменяется API (fetchImpl + baseUrl) и часы. */
 export interface WatchDeps {
@@ -127,45 +68,7 @@ interface WatchFile { version: 1; watches: SavedWatch[] }
 type Watch = ReleaseWatch;
 type StartResult = { ok: true; watch: ReleaseWatch; existing: boolean } | { ok: false; code: 'SESSION_NOT_FOUND' | 'WATCH_EXISTS' | 'WATCH_LIMIT'; error: string };
 
-interface GhRun { id: number; head_branch?: string; head_sha?: string; name?: string; status?: string; conclusion?: string | null; created_at?: string; run_started_at?: string | null; html_url?: string }
-interface GhStep { name?: string; status?: string; conclusion?: string | null; number?: number }
-interface GhJob { id: number; name?: string; status?: string; conclusion?: string | null; started_at?: string | null; completed_at?: string | null; steps?: GhStep[]; html_url?: string }
-interface GhAnnotation { annotation_level?: string; message?: string; title?: string | null; path?: string | null; start_line?: number | null; raw_details?: string | null }
-interface GhAsset { name?: string; size?: number; browser_download_url?: string }
-interface GhRelease { tag_name?: string; draft?: boolean; prerelease?: boolean; assets?: GhAsset[]; html_url?: string }
-
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-/** Массив из ответа API: только объекты, как T. */
-const objs = <T>(v: unknown): T[] => (Array.isArray(v) ? v.filter(isObj) : []) as unknown as T[];
-const str = (v: unknown): string => (typeof v === 'string' ? v : '');
-const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
-
-/** «96,2 МБ» / «96 МБ» / «48 КБ» / «1,2 ГБ» / «512 Б» (от 100 МБ — целое, без лишнего «,0»). */
-export function fmtSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} Б`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${Math.round(kb)} КБ`;
-  const mb = kb / 1024;
-  if (mb < 1024) return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1).replace(/\.0$/, '').replace('.', ',')} МБ`;
-  const gb = mb / 1024;
-  return `${(gb >= 100 ? Math.round(gb) : gb.toFixed(2).replace(/\.?0+$/, '')).toString().replace('.', ',')} ГБ`;
-}
-
-/** «12 мин» / «1 ч 03 мин» по времени хода прогона. */
-function elapsedLabel(fromIso: string | undefined, now: number): string {
-  const from = fromIso ? Date.parse(fromIso) : NaN;
-  if (!Number.isFinite(from)) return 'идёт';
-  const m = Math.max(0, Math.round((now - from) / 60_000));
-  return m < 60 ? `идёт ${m} мин` : `идёт ${Math.floor(m / 60)} ч ${String(m % 60).padStart(2, '0')} мин`;
-}
-
 const clock = (ms: number): string => new Date(ms).toTimeString().slice(0, 5);
-
-/** Обрезать текст до limit с честной пометкой. */
-export function clipText(s: string, limit: number): string {
-  const one = s.replace(/\r\n/g, '\n').trim();
-  return one.length <= limit ? one : `${one.slice(0, limit)}…[обрезано, всего ${one.length} знаков]`;
-}
 
 export class ReleaseWatchers {
   private readonly watches = new Map<string, Watch>();
@@ -173,9 +76,7 @@ export class ReleaseWatchers {
   private readonly inflight = new Set<string>();
   private readonly file: string | undefined;
   private readonly repo: string;
-  private readonly baseUrl: string;
-  private readonly fetchImpl: WatchFetch;
-  private readonly token: string | undefined;
+  private readonly api: GitHubApi;
   private readonly pollMs: number;
   private readonly autoPoll: boolean;
   private readonly now: () => number;
@@ -187,17 +88,17 @@ export class ReleaseWatchers {
     this.log = deps.log ?? ((l) => console.log(l));
     this.file = deps.file;
     this.repo = deps.repo ?? releaseRepo();
-    this.baseUrl = (deps.baseUrl ?? GITHUB_API).replace(/\/+$/, '');
-    this.fetchImpl = deps.fetchImpl ?? ((url, init) => fetch(url, init) as unknown as Promise<WatchFetchResponse>);
-    // токен — только для заголовка Authorization: всё вне печатного ASCII (битое значение) заголовок не примет — без токена
     const token = deps.token !== undefined ? deps.token : process.env['GITHUB_TOKEN'];
-    this.token = token && /^[\x21-\x7e]+$/.test(token) ? token : undefined;
-    if (token && this.token === undefined) this.log('[watch] GITHUB_TOKEN не печатаемых символов — опрос без токена');
+    if (token && !/^[\x21-\x7e]+$/.test(token)) this.log('[watch] GITHUB_TOKEN не печатаемых символов — опрос без токена');
+    this.api = githubApi({ baseUrl: deps.baseUrl, fetchImpl: deps.fetchImpl, token: deps.token, now: deps.now });
     this.pollMs = deps.pollMs ?? WATCH_POLL_MS;
     this.autoPoll = deps.autoPoll !== false;
     this.now = deps.now ?? (() => Date.now());
     if (deps.onChange) this.listeners.push(deps.onChange);
   }
+
+  /** Репозиторий, чьи прогоны смотрит сторож (вебхук сверяет с ним события workflow_run). */
+  get repoName(): string { return this.repo; }
 
   /** Подписаться на изменения сторожей (WssServer → event:watch клиентам). */
   onChange(fn: (w: ReleaseWatch) => void): void {
@@ -251,6 +152,18 @@ export class ReleaseWatchers {
     this.changed(final);
     this.log(`[watch] ${tag}: снят (${w.detail ?? w.state})`);
     return { ...final };
+  }
+
+  /**
+   * Итог пришёл вебхуком (workflow_run completed по этому тегу): сторожа тега снимаем и реплика уходит его сессии —
+   * той, что просила слежение (как итог опроса). Сторожа нет — false: реплику отправляет сам вебхук (подписанной сессии).
+   */
+  finishExternal(tag: string, outcome: RunOutcome, runId?: number): boolean {
+    const w = this.watches.get(tag);
+    if (!w) return false;
+    this.finish(w, outcome.state, outcome.text, outcome.detail, runId);
+    this.log(`[watch] ${tag}: итог принёс вебхук — сторож снят`);
+    return true;
   }
 
   /** Поднять сторожей из файла после рестарта: продолжают с того же тега и сессии. Вернуло — сколько. */
@@ -346,7 +259,7 @@ export class ReleaseWatchers {
         this.schedule(tag, this.intervalMs());
         return;
       }
-      const outcome = await this.collect(w, run);
+      const outcome = await runOutcome(this.api, this.repo, run, { tag: w.tag, source: 'сторож' });
       this.finish(w, outcome.state, outcome.text, outcome.detail, run.id);
     } catch (err) {
       if (err instanceof RateLimited) {
@@ -387,140 +300,6 @@ export class ReleaseWatchers {
         this.log(`[watch] ${w.tag}: реплика не ушла (${String((err as Error)?.message ?? err).slice(0, 160)}) — итог в журнал:\n${text}`);
       }
     }
-  }
-
-  // ─── итог прогона: джобы, аннотации, ассеты ────────────────────────────────
-
-  private async collect(w: Watch, run: GhRun): Promise<{ state: Watch['state']; text: string; detail: string }> {
-    const jobsRes = await this.api(`/repos/${this.repo}/actions/runs/${run.id}/jobs?per_page=50`);
-    const jobs = objs<GhJob>(isObj(jobsRes.body) ? jobsRes.body['jobs'] : undefined);
-    const byName = (re: RegExp): GhJob | undefined => jobs.find((j) => re.test(str(j.name).toLowerCase()));
-    const win = byName(/win/);
-    const mac = byName(/^mac|macos|darwin/);
-    const release = byName(/release|публикац|релиз/);
-    const winOk = win?.conclusion === 'success';
-    const releaseOk = release?.conclusion === 'success';
-    const failed = jobs.filter((j) => j.conclusion !== null && j.conclusion !== undefined && j.conclusion !== 'success' && j.conclusion !== 'skipped');
-    const conclusion = str(run.conclusion);
-
-    // аннотации упавших джобов (до WATCH_ANNOTATION_MAX, сперва failure), с диффами Expected/Received — «БЛОК:» из ci-annotations
-    const notes: Array<{ job: string; level: string; where: string; text: string }> = [];
-    let annotationsFailed = false;
-    for (const job of failed.slice(0, 4)) {
-      if (notes.length >= WATCH_ANNOTATION_MAX) break;
-      let anns: GhAnnotation[] = [];
-      try {
-        const res = await this.api(`/repos/${this.repo}/check-runs/${job.id}/annotations?per_page=50`);
-        anns = objs<GhAnnotation>(res.body);
-      } catch (err) {
-        if (err instanceof RateLimited) throw err;
-        annotationsFailed = true; // 403 «нужен токен» на некоторых джобах — без аннотаций, но с итогом
-        continue;
-      }
-      for (const a of anns) {
-        const msg = clipText(str(a.message), 1500);
-        if (msg === '') continue;
-        const where = [str(a.path).replace(/^.*[\\/]perimeter[\\/]/, ''), a.start_line ? `:${a.start_line}` : ''].join('');
-        notes.push({ job: str(job.name), level: str(a.annotation_level) || 'notice', where, text: msg });
-      }
-    }
-    notes.sort((a, b) => (a.level === 'failure' ? 0 : 1) - (b.level === 'failure' ? 0 : 1));
-
-    // мак: раннер не выдан — словами (джоб отменён до шагов либо аннотации GitHub о runner/capacity)
-    const macNotes = notes.filter((n) => n.job === str(mac?.name));
-    const macText = `${macNotes.map((n) => n.text).join('\n')} ${str(mac?.conclusion)}`;
-    const macNotAcquired = mac !== undefined && mac.conclusion !== 'success' && mac.conclusion !== 'skipped'
-      && (/not acquired by Runner|capacity constraints|runner of type/i.test(macText)
-        || (mac.conclusion === 'cancelled' && !(mac.steps ?? []).some((s) => s.conclusion === 'success' || s.conclusion === 'failure')));
-
-    const ok = winOk && releaseOk;
-    const head = `[сторож · релиз ${w.tag} · ${ok ? 'собран' : conclusion === 'cancelled' ? 'отменён' : 'провал'}]`;
-    const lines: string[] = [head];
-
-    if (ok) {
-      // ассеты — из релиза; релиз в API ещё не виден (fresh publish) — так и скажем
-      let assets: GhAsset[] | null = null;
-      try {
-        const rel = await this.api(`/repos/${this.repo}/releases/tags/${encodeURIComponent(w.tag)}`);
-        if (rel.status === 200 && isObj(rel.body)) assets = objs<GhAsset>(rel.body['assets']);
-      } catch (err) {
-        if (err instanceof RateLimited) throw err;
-        assets = null;
-      }
-      lines.push(`${w.tag} собран: windows ✓${mac === undefined ? '' : mac.conclusion === 'success' ? ' mac ✓' : macNotAcquired ? ' mac: раннер не выдан' : ` mac: ${str(mac.conclusion)}`}`);
-      lines.push(assets === null
-        ? 'ассеты: релиз в API ещё не виден — страница обновится через минуту'
-        : `ассеты: ${assets.map((a) => `${str(a.name)} · ${fmtSize(num(a.size) ?? 0)}`).join('; ') || 'нет'}`);
-      if (macNotAcquired) lines.push('mac: раннер не выдан — джоб отменён после ожидания в очереди; «Re-run failed jobs» на прогоне дособирает mac-файлы в тот же релиз');
-      // прочие упавшие джобы при собранном релизе (npm и т. п.) — строкой, чтобы не потерять
-      const others = failed.filter((j) => j !== mac);
-      if (others.length > 0) lines.push(`также: ${others.map((j) => `${str(j.name)}: ${str(j.conclusion)}`).join(' · ')}`);
-      lines.push(releaseUrl(this.repo, w.tag));
-      const detail = `windows ✓${macNotAcquired ? ' · mac: раннер не выдан' : mac?.conclusion === 'success' ? ' · mac ✓' : ''}`;
-      return { state: 'success', text: clipText(lines.join('\n'), WATCH_REPLY_MAX), detail };
-    }
-
-    // провал: по джобам словами, шаг упавшего, аннотации
-    const jobLine = jobs.map((j) => `${str(j.name)}: ${j.conclusion === 'cancelled' && j === mac && macNotAcquired ? 'раннер не выдан' : str(j.conclusion ?? j.status)}`).join(' · ');
-    lines.push(`${w.tag}: ${conclusion || str(run.status)} · ${jobLine}`);
-    for (const job of failed) {
-      const step = (job.steps ?? []).find((s) => s.conclusion === 'failure' || s.conclusion === 'cancelled') ?? (job.steps ?? []).reverse().find((s) => s.conclusion === 'success' || s.conclusion === 'failure');
-      const stepName = str(step?.name) !== '' ? str(step?.name) : (job.steps ?? []).length > 0 ? 'нет данных' : 'до шагов';
-      if (job !== mac || !macNotAcquired) lines.push(`${str(job.name)} — шаг: ${stepName}`);
-    }
-    if (notes.length > 0) {
-      lines.push(`аннотации (${Math.min(notes.length, WATCH_ANNOTATION_MAX)}):`);
-      for (const n of notes.slice(0, WATCH_ANNOTATION_MAX)) lines.push(`- ${n.job}${n.where ? ` · ${n.where}` : ''}: ${n.text}`);
-    } else if (annotationsFailed) {
-      lines.push('аннотации: API не отдал (403 — нужна авторизация)');
-    } else {
-      lines.push('аннотаций нет');
-    }
-    lines.push(`аннотации и логи: ${runUrl(this.repo, run.id)}`);
-    return { state: conclusion === 'cancelled' ? 'cancelled' : 'failure', text: clipText(lines.join('\n'), WATCH_REPLY_MAX), detail: `${conclusion || 'провал'}${failed.length ? ` · ${failed.map((j) => str(j.name)).join(', ')}` : ''}` };
-  }
-
-  // ─── API ───────────────────────────────────────────────────────────────────
-
-  private async api(path: string): Promise<ApiResponse> {
-    // в наборе тестов — только поддельный API: настоящий (лимит 60/час на машину) — лишь живому прогону с явного флага
-    if (this.baseUrl === GITHUB_API && process.env['VITEST'] !== undefined && process.env['PERIMETER_WATCH_LIVE'] !== '1') {
-      throw new ApiFailure(0, 'тесты не опрашивают настоящий API GitHub — задайте baseUrl (поддельный API) или PERIMETER_WATCH_LIVE=1 для живого прогона');
-    }
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
-    try {
-      const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
-        headers: {
-          'Accept': 'application/vnd.github+json',
-          'User-Agent': 'perimeter-supervisor',
-          'X-GitHub-Api-Version': '2022-11-28',
-          ...(this.token ? { 'Authorization': `Bearer ${this.token}` } : {}),
-        },
-        signal: ctrl.signal,
-      });
-      const text = await res.text();
-      const header = (name: string): string | null => res.headers.get(name);
-      if (res.status === 403 || res.status === 429) {
-        const limited = res.status === 429 || header('x-ratelimit-remaining') === '0' || /rate limit/i.test(text);
-        if (limited) throw new RateLimited(this.retryAtFrom(header, this.now()), `HTTP ${res.status} — лимит API GitHub`);
-      }
-      if (res.status >= 400) throw new ApiFailure(res.status, `HTTP ${res.status}: ${text.slice(0, 120)}`);
-      let body: unknown = null;
-      try { body = text === '' ? null : JSON.parse(text); } catch { body = null; }
-      return { status: res.status, body, header };
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  /** До какого момента отступать: x-ratelimit-reset (секунды) + запас; retry-after (секунды); иначе 5 минут. */
-  private retryAtFrom(header: (name: string) => string | null, now: number): number {
-    const reset = Number(header('x-ratelimit-reset'));
-    if (Number.isFinite(reset) && reset > 0) return Math.max(now + 1000, reset * 1000 + 2000);
-    const after = Number(header('retry-after'));
-    if (Number.isFinite(after) && after > 0) return now + after * 1000;
-    return now + WATCH_RATE_RETRY_MS;
   }
 
   // ─── файл ──────────────────────────────────────────────────────────────────

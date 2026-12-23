@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ServerInstaller, appKeyArg, parseStatus, parseUninstallPlan, planOf, resultMessage, serviceUserArg, shq } from './server-install.mjs';
+import { ServerInstaller, appKeyArg, parseStatus, parseUninstallPlan, planOf, publicOf, resultMessage, serviceUserArg, shq } from './server-install.mjs';
 
 const FILES = ['supervisor.mjs', 'package.json', 'package-lock.json', 'manifest.json', 'server.env', 'perimeter-server.sh', 'start.sh', 'stdio-relay.mjs'];
 const dirs = [];
@@ -51,9 +51,13 @@ describe('разбор статуса и план', () => {
     expect(parseStatus(text)).toEqual({
       mode: 'system', sshUser: 'root', serviceUser: 'yan', serviceHome: '/home/yan', arch: 'x86_64', systemd: true, unit: true,
       unitUser: 'yan', managed: true, active: 'active', current: '0.1.0-aaaaaaaa', previous: '0.1.0-bbbbbbbb', running: '0.1.0-aaaaaaaa', busy: 2,
-      packagesMissing: [], pkgManager: 'none',
+      packagesMissing: [], pkgManager: 'none', publicDomain: '', caddy: false, caddyActive: '',
     });
     expect(parseStatus('mode=user\nlinger=no\nbusy=\n')).toMatchObject({ mode: 'user', linger: 'no', busy: 0, managed: false });
+    // публичный адрес (23.12): домен, порт слушателя, Caddy и его служба; старый скрипт строк не шлёт — выключен
+    expect(parseStatus('public=perimeter.example\npublic_port=8797\ncaddy=yes\ncaddy_active=active\n')).toMatchObject({ publicDomain: 'perimeter.example', publicPort: 8797, caddy: true, caddyActive: 'active' });
+    expect(parseStatus('public=\npublic_port=\ncaddy=no\ncaddy_active=inactive\n')).toMatchObject({ publicDomain: '', caddy: false, caddyActive: 'inactive' });
+    expect(publicOf({})).toEqual({ publicDomain: '', publicPort: undefined, caddy: false, caddyActive: '' });
   });
   it('план: служба из исходников — установить; другая версия — обновить; та же — ок; та же, но молчит — перезапуск', () => {
     expect(planOf(parseStatus('unit=yes\nunit_managed=no\nrunning=0.1.0'), 'v1')).toBe('install');
@@ -164,6 +168,48 @@ describe('ServerInstaller на поддельном ssh', () => {
     const inst2 = new ServerInstaller({ getBundle: async () => fakeBundle(), connect: async () => bad });
     expect(await inst2.uninstall(conn, { docker: true })).toEqual({ ok: false, message: 'служба системная (ставили под root) — убрать её можно только тем же входом (root)' });
     expect(bad.execs[0].cmd).toMatch(/sh 'uninstall' '0' '0' '1' '0' '-' 'yan' '8790'$/);
+  });
+
+  it('публичный адрес (23.12): publicEnable — свой домен чистится, sslip — <имя>.<ip>.sslip.io по адресу сервера (или запомненный); скрипту — public <домен> <пользователь> <порт>; publicDisable — public off; publicStatus — из статуса', async () => {
+    const c = fakeClient([
+      { match: /status/, out: 'mode=system\nunit_managed=yes\ncurrent=0.1.0-aaaaaaaa\nrunning=0.1.0-aaaaaaaa\npublic=\ncaddy=no\ncaddy_active=inactive\n' },
+      { match: /'public' 'off'/, out: 'Caddy остановлен, юнит и Caddyfile убраны\nготово: публичный адрес выключен — сокет supervisor\'а снова только за ssh-туннелем\n' },
+      { match: /'public' '/, out: 'Caddy 2.11.9 поставлен\nпубличный адрес отвечает: https://perimeter.example\nготово: публичный адрес https://perimeter.example — наружу только /hooks/*; вебхук GitHub: https://perimeter.example/hooks/github\n' },
+    ]);
+    const inst = new ServerInstaller({ getBundle: async () => fakeBundle(), connect: async () => c });
+    // статус до включения: выключен
+    expect(await inst.publicStatus(conn)).toMatchObject({ ok: true, publicDomain: '', caddy: false, caddyActive: 'inactive', managed: true });
+    // свой домен: схема, путь, пробелы и регистр убираются; скрипту — 'public' 'домен' 'пользователь' 'порт' через stdin
+    const r = await inst.publicEnable(conn, { domain: ' HTTPS://Perimeter.Example/hooks/github ' });
+    expect(r).toEqual({ ok: true, message: 'готово: публичный адрес https://perimeter.example — наружу только /hooks/*; вебхук GitHub: https://perimeter.example/hooks/github', domain: 'perimeter.example' });
+    expect(c.execs.at(-1).cmd).toMatch(/sh 'public' 'perimeter.example' 'yan' '8790'$/);
+    expect(c.execs.at(-1).stdin).toContain('echo скрипт');
+    // автоматический: по IP сервера — <имя>.<ip>.sslip.io (случайное имя — 6 hex), запомненный домен подключения важнее
+    const s1 = await inst.publicEnable({ ...conn, host: '185.119.17.62' }, { sslip: true });
+    expect(s1).toMatchObject({ ok: true });
+    expect(s1.domain).toMatch(/^[0-9a-f]{6}\.185\.119\.17\.62\.sslip\.io$/);
+    const s2 = await inst.publicEnable({ ...conn, host: '185.119.17.62', publicDomain: 'abc123.185.119.17.62.sslip.io' }, { sslip: true });
+    expect(s2.domain).toBe('abc123.185.119.17.62.sslip.io');
+    expect(c.execs.at(-1).cmd).toMatch(/sh 'public' 'abc123\.185\.119\.17\.62\.sslip\.io' 'yan' '8790'$/);
+    // ни домена, ни адреса — отказ словами, на сервер ничего не ушло
+    const before = c.execs.length;
+    expect(await inst.publicEnable({ ...conn, host: 'мой сервер' }, { sslip: true })).toMatchObject({ ok: false, message: expect.stringContaining('не собрать автоматический адрес') });
+    expect(await inst.publicEnable(conn, { domain: 'не домен!' })).toMatchObject({ ok: false, message: expect.stringContaining('домен не годится') });
+    expect(c.execs.length).toBe(before);
+    // выключить: public off
+    expect(await inst.publicDisable(conn)).toEqual({ ok: true, message: 'готово: публичный адрес выключен — сокет supervisor\'а снова только за ssh-туннелем' });
+    expect(c.execs.at(-1).cmd).toMatch(/sh 'public' 'off' 'yan' '8790'$/);
+    // статус после (другой сервер с тем же подключением): домен, порт, Caddy и его служба
+    const after = fakeClient([{ match: /status/, out: 'mode=system\nunit_managed=yes\ncurrent=0.1.0-aaaaaaaa\nrunning=0.1.0-aaaaaaaa\npublic=perimeter.example\npublic_port=8797\ncaddy=yes\ncaddy_active=active\n' }]);
+    expect(await new ServerInstaller({ getBundle: async () => fakeBundle(), connect: async () => after }).publicStatus(conn)).toMatchObject({ ok: true, publicDomain: 'perimeter.example', publicPort: 8797, caddy: true, caddyActive: 'active', managed: true, plan: 'ok' });
+    // статус не получен — ok=false словами
+    expect(await new ServerInstaller({ getBundle: async () => fakeBundle(), connect: async () => { throw new Error('нет связи'); } }).publicStatus(conn)).toEqual({ ok: false, message: 'нет связи' });
+    // две операции разом — вторая отказывает
+    const slow = fakeClient([{ match: /public'/, out: 'готово\n', delay: 40 }]);
+    const inst2 = new ServerInstaller({ getBundle: async () => fakeBundle(), connect: async () => slow });
+    const first = inst2.publicEnable(conn, { domain: 'perimeter.example' });
+    expect(await inst2.publicDisable(conn)).toEqual({ ok: false, message: 'на этом сервере уже идёт установка' });
+    expect((await first).ok).toBe(true);
   });
 
   it('нет ssh — ошибка словами, не исключение', async () => {

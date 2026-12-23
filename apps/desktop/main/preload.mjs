@@ -183,6 +183,27 @@ contextBridge.exposeInMainWorld('perimeterIPC', {
   serverUninstall(connId, opts) {
     return ipcRenderer.invoke('perimeter:server-uninstall', { id: connId, ...opts });
   },
+  // ─── публичный адрес беты (23.12): Caddy на сервере, наружу только /hooks/* → слушатель вебхуков supervisor'а ───
+  /** что с публичным адресом: { ok, publicDomain, publicPort, caddy, caddyActive, managed, plan } */
+  publicStatus(connId) {
+    return ipcRenderer.invoke('perimeter:public-status', connId);
+  },
+  /** включить: свой домен или автоматический <имя>.<ip>.sslip.io (sslip) */
+  publicEnable(connId, opts, serviceUser) {
+    return ipcRenderer.invoke('perimeter:public-enable', { id: connId, domain: opts?.domain ?? '', sslip: opts?.sslip === true, ...(serviceUser !== undefined ? { serviceUser } : {}) });
+  },
+  /** выключить: Caddy снят, supervisor без слушателя */
+  publicDisable(connId) {
+    return ipcRenderer.invoke('perimeter:public-disable', { id: connId });
+  },
+  /** отвечает ли адрес: GET https://<домен>/hooks/github без подписи → код слушателя (401/404/405 — на месте) */
+  publicCheck(domain) {
+    return ipcRenderer.invoke('perimeter:public-check', { domain: String(domain ?? '') });
+  },
+  /** какой автоматический адрес получится на сервере (показать до включения) */
+  publicSslip(connId) {
+    return ipcRenderer.invoke('perimeter:public-sslip', connId);
+  },
   onServerLog(cb) {
     const h = (_e, m) => cb(m);
     ipcRenderer.on('perimeter:server-log', h);

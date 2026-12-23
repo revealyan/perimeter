@@ -33,7 +33,7 @@ import type { PoolLike } from './pool.js';
 import { PanelError, PanelService, type ListenPort, type PanelCmd, type TermSubscriber, type TerminalManager } from './panels/index.js';
 import { RemoteBrowserManager, type RbSubscriber } from './panels/rbrowser.js';
 import {
-  EventSchema, HELLO_FEATURES, PROTOCOL_VERSION, WATCH_FEATURE, idleTimeoutLabel, parseFrame,
+  EventSchema, HELLO_FEATURES, HOOKS_FEATURE, PROTOCOL_VERSION, WATCH_FEATURE, idleTimeoutLabel, parseFrame,
   type Cmd, type EffortLevel, type Event, type Frame, type ModelInfoFrame, type Reply, type SessionRuntime, type UsageInfo,
 } from '@perimeter/protocol';
 import type { SessionManager, SessionCreateOptions, SessionInfo } from './session/manager.js';
@@ -44,6 +44,7 @@ import { FeedJournal } from './feed/journal.js';
 import { DelegatePrefsStore } from './delegate.js';
 import { ServerSettingsStore, type ServerSettingsLike } from './serverSettings.js';
 import { ReleaseWatchers } from './watchers.js';
+import { GitHubHooks } from './hooks.js';
 import { feedItemsWithTail } from './feed/items.js';
 
 /** Харнес сессии на сервере: поле реестра, нет — выводится из provider (записи до H0.3), иначе claude. */
@@ -136,6 +137,12 @@ export interface WssOptions {
    * Нет — в памяти (тесты, демо-сервер); служба даёт с файлом ~/.perimeter/watchers.json (переживают рестарт) — supervisor.ts
    */
   watchers?: ReleaseWatchers;
+  /**
+   * вебхук GitHub (23.12): cmd:hooks.subscribe / .get / .unsubscribe / .rotateSecret — подписка сессии на события,
+   * слушатель POST /hooks/github на 127.0.0.1 (за Caddy публичного адреса). Нет — в памяти без файла (тесты, демо);
+   * служба даёт с файлом ~/.perimeter/hooks.json и стартует слушатель — supervisor.ts
+   */
+  hooks?: GitHubHooks;
   /** аккаунты из UI: папка аккаунтов, подмены входа и проверки ключа (тесты) */
   /** переезд: где лежат данные, которых нет в реестрах (опись cmd:migrate.inventory) */
   dataPaths?: { thinkingFile: string; rbProfileDir: string };
@@ -284,6 +291,7 @@ export class WssServer {
   private readonly delegatePrefs: DelegatePrefsStore;
   private readonly serverSettings: ServerSettingsLike;
   private readonly watchers: ReleaseWatchers;
+  private readonly hooks: GitHubHooks;
   private readonly projects: ProjectStore | null;
   private readonly pool: PoolLike | null;
   private readonly modelsFetcher: WssOptions['modelsFetcher'];
@@ -398,6 +406,8 @@ export class WssServer {
     // сторожа релизов: изменение сторожа — всем прошедшим hello (seq 0, мимо ринга — как event:profiles)
     this.watchers = opts.watchers ?? new ReleaseWatchers({ manager });
     this.watchers.onChange((w) => this.broadcast(EventSchema.parse({ v: PROTOCOL_VERSION, ts: Date.now(), seq: 0, type: 'event:watch', watch: w })));
+    // вебхук GitHub: без файла и слушателя (их даёт supervisor.ts) — подписка в памяти
+    this.hooks = opts.hooks ?? new GitHubHooks({ manager });
     this.panels = new PanelService({
       // null — сессии нет; undefined — сессия без cwd
       sessionCwd: (sid) => {
@@ -490,8 +500,9 @@ export class WssServer {
     this.unsubscribe = null;
     this.manager.setCreatedHook(null);
     this.manager.userReplySink = null;
-    // сторожа релизов: таймеры сняты, файл остаётся — продолжат после рестарта
+    // сторожа релизов: таймеры сняты, файл остаётся — продолжат после рестарта; слушатель вебхуков — погашен
     this.watchers.stopAll();
+    await this.hooks.stop().catch(() => undefined);
     // журнал — на диск до ухода: окно потери то же, что у реестра (последний сброс)
     this.flushFeeds();
     // терминалы гасим до закрытия сокетов: подписчики ещё успеют получить event:term.exit
@@ -1397,6 +1408,31 @@ export class WssServer {
         this.sendReply(ws, this.ack(f.id, { watches: this.watchers.list() }));
         return;
       }
+      // ─── вебхук GitHub (23.12): подписка сессии кадра на события — internal-реплики; секрет показывается один раз ───
+      case 'cmd:hooks.subscribe': {
+        // сессия — из шапки кадра (как watch.release): события уходят репликами в неё. Право — все, кто дошёл до сокета (уровень 1)
+        const sid = f.sessionId ?? '';
+        if (!sid) { this.sendReply(ws, this.err(f.id, 'SESSION_NOT_FOUND', 'cmd:hooks.subscribe: нужен sessionId — сессия, куда приходить событиям')); return; }
+        const r = this.hooks.subscribe(sid, f.events, f.url);
+        if (!r.ok) { this.sendReply(ws, this.err(f.id, r.code, r.error)); return; }
+        this.sendReply(ws, this.ack(f.id, { github: r.value.github, created: r.value.created }));
+        return;
+      }
+      case 'cmd:hooks.get': {
+        this.sendReply(ws, this.ack(f.id, { github: this.hooks.get() }));
+        return;
+      }
+      case 'cmd:hooks.unsubscribe': {
+        this.hooks.unsubscribe();
+        this.sendReply(ws, this.ack(f.id, { github: null }));
+        return;
+      }
+      case 'cmd:hooks.rotateSecret': {
+        const r = this.hooks.rotateSecret();
+        if (!r.ok) { this.sendReply(ws, this.err(f.id, r.code, r.error)); return; }
+        this.sendReply(ws, this.ack(f.id, { github: r.value }));
+        return;
+      }
       case 'cmd:mcp.catalog.search': {
         try {
           this.sendReply(ws, this.ack(f.id, await searchCatalog(f.query, this.catalogDeps)));
@@ -2075,7 +2111,7 @@ export class WssServer {
     }
     // ack на hello — после догона и карточек: по нему клиент понимает, что рукопожатие закончено; features — что
     // сервер умеет (клиент шлёт cmd:ping только тому, кто объявил 'ping': старый выбрасывал его молча, 07.12)
-    this.sendReply(ws, this.ack(f.id, { features: [...HELLO_FEATURES, WATCH_FEATURE] }));
+    this.sendReply(ws, this.ack(f.id, { features: [...HELLO_FEATURES, WATCH_FEATURE, HOOKS_FEATURE] }));
   }
 
   /** Команда панели: PanelError → err с её кодом; прочие исключения уходят в INTERNAL (handleFrame). */

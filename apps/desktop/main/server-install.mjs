@@ -7,9 +7,11 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { get as httpsGet } from 'node:https';
 import { pathToFileURL } from 'node:url';
 import ssh2 from 'ssh2';
 import { buildAuth, sshErrorText } from './tunnel.mjs';
+import { cleanDomain, sslipDomain } from './server-install-v2.mjs';
 
 const { Client } = ssh2;
 
@@ -26,6 +28,42 @@ export function appKeyArg(appKey) {
 /** Аргумент для sh в одинарных кавычках. */
 export function shq(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
+
+/** Адрес вебхука GitHub для настроек репозитория (публичный адрес беты: Caddy выпускает только /hooks/*). */
+export function hookUrlOf(domain) {
+  return domain ? `https://${domain}/hooks/github` : '';
+}
+
+/** Кодами слушатель отвечает на запрос без подписи: Caddy и слушатель на месте (иначе Caddy дал бы 502, чужой — 2xx/404 страницы). */
+export const HOOK_PROBE_OK = [401, 404, 405];
+
+/**
+ * «Отвечает ли публичный адрес»: GET https://<домен>/hooks/github без подписи → код слушателя (401/404/405 — на месте).
+ * Из main (не из окна): код ответа чужого источника окну не виден. → { ok, status } | { ok: false, error }
+ */
+export function publicProbe(domain, timeoutMs = 8000) {
+  const url = hookUrlOf(domain);
+  if (!url) return Promise.resolve({ ok: false, error: 'домен не задан' });
+  return new Promise((resolve) => {
+    const req = httpsGet(url, { method: 'GET', timeout: timeoutMs, headers: { 'user-agent': 'perimeter-app' }, rejectUnauthorized: true }, (res) => {
+      res.resume();
+      const status = res.statusCode ?? 0;
+      resolve({ ok: HOOK_PROBE_OK.includes(status), status });
+    });
+    req.on('timeout', () => req.destroy(new Error('таймаут')));
+    req.on('error', (e) => resolve({ ok: false, error: String(e?.message ?? e) }));
+  });
+}
+
+/** Публичный адрес беты (23.12) из строк статуса: домен (пусто — выключен), порт слушателя вебхуков, Caddy. Старый скрипт строк не шлёт — publicDomain ''. */
+export function publicOf(kv) {
+  return {
+    publicDomain: kv.public ?? '',
+    publicPort: Number(kv.public_port) || undefined,
+    caddy: kv.caddy === 'yes',
+    caddyActive: kv.caddy_active ?? '',
+  };
 }
 
 /** Вывод `perimeter-server.sh status` (строки ключ=значение) → статус для UI. */
@@ -57,6 +95,8 @@ export function parseStatus(text) {
     ...(kv.linger !== undefined ? { linger: kv.linger } : {}),
     // возможности сервера группами (git · терминал · браузер · docker); старый скрипт их не сообщает — нет поля
     ...(Object.keys(kv).some((k) => k.startsWith('feature_')) ? { features: featuresOf(kv) } : {}),
+    // публичный адрес (23.12): public= пуст или домен; старый скрипт — publicDomain ''
+    ...publicOf(kv),
   };
 }
 
@@ -370,6 +410,57 @@ export class ServerInstaller {
       const b = await this.bundle();
       const script = readFileSync(join(b.dir, 'perimeter-server.sh'), 'utf8');
       const r = await this.withSsh(conn, (c) => runScript(c, script, ['packages', ...pkgs], { onLine }));
+      const ok = r.code === 0;
+      return { ok, message: resultMessage(r.lines, ok) };
+    } catch (e) {
+      return { ok: false, message: String(e?.message ?? e) };
+    } finally {
+      this.busy.delete(conn.id);
+    }
+  }
+
+  // ─── публичный адрес беты (23.12): Caddy наружу выпускает только /hooks/* → слушатель вебхуков supervisor'а ──────
+
+  /** Что с публичным адресом (из status): домен, порт слушателя, Caddy и его служба; ok=false — статус не получен. */
+  async publicStatus(conn) {
+    const st = await this.status(conn);
+    if (!st.ok) return { ok: false, message: st.message };
+    return { ok: true, publicDomain: st.publicDomain, publicPort: st.publicPort, caddy: st.caddy, caddyActive: st.caddyActive, managed: st.managed, plan: st.plan };
+  }
+
+  /**
+   * Включить публичный адрес: свой домен (domain) или автоматический `<имя>.<ip>.sslip.io` (sslip: true — как в v2,
+   * запомненный домен подключения или новый по адресу сервера). Установщик ставит Caddy, пишет Caddyfile и юнит,
+   * переменные слушателя — в юнит supervisor'а и перезапускает только supervisor, затем Caddy; ждёт ответа
+   * https://<домен>/hooks/github. → { ok, message, domain }
+   */
+  async publicEnable(conn, { domain = '', sslip = false } = {}, onLine) {
+    const cur = typeof conn.publicDomain === 'string' ? conn.publicDomain : '';
+    const d = sslip === true ? (cur || sslipDomain(conn.host)) : cleanDomain(domain);
+    if (!d) return { ok: false, message: sslip === true ? 'не собрать автоматический адрес: адрес сервера не похож на имя или IP' : 'домен не годится: например perimeter.example', domain: '' };
+    if (this.busy.has(conn.id)) return { ok: false, message: 'на этом сервере уже идёт установка', domain: d };
+    this.busy.add(conn.id);
+    try {
+      const b = await this.bundle();
+      const script = readFileSync(join(b.dir, 'perimeter-server.sh'), 'utf8');
+      const r = await this.withSsh(conn, (c) => runScript(c, script, ['public', d, serviceUserArg(conn), String(conn.remotePort ?? 8790)], { onLine }));
+      const ok = r.code === 0;
+      return { ok, message: resultMessage(r.lines, ok), domain: d };
+    } catch (e) {
+      return { ok: false, message: String(e?.message ?? e), domain: d };
+    } finally {
+      this.busy.delete(conn.id);
+    }
+  }
+
+  /** Выключить публичный адрес: Caddy остановлен и убран, supervisor перезапущен без слушателя. → { ok, message } */
+  async publicDisable(conn, onLine) {
+    if (this.busy.has(conn.id)) return { ok: false, message: 'на этом сервере уже идёт установка' };
+    this.busy.add(conn.id);
+    try {
+      const b = await this.bundle();
+      const script = readFileSync(join(b.dir, 'perimeter-server.sh'), 'utf8');
+      const r = await this.withSsh(conn, (c) => runScript(c, script, ['public', 'off', serviceUserArg(conn), String(conn.remotePort ?? 8790)], { onLine }));
       const ok = r.code === 0;
       return { ok, message: resultMessage(r.lines, ok) };
     } catch (e) {
