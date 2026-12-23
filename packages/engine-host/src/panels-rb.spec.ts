@@ -206,7 +206,10 @@ const xvfb = process.platform === 'linux' ? findInPath('Xvfb') : null;
 /** Менеджер с настоящим Chromium: Linux с Xvfb — с окном на виртуальном экране (как служба), иначе headless; простой без зрителей короткий. */
 const realLauncher = (): RemoteBrowserManager => new RemoteBrowserManager({ launcher: chromiumLauncher(real, { display: xvfb ? 'xvfb' : 'headless' }), idleMs: 400 });
 
-describe.skipIf(!realUsable)(`настоящий Chromium${xvfb ? ' под Xvfb' : ' (headless)'} в хосте: канал панелей через настоящий хаб`, () => {
+// на windows-раннере «Chromium» — это Edge: страницу локальной заглушки не открыл (url остался about:blank) — среда, не продукт;
+// протокол покрыт фейковым CDP, настоящий браузер на Windows проверяется руками
+const winCi = process.platform === 'win32' && !!process.env['GITHUB_ACTIONS'];
+describe.skipIf(!realUsable || winCi)(`настоящий Chromium${xvfb ? ' под Xvfb' : ' (headless)'} в хосте: канал панелей через настоящий хаб`, () => {
   it('rb.open about:blank → кадры только открывшему (seq 0, без sessionId, вне журнала); rb в возможностях hello; state; чужой rbId и javascript: — отказы', async () => {
     const r = await rig({ rbrowser: realLauncher() });
     const hub = await hubFor(r);
