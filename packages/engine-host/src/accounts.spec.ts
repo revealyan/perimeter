@@ -93,7 +93,7 @@ describe('разбор вывода и адресов', () => {
     expect(resolveClaudeBin({ PERIMETER_CLAUDE_BIN: 'node "C:/a b/f.js"' })).toEqual(['node', 'C:/a b/f.js']);
     expect(resolveClaudeBin({ PERIMETER_CLI_PATH: '/opt/claude' })).toEqual(['/opt/claude']);
     expect(resolveClaudeBin({}).length).toBeGreaterThan(0);
-    expect(accountsRoot('/data')).toBe('/data/accounts');
+    expect(accountsRoot('/data')).toBe(join('/data', 'accounts'));
   });
 });
 

@@ -92,7 +92,7 @@ describe('v2 локально: что и с чем запускать', () => {
       PERIMETER_PROFILES_DIR: '/data/profiles',
       PERIMETER_MODELS_FILE: '/data/models.json',
       // хранилище проектов этого компьютера — как у локальной беты (~/perimeter-projects)
-      PERIMETER_PROJECTS_ROOT: '/home/u/perimeter-projects',
+      PERIMETER_PROJECTS_ROOT: join('/home/u', 'perimeter-projects'),
       PERIMETER_VERSION: '0.3.34',
     });
     expect(env.PERIMETER_DEV_ORIGINS).toBeUndefined();

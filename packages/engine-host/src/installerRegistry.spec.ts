@@ -28,7 +28,8 @@ function nodeSnippets(): string[] {
   }
   return out;
 }
-const read = (p: string): string => readFileSync(p, 'utf8');
+// CRLF → LF: на windows-раннере checkout с autocrlf даёт \r\n — разбор строк «NODE» по точному совпадению ломался
+const read = (p: string): string => readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
 
 describe('perimeter-v2 account add/remove: запись реестра установщика — та же форма, что читают хост и хаб', () => {
   it('account add: имя, описание, модель по умолчанию и модели из файла → { profiles: [запись] }; читается хостом и хабом; файл modes: реестр без секретов', () => {

@@ -5,7 +5,7 @@
 // «ещё идёт»; глубина 1; cmd:delegate.settings get/set; delegate: false → инструмент не установлен; реестр переживает рестарт.
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it as itRaw } from 'vitest';
@@ -43,7 +43,8 @@ interface Rig {
 const gitIn = (repo: string, ...args: string[]): string => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
 
 async function rig(o: { profiles?: Array<{ name: string; displayName?: string; model?: string; delegate?: boolean }>; noProfiles?: boolean; env?: Record<string, string | undefined>; waitFirstTurn?: boolean; waitMs?: number; store?: boolean } = {}): Promise<Rig> {
-  const dir = mkdtempSync(join(tmpdir(), 'engine-delegate-'));
+  // каноническая форма: на Windows os.tmpdir() даёт короткое имя (RUNNER~1), а git/драйвер — длинное
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'engine-delegate-')));
   const token = randomBytes(8).toString('hex');
   const plain = join(dir, 'plain');
   const repo = join(dir, 'repo');
@@ -72,7 +73,7 @@ async function rig(o: { profiles?: Array<{ name: string; displayName?: string; m
   };
   const started = await startEngineHost({ port: 0, token, driver: r.driverOpts });
   Object.assign(r, started);
-  cleanups.push(async () => { try { await started.host.close(); } catch { /* уже остановлен */ } rmSync(dir, { recursive: true, force: true }); });
+  cleanups.push(async () => { try { await started.host.close(); } catch { /* уже остановлен */ } rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
   return r;
 }
 

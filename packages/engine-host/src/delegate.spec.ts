@@ -2,7 +2,7 @@
 // проверки, ожидание воркера, аккаунт и режим, хранилище настроек, worktree, read-only обёртка. Механика работает
 // с DelegateHost (что ей нужно от драйвера) — здесь его подставной; настоящий драйвер, хост и хаб — delegate-driver.spec.ts.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -16,6 +16,8 @@ import {
 } from './index.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Временная папка в канонической форме: на Windows os.tmpdir() даёт короткое имя (RUNNER~1), а git — длинное. */
+const tmp = (prefix: string): string => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 const id = (n: number): string => `${String(n).repeat(8)}-1111-4111-8111-111111111111`;
 
 /** Подставной драйвер: что заводили (seed воркера и промпт), что уходило репликами, подписки наблюдателей. */
@@ -329,7 +331,7 @@ describe('аккаунт и режим сабагента (10.12): без явн
   });
 
   it('хранилище настроек: файл читается, запись атомарная, null — «как у родителя»; битый файл — не падаем', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'delegate-'));
+    const dir = tmp('delegate-');
     try {
       const file = join(dir, 'delegate.json');
       writeFileSync(file, JSON.stringify({ account: 'zai', mode: null }));
@@ -345,7 +347,7 @@ describe('аккаунт и режим сабагента (10.12): без явн
       expect(logs[0]).toContain('не прочитан');
       expect(new DelegatePrefsStore(join(dir, 'нет-файла.json')).get()).toEqual({ account: null, mode: null });
       expect(new DelegatePrefsStore().get()).toEqual({ account: null, mode: null });
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   });
 });
 
@@ -391,7 +393,7 @@ describe('worktree воркера', () => {
   });
 
   it('makeWorktree (настоящий git): репозиторий во временной папке — ветка с HEAD, папка скрыта из статуса родителя; воркер правит свободно', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'delegate-wt-'));
+    const dir = tmp('delegate-wt-');
     try {
       const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
       git('init', '-q', '-b', 'main');
@@ -411,9 +413,9 @@ describe('worktree воркера', () => {
       expect(changes).toContain('1 файл');
       expect(changes).toContain('git merge perimeter/w-4265f11d');
       // не-git папка — null
-      const plain = mkdtempSync(join(tmpdir(), 'delegate-plain-'));
-      try { expect(await makeWorktree(realGit, plain, '22222222-2222-4222-8222-222222222222')).toBeNull(); } finally { rmSync(plain, { recursive: true, force: true }); }
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+      const plain = tmp('delegate-plain-');
+      try { expect(await makeWorktree(realGit, plain, '22222222-2222-4222-8222-222222222222')).toBeNull(); } finally { rmSync(plain, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+    } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   });
 
   it('worktreeChanges: сводка правок словами; чистая копия — null', async () => {

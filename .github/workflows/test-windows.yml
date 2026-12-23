@@ -1,0 +1,50 @@
+# Диагностика набора под Windows: тот же прогон, что у релиза (windows-latest, npm test), но шардами, и упавшие
+# тесты печатаются аннотациями (по 10 на шаг — лимит GitHub), потому что логи джобов без токена дают 403.
+# Запуск: изменение этого файла или scripts/win-check (маркер) в main; вручную — workflow_dispatch.
+name: test-windows
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/test-windows.yml', 'scripts/win-check', 'scripts/ci-annotations.mjs']
+  workflow_dispatch:
+jobs:
+  shard:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - packages/hub packages/protocol
+          - packages/engine packages/engine-host
+          - packages/supervisor
+          - apps/desktop
+          - apps/web
+    name: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Тесты шарда (${{ matrix.shard }})
+        run: npx vitest run ${{ matrix.shard }} --reporter=json --outputFile=report.json
+        continue-on-error: true
+      - name: Итог и упавшие 1–10
+        if: always()
+        run: node scripts/ci-annotations.mjs report.json 0
+      - name: Упавшие 11–20
+        if: always()
+        run: node scripts/ci-annotations.mjs report.json 1
+      - name: Упавшие 21–30
+        if: always()
+        run: node scripts/ci-annotations.mjs report.json 2
+      - name: Упавшие 31–40
+        if: always()
+        run: node scripts/ci-annotations.mjs report.json 3
+      - name: Упавшие 41–50
+        if: always()
+        run: node scripts/ci-annotations.mjs report.json 4
+      - name: Упавшие 51–60
+        if: always()
+        run: node scripts/ci-annotations.mjs report.json 5

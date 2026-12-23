@@ -48,8 +48,8 @@ describe('хаб беты: порты', () => {
 
 describe('хаб беты: что и с чем запускать', () => {
   it('готовые — бандл <resources>/v2/hub.mjs из своей папки; dev — исходники репозитория через tsx', () => {
-    expect(betaHubCommand({ dist: 'packaged', resourcesDir: '/res', repoRoot: '/repo' })).toEqual({ args: ['/res/v2/hub.mjs'], cwd: '/res/v2' });
-    expect(betaHubCommand({ dist: 'npm', resourcesDir: '/npm', repoRoot: '/repo' })).toEqual({ args: ['/npm/v2/hub.mjs'], cwd: '/npm/v2' });
+    expect(betaHubCommand({ dist: 'packaged', resourcesDir: '/res', repoRoot: '/repo' })).toEqual({ args: [join('/res', 'v2', 'hub.mjs')], cwd: join('/res', 'v2') });
+    expect(betaHubCommand({ dist: 'npm', resourcesDir: '/npm', repoRoot: '/repo' })).toEqual({ args: [join('/npm', 'v2', 'hub.mjs')], cwd: join('/npm', 'v2') });
     expect(betaHubCommand({ dist: 'dev', resourcesDir: '/res', repoRoot: '/repo' })).toEqual({ args: ['--import', 'tsx', 'packages/hub/scripts/hub-main.ts'], cwd: '/repo' });
   });
 
@@ -99,7 +99,7 @@ describe('хаб беты: что и с чем запускать', () => {
     // packaged: бандл и без dev-режима
     const shipped = await makeBetaHubPrepare({ dist: 'packaged', resourcesDir: '/res', repoRoot: '/repo', userData: ud, envId: 'local', version: '0', upstream: 'ws://127.0.0.1:8791', baseEnv: { PATH: '/usr/bin' } })(8793);
     expect(shipped.hubPort).toBe(8793);
-    expect(shipped.hub.args).toEqual(['/res/v2/hub.mjs']);
+    expect(shipped.hub.args).toEqual([join('/res', 'v2', 'hub.mjs')]);
     expect(shipped.hub.env.PERIMETER_DEV_ORIGINS).toBeUndefined();
     expect(shipped.hub.env.PERIMETER_DATA).toBe(join(ud, 'beta-hub', 'local'));
   });
