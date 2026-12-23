@@ -22,7 +22,7 @@ export function expectMode(path: string, mode: number): void {
  * и process.cwd — длинное (runneradmin); путь из tmpdir() не совпадал с путём того же каталога от внешнего процесса.
  */
 export function tmpDir(prefix: string): string {
-  return realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  return realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
 }
 
 /** Папка ещё занята (Windows: файл держит антивирус/индексатор, папка — cwd живого процесса). */

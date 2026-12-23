@@ -121,7 +121,9 @@ export async function makeWorktree(git: GitRunner, cwd: string, sid: string): Pr
     // каноническая форма: на Windows git печатает диск маленькой буквой (c:/…) и пути в короткой форме (RUNNER~1) —
     // дальше путь сравнивается с cwd сессии и показывается человеку
     let root = top;
-    try { root = realpathSync(top); } catch { /* оставляем как есть */ }
+    try { root = realpathSync.native(top); } catch { /* оставляем как есть */ }
+    // и диск — заглавной: даже после realpath Git for Windows печатает c:/… маленькой буквой
+    root = root.replace(/^[a-z]:/, (d) => d.toUpperCase());
     const short = sid.replace(/-/g, '').slice(0, 8);
     const branch = `perimeter/w-${short}`;
     const path = join(root, '.perimeter', 'wt', short);

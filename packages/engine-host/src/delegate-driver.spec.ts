@@ -44,7 +44,7 @@ const gitIn = (repo: string, ...args: string[]): string => execFileSync('git', a
 
 async function rig(o: { profiles?: Array<{ name: string; displayName?: string; model?: string; delegate?: boolean }>; noProfiles?: boolean; env?: Record<string, string | undefined>; waitFirstTurn?: boolean; waitMs?: number; store?: boolean } = {}): Promise<Rig> {
   // каноническая форма: на Windows os.tmpdir() даёт короткое имя (RUNNER~1), а git/драйвер — длинное
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'engine-delegate-')));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'engine-delegate-')));
   const token = randomBytes(8).toString('hex');
   const plain = join(dir, 'plain');
   const repo = join(dir, 'repo');

@@ -17,7 +17,7 @@ import {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Временная папка в канонической форме: на Windows os.tmpdir() даёт короткое имя (RUNNER~1), а git — длинное. */
-const tmp = (prefix: string): string => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+const tmp = (prefix: string): string => realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
 const id = (n: number): string => `${String(n).repeat(8)}-1111-4111-8111-111111111111`;
 
 /** Подставной драйвер: что заводили (seed воркера и промпт), что уходило репликами, подписки наблюдателей. */
