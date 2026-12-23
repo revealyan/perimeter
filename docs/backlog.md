@@ -630,6 +630,10 @@ CLI — `claude` пользователя), проекты в хабе и пул
 агент реагировал на события GitHub (релизы), а слежка не умирала вместе с сессией — сторож в supervisor'е:
 `cmd:watch.release {tag}` → supervisor опрашивает API GitHub и впускает в сессию internal-реплику с итогом (вебхуки
 бете недоступны: supervisor слушает только 127.0.0.1 за ssh-туннелем, публичного адреса нет).
+- [x] **Сторож релизов в supervisor — сделан 23.12 (журнал).** `cmd:watch.release`/`.stop`/`cmd:watch.list`,
+  `event:watch`, `watchers.ts` (опрос API, отступ при 403/429, переживает рестарт), итог — internal-реплика в сессию,
+  MCP-инструмент `mcp__perimeter__watch_release {tag}` (в CLAUDE.md). Живьём с настоящим Claude Code не проверялось
+  (инструмент без вопроса — `allowedTools`); «Серверы → следит» не делалось.
 **Публичный адрес беты (23.12, владелец: «ssh канал подразумевает публичный ip, поэтому тут всё ок»).** Caddy на
 сервере беты (как в установщике v2: свой домен или `<ip>.sslip.io`, Let's Encrypt), наружу — только `/hooks/*` →
 HTTP-слушатель supervisor'а на 127.0.0.1 (HMAC-SHA256 `X-Hub-Signature-256`, секрет в `~/.perimeter/hooks.json`
