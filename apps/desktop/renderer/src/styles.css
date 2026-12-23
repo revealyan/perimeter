@@ -474,6 +474,12 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .tone-run .glyph.diamond { color: var(--info); animation: pulse 1.4s ease-in-out infinite; }
 .tone-bad .glyph.diamond { color: var(--err); }
 .user-text { font-size: var(--fs-text); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* internal-запись (итог воркера, сторожа релиза): не «ты» — карточка пунктиром, подпись вместо человека; релиз — черта по исходу */
+.block.user.internal { background: transparent; border-style: dashed; border-color: var(--line-strong); }
+.block.user.internal .block-head b { color: var(--accent-hi); }
+.block.user.internal[data-release="ok"] { border-color: color-mix(in srgb, var(--ok) 55%, transparent); }
+.block.user.internal[data-release="bad"] { border-color: color-mix(in srgb, var(--err) 60%, transparent); }
+.internal-release { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
 .msg-imgs { display: flex; flex-wrap: wrap; gap: 6px; }
 .msg-imgs img { max-width: 260px; max-height: 180px; border-radius: var(--radius); border: 1px solid var(--line); display: block; }
 /* картинка-вложение/результат — кнопка «открыть»: без рамки кнопки, наведение — чуть светлее */

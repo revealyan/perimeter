@@ -2,6 +2,7 @@
 
 import { freemem, homedir, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { SessionManager, type LiveLimits, type SpawnInfo } from './session/manager.js';
 import { defaultLiveLimits } from './session/liveLimits.js';
 import { fetchSupportedModels, fetchUsageApi, sdkFactory, thinkingOption } from './session/sdk.js';
@@ -10,7 +11,7 @@ import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { StateStore } from './state-store.js';
 import { ThinkingStore } from './thinkingStore.js';
 import { ensureDockerHost } from './dockerEnv.js';
-import { createDelegateServerConfig, DELEGATE_SERVER, DelegatePrefsStore, type DelegateDeps } from './delegate.js';
+import { createDelegateServerConfig, DELEGATE_SERVER, DelegatePrefsStore, WATCH_TOOL_NAME, type DelegateDeps } from './delegate.js';
 import { ServerSettingsStore } from './serverSettings.js';
 import { readUserMcp } from './mcp.js';
 import { TASK_TOOLS } from './session/tasks.js';
@@ -24,6 +25,7 @@ import { ProjectStore } from './projects.js';
 import { PrewarmPool, ProfilePools, poolProfiles } from './pool.js';
 import { HarnessRegistry } from './harness/registry.js';
 import { FeedJournal } from './feed/journal.js';
+import { ReleaseWatchers, releaseRepo } from './watchers.js';
 
 export interface SupervisorOptions {
   port: number;
@@ -174,6 +176,7 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
   ) => {
     const delegateOn = sess.parentSessionId === undefined && profiles.delegateAllowed(sess.profile);
     const options = buildOptions(sess);
+    const tools = toolOptions(sess.profile);
     return sdkFactory({
       ...options,
       // оверлей запуска с кредами аккаунта — файлом по id сессии (перезапуски процесса перезаписывают его)
@@ -181,9 +184,10 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
       ...extra,
       // воркер без worktree — read-only; worktree-воркер правит свою копию свободно
       ...(sess.parentSessionId !== undefined && sess.editable !== true ? { readonly: true } : {}),
-      ...toolOptions(sess.profile),
+      ...tools,
       ...(delegateOn
-        ? { mcpServers: { [DELEGATE_SERVER]: createDelegateServerConfig(delegateDeps, { callerId: sessionId }) } }
+        // watch_release — без вопроса (наблюдение безвредно): в allowedTools; delegate_to_agent — always_ask в конфиге сервера
+        ? { allowedTools: [...(tools.allowedTools ?? []), WATCH_TOOL_NAME], mcpServers: { [DELEGATE_SERVER]: createDelegateServerConfig(delegateDeps, { callerId: sessionId }) } }
         : {}),
     });
   };
@@ -208,12 +212,20 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
   const serverSettings = new ServerSettingsStore(opts.serverSettingsFile ?? process.env['PERIMETER_SERVER_SETTINGS_FILE'] ?? join(dirname(profilesFile), 'server-settings.json'), { idleTimeoutMs: opts.idleTimeoutMs ?? 0 });
   // файл важнее env: строка в журнал при старте, если разошлись (само значение менеджеру даёт WssServer — в одном месте)
   if (serverSettings.get().idleTimeoutMs !== manager.idleTimeout) console.log(`[settings] sessions: idle stop after ${serverSettings.get().idleTimeoutMs} ms (file overrides env ${manager.idleTimeout})`);
+  // сторожа релизов (23.12): файл рядом с реестром — переживают рестарт; репозиторий — из package.json приложения
+  // (из исходников) или PERIMETER_RELEASE_REPO, иначе — репозиторий Perimeter; продолжают после старта (resume ниже)
+  const watchers = new ReleaseWatchers({
+    manager,
+    file: join(dirname(stateFile), 'watchers.json'),
+    repo: releaseRepo(join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'apps', 'desktop', 'package.json')),
+  });
   const delegateDeps: DelegateDeps = {
     manager,
     profiles,
     factoryFor: (sess, sessionId) => factoryFor(sess, sessionId),
     resumeFactory: (sid, info) => resumeFactory(sid, info),
     prefs: delegatePrefs,
+    watchers,
     mcpNamesOf: (name) => {
       try { return Object.keys(readUserMcp(explicitConfigDir(profiles.get(profiles.external(name))))); } catch { return []; }
     },
@@ -282,6 +294,7 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
     projects,
     delegatePrefs,
     serverSettings,
+    watchers,
     accounts: { root: accountsRoot(profilesFile), mcpSharedFile: join(dirname(profilesFile), 'mcp-shared.json') },
     dataPaths: { thinkingFile: join(dirname(stateFile), 'thinking.log'), rbProfileDir: rbProfile },
     ...(pool ? { pool } : {}),
@@ -330,6 +343,8 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<{ manage
   if (opts.refreshModels !== false) void server.refreshAuth();
   // версии харнесов (claude --version и заданные переменными бинарники) — в фоне: hello отдаёт кэш, не ждёт
   void harnesses.refresh().catch((err) => console.log(`[harness] версии не получены — ${String((err as Error)?.message ?? err)}`));
+  // сторожа релизов прошлого процесса — продолжают (опрос пойдёт по очереди, не залпом)
+  watchers.resume();
 
   let persistWarned = false;
   const persist = () => {

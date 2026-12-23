@@ -36,6 +36,9 @@ describe('фильтр журнала', () => {
       ev(1, { type: 'event:context.compact', phase: 'done', preTokens: 10, postTokens: 2 }),
       ev(1, { type: 'event:error', code: 'X', message: 'упало' }),
     ]) expect(journaled(e), e.type).toBe(true);
+    // internal-реплика (итог воркера, сторожа релиза; 23.12) живым клиентам кадром, а в журнале — записью 'u': кадр отсекаем, без дубля
+    expect(journaled(ev(1, { type: 'event:message.user', text: '[сторож · релиз v0.3.37 · собран]', internal: true }))).toBe(false);
+    expect(journaled(ev(1, { type: 'event:message.user', text: 'обычная', internal: false }))).toBe(true);
   });
 });
 
@@ -98,9 +101,14 @@ describe('FeedJournal', () => {
     expect(j.read(sid).map((r) => r.t === 'e' ? [r.t, r.seq] : [r.t, r.text, r.clientTag, r.internal, r.images])).toEqual([
       ['e', 1], ['u', 'сделай обзор', 'q-1', undefined, undefined], ['u', 'с картинкой', undefined, undefined, ['data:image/png;base64,AA']], ['u', 'итог воркера', undefined, true, undefined],
     ]);
+    // итог сторожа релиза — с release-пометкой (тег/страница/исход): переживает запись и чтение
+    j.user(sid, { text: '[сторож · релиз v0.3.37 · собран]', ts: 8, internal: true, release: { tag: 'v0.3.37', url: 'https://github.com/revealyan/perimeter/releases/tag/v0.3.37', ok: true } });
+    j.flush();
+    const last = j.read(sid).at(-1);
+    expect(last).toEqual({ t: 'u', ts: 8, text: '[сторож · релиз v0.3.37 · собран]', internal: true, release: { tag: 'v0.3.37', url: 'https://github.com/revealyan/perimeter/releases/tag/v0.3.37', ok: true } });
     // после сброса буфер пуст: повторное чтение — то же, без дублей
     j.flush();
-    expect(j.read(sid)).toHaveLength(4);
+    expect(j.read(sid)).toHaveLength(5);
     // другая сессия — свой файл; опасное имя (путь) — не пишется вовсе
     j.user('не-uuid/../x', { text: 'мимо', ts: 1 });
     j.flush();

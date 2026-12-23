@@ -33,7 +33,7 @@ import type { PoolLike } from './pool.js';
 import { PanelError, PanelService, type ListenPort, type PanelCmd, type TermSubscriber, type TerminalManager } from './panels/index.js';
 import { RemoteBrowserManager, type RbSubscriber } from './panels/rbrowser.js';
 import {
-  EventSchema, HELLO_FEATURES, PROTOCOL_VERSION, idleTimeoutLabel, parseFrame,
+  EventSchema, HELLO_FEATURES, PROTOCOL_VERSION, WATCH_FEATURE, idleTimeoutLabel, parseFrame,
   type Cmd, type EffortLevel, type Event, type Frame, type ModelInfoFrame, type Reply, type SessionRuntime, type UsageInfo,
 } from '@perimeter/protocol';
 import type { SessionManager, SessionCreateOptions, SessionInfo } from './session/manager.js';
@@ -43,6 +43,7 @@ import type { HarnessRuntimes } from './harness/types.js';
 import { FeedJournal } from './feed/journal.js';
 import { DelegatePrefsStore } from './delegate.js';
 import { ServerSettingsStore, type ServerSettingsLike } from './serverSettings.js';
+import { ReleaseWatchers } from './watchers.js';
 import { feedItemsWithTail } from './feed/items.js';
 
 /** Харнес сессии на сервере: поле реестра, нет — выводится из provider (записи до H0.3), иначе claude. */
@@ -130,6 +131,11 @@ export interface WssOptions {
    * сразу: SessionManager.setIdleTimeout
    */
   serverSettings?: ServerSettingsLike;
+  /**
+   * сторожа релизов (23.12): cmd:watch.release / .stop / cmd:watch.list, событие event:watch всем прошедшим hello.
+   * Нет — в памяти (тесты, демо-сервер); служба даёт с файлом ~/.perimeter/watchers.json (переживают рестарт) — supervisor.ts
+   */
+  watchers?: ReleaseWatchers;
   /** аккаунты из UI: папка аккаунтов, подмены входа и проверки ключа (тесты) */
   /** переезд: где лежат данные, которых нет в реестрах (опись cmd:migrate.inventory) */
   dataPaths?: { thinkingFile: string; rbProfileDir: string };
@@ -277,6 +283,7 @@ export class WssServer {
   private readonly mcpSharedFile: string | undefined;
   private readonly delegatePrefs: DelegatePrefsStore;
   private readonly serverSettings: ServerSettingsLike;
+  private readonly watchers: ReleaseWatchers;
   private readonly projects: ProjectStore | null;
   private readonly pool: PoolLike | null;
   private readonly modelsFetcher: WssOptions['modelsFetcher'];
@@ -388,6 +395,9 @@ export class WssServer {
     this.serverSettings = opts.serverSettings ?? new ServerSettingsStore(undefined, { idleTimeoutMs: manager.idleTimeout });
     // с файлом — файл важнее env: менеджер сразу работает с ним (в одном месте: служба, демо-сервер, тесты)
     manager.setIdleTimeout(this.serverSettings.get().idleTimeoutMs);
+    // сторожа релизов: изменение сторожа — всем прошедшим hello (seq 0, мимо ринга — как event:profiles)
+    this.watchers = opts.watchers ?? new ReleaseWatchers({ manager });
+    this.watchers.onChange((w) => this.broadcast(EventSchema.parse({ v: PROTOCOL_VERSION, ts: Date.now(), seq: 0, type: 'event:watch', watch: w })));
     this.panels = new PanelService({
       // null — сессии нет; undefined — сессия без cwd
       sessionCwd: (sid) => {
@@ -480,6 +490,8 @@ export class WssServer {
     this.unsubscribe = null;
     this.manager.setCreatedHook(null);
     this.manager.userReplySink = null;
+    // сторожа релизов: таймеры сняты, файл остаётся — продолжат после рестарта
+    this.watchers.stopAll();
     // журнал — на диск до ухода: окно потери то же, что у реестра (последний сброс)
     this.flushFeeds();
     // терминалы гасим до закрытия сокетов: подписчики ещё успеют получить event:term.exit
@@ -1365,6 +1377,26 @@ export class WssServer {
         this.sendReply(ws, this.ack(f.id, { settings: this.serverSettings.get() }));
         return;
       }
+      // ─── сторожа релизов (23.12): опрос API GitHub в supervisor'е, итог — internal-реплика в сессию кадра ───
+      case 'cmd:watch.release': {
+        // сессия — из шапки кадра: ей вручается итог (реплика будит её, как итог воркера). Право — как у message.send
+        const sid = f.sessionId ?? '';
+        if (!sid) { this.sendReply(ws, this.err(f.id, 'SESSION_NOT_FOUND', 'cmd:watch.release: нужен sessionId — сессия, которой вручить итог')); return; }
+        const r = this.watchers.start(f.tag, sid, f.sha);
+        if (!r.ok) { this.sendReply(ws, this.err(f.id, r.code, r.error)); return; }
+        this.sendReply(ws, this.ack(f.id, { watch: r.watch, existing: r.existing }));
+        return;
+      }
+      case 'cmd:watch.release.stop': {
+        const w = this.watchers.stop(f.tag);
+        if (!w) { this.sendReply(ws, this.err(f.id, 'WATCH_NOT_FOUND', `за тегом ${f.tag} никто не следит`)); return; }
+        this.sendReply(ws, this.ack(f.id, { watch: w }));
+        return;
+      }
+      case 'cmd:watch.list': {
+        this.sendReply(ws, this.ack(f.id, { watches: this.watchers.list() }));
+        return;
+      }
       case 'cmd:mcp.catalog.search': {
         try {
           this.sendReply(ws, this.ack(f.id, await searchCatalog(f.query, this.catalogDeps)));
@@ -2043,7 +2075,7 @@ export class WssServer {
     }
     // ack на hello — после догона и карточек: по нему клиент понимает, что рукопожатие закончено; features — что
     // сервер умеет (клиент шлёт cmd:ping только тому, кто объявил 'ping': старый выбрасывал его молча, 07.12)
-    this.sendReply(ws, this.ack(f.id, { features: [...HELLO_FEATURES] }));
+    this.sendReply(ws, this.ack(f.id, { features: [...HELLO_FEATURES, WATCH_FEATURE] }));
   }
 
   /** Команда панели: PanelError → err с её кодом; прочие исключения уходят в INTERNAL (handleFrame). */

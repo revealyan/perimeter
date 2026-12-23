@@ -220,12 +220,15 @@ const READ_COMMANDS = [
   'cmd:device.list',
   // настройки сервера «сколько живут сессии» (22.12): чтение — как sys.stats; правка — admin (строкой ниже)
   'cmd:server.settings',
+  // сторожа релизов (23.12, бета): список — чтение; поставить/снять — запись (в сессию приходит реплика)
+  'cmd:watch.list',
 ] as const;
 /** Запись: реплика, очередь, ход и жизнь сессии, проекты. */
 const WRITE_COMMANDS = [
   'cmd:session.new', 'cmd:session.open', 'cmd:message.send', 'cmd:interrupt', 'cmd:session.unqueue', 'cmd:session.stop', 'cmd:session.wake',
   'cmd:session.rename', 'cmd:session.settings', 'cmd:session.archive', 'cmd:session.delete', 'cmd:session.fork', 'cmd:sessions.adopt',
   'cmd:project.new', 'cmd:project.create', 'cmd:project.rename', 'cmd:project.delete', 'cmd:project.mkdir', 'cmd:project.scan',
+  'cmd:watch.release', 'cmd:watch.release.stop',
 ] as const;
 /** Разрешение: ответ на карточку. */
 const PERM_COMMANDS = ['cmd:permission.respond'] as const;

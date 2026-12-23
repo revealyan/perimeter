@@ -412,6 +412,55 @@ export function lastAction(items: FeedItem[], printing: string | null): string {
   return printing ? 'пишет ответ…' : 'думает…';
 }
 
+// ─── internal-записи: итог воркера, сторож релиза ──────────────────────────────
+
+/** Репозиторий релизов — как у сервера (watchers.ts · DEFAULT_REPO): страница релиза по тегу, когда флаг кадра потерялся. */
+const RELEASE_REPO = 'revealyan/perimeter';
+/** Шапка реплики сторожа релиза (supervisor/src/watchers.ts): `[сторож · релиз v0.3.37 · собран|провал|отменён]`. */
+const RELEASE_HEAD = /^\[сторож · релиз (v\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?) · ([^\]]+)\]/;
+/** Шапка итога воркера (supervisor/src/delegate.ts · workerDoneText): `[воркер «…» · …]`. */
+const WORKER_HEAD = /^\[воркер «/;
+
+export interface ReleaseNoteView { tag: string; url: string; ok: boolean }
+
+/**
+ * Реплика не от человека — internal (итог воркера делегирования, сторожа релиза): показывается записью в ленте, не «ты».
+ * Флаг приходит кадром event:message.user (internal) и записью журнала по ресинку; по ресинку из транскрипта Claude его
+ * нет — узнаём по шапке текста.
+ */
+export function isInternalItem(it: FeedItem): boolean {
+  if (it.kind !== 'user') return false;
+  if (it.data['internal'] === true) return true;
+  const t = str(it.data['text']);
+  return RELEASE_HEAD.test(t) || WORKER_HEAD.test(t);
+}
+
+/** Итог релиза в записи (тег, страница, собран ли): из кадра (release) или по шапке текста; не релиз — null. */
+export function releaseNoteOf(it: FeedItem): ReleaseNoteView | null {
+  if (it.kind !== 'user') return null;
+  const r = asObj(it.data['release']);
+  if (r && str(r['tag']) !== '' && str(r['url']) !== '') return { tag: str(r['tag']), url: str(r['url']), ok: r['ok'] === true };
+  const m = RELEASE_HEAD.exec(str(it.data['text']));
+  return m ? { tag: m[1]!, url: `https://github.com/${RELEASE_REPO}/releases/tag/${m[1]}`, ok: m[2] === 'собран' } : null;
+}
+
+/** Подпись internal-записи вместо «ты»: «сторож · релиз vX», «воркер», иначе «сервер». */
+export function internalTitle(it: FeedItem): string {
+  const t = str(it.data['text']);
+  const m = RELEASE_HEAD.exec(t);
+  if (m) return `сторож · релиз ${m[1]}`;
+  const w = /^\[воркер «(.+?)»/.exec(t);
+  if (w) return `воркер «${w[1]}»`;
+  return 'сервер';
+}
+
+/** Первая строка шапки `[сторож · релиз vX · исход]` / `[воркер «…» · …]` — записью в ленте она не нужна (подпись уже есть). */
+export function internalBody(it: FeedItem): string {
+  const t = str(it.data['text']);
+  const nl = t.indexOf('\n');
+  return t.startsWith('[') && nl > 0 ? t.slice(nl + 1) : t;
+}
+
 // ─── делегирование: привязка карточек к воркерам ─────────────────────────────
 
 /**
@@ -466,6 +515,7 @@ export function retryPrompt(s: { items: FeedItem[] }): string | null {
     }
     if (it.kind === 'user') {
       const t = String(it.data['text'] ?? '').trim();
+      if (isInternalItem(it)) continue; // итог воркера/сторожа — не реплика человека: повторять нечего, ищем дальше
       // слеш-команда — не задача: у сжатия своя строка с итогом
       return t !== '' && !t.startsWith('/') ? t : null;
     }

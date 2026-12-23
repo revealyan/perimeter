@@ -9,7 +9,7 @@ import { Icon } from './Icon';
 import { Lightbox } from './Lightbox';
 import { FullText } from './ui';
 import { compactJson, fmtCost, fmtDuration, inputDiff, resultView, shortPath, toolHead, type ResultView } from '../lib/toolFormat';
-import { bindDelegateWorkers, changedRange, feedBlocks, isRunning, lastAction, retryPrompt, segments, stepResult, stepsSummary, type FeedBlock } from '../lib/feedModel';
+import { bindDelegateWorkers, changedRange, feedBlocks, internalBody, internalTitle, isInternalItem, isRunning, lastAction, releaseNoteOf, retryPrompt, segments, stepResult, stepsSummary, type FeedBlock } from '../lib/feedModel';
 import { compactLine, compactingText } from '../lib/compactLine';
 import { lineSummary, moreLines } from '../lib/multiline';
 import { clock, countOf } from '../lib/ru';
@@ -203,7 +203,44 @@ function useNow(on: boolean): number {
 
 // ─── блоки ──────────────────────────────────────────────────────────────────
 
+/** Ссылка наружу — через main (shell.openExternal); в браузере-стенде — обычной ссылкой (как FilesTab). */
+function openExternal(url: string): void {
+  const ipc = window.perimeterIPC;
+  if (ipc?.openExternal) { void ipc.openExternal(url); return; }
+  const a = document.createElement('a');
+  a.href = url;
+  a.rel = 'noreferrer';
+  a.target = '_blank';
+  a.click();
+}
+
+/**
+ * internal-запись (23.12): реплика, ушедшая агенту не от человека — итог воркера делегирования, итог сторожа релиза.
+ * Не «ты»: подпись вместо человека, шапка `[сторож · релиз vX · исход]` не повторяется, у релиза — кнопка «Открыть
+ * релиз» (страница тега) и черта по исходу (зелёная/красная).
+ */
+export function InternalBlock({ item }: { item: FeedItem }) {
+  const text = internalBody(item);
+  const release = releaseNoteOf(item);
+  return (
+    <div className="block user internal" data-internal="true" {...(release ? { 'data-release': release.ok ? 'ok' : 'bad' } : {})}>
+      <div className="block-head">
+        <span className="glyph">↳</span>
+        <b>{internalTitle(item)}</b>
+        {item.ts && <span className="block-meta mono">{timeOf(item.ts)}</span>}
+        {release && (
+          <button type="button" className="btn sm internal-release" aria-label="Открыть релиз" data-tip="Страница релиза на GitHub" onClick={() => openExternal(release.url)}>
+            <Icon name="externalLink" size={12} />Открыть релиз
+          </button>
+        )}
+      </div>
+      {text !== '' && <div className="user-text">{text}</div>}
+    </div>
+  );
+}
+
 function UserBlock({ item, removable = false, onRemove }: { item: FeedItem; removable?: boolean; onRemove?: () => void }) {
+  if (isInternalItem(item)) return <InternalBlock item={item} />;
   const imgs = Array.isArray(item.data['images']) ? (item.data['images'] as string[]) : [];
   const text = String(item.data['text'] ?? '').trim();
   /** открытая на весь экран картинка-вложение */

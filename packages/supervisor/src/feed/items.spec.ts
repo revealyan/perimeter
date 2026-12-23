@@ -36,6 +36,21 @@ describe('feedItems: журнал → предметы ленты', () => {
     ]);
   });
 
+  it('internal-реплика (итог воркера, сторожа релиза; 23.12): запись журнала — предметом user с internal и release; кадр события в хвосте ринга — мимо (без дубля)', () => {
+    const items = feedItems([
+      u('сделай обзор'),
+      { t: 'u', ts: 2, text: '[воркер «обзор» · zai · 42 с]', internal: true },
+      { t: 'u', ts: 3, text: '[сторож · релиз v0.3.37 · собран]\nv0.3.37 собран: windows ✓ mac ✓', internal: true, release: { tag: 'v0.3.37', url: 'https://github.com/revealyan/perimeter/releases/tag/v0.3.37', ok: true } },
+      e(4, { type: 'event:message.user', text: '[сторож · релиз v0.3.37 · собран]', internal: true, release: { tag: 'v0.3.37', url: 'https://github.com/revealyan/perimeter/releases/tag/v0.3.37', ok: true } }),
+      e(5, { type: 'event:turn.result', subtype: 'success' }),
+    ]);
+    expect(items).toEqual([
+      { kind: 'user', data: { text: 'сделай обзор' } },
+      { kind: 'user', data: { text: '[воркер «обзор» · zai · 42 с]', internal: true } },
+      { kind: 'user', data: { text: '[сторож · релиз v0.3.37 · собран]\nv0.3.37 собран: windows ✓ mac ✓', internal: true, release: { tag: 'v0.3.37', url: 'https://github.com/revealyan/perimeter/releases/tag/v0.3.37', ok: true } } },
+    ]);
+  });
+
   it('результат без карточки вызова — отдельным предметом; ошибка инструмента — isError; ветка субагента — мимо', () => {
     expect(feedItems([
       e(1, { type: 'event:message.assistant', messageId: 'm', block: { type: 'text', text: 'ветка' }, parentToolUseId: 'p' }),

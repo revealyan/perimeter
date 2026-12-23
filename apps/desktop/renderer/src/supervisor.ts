@@ -2289,6 +2289,13 @@ export class SupervisorClient {
       case 'event:message.user': {
         // результат инструмента ушёл — следующий запрос к модели возьмёт реплики «в очереди»
         for (const it of s.items) if (it.kind === 'user' && it.data['queued'] === true) it.data['queuedArmed'] = true;
+        // internal-реплика (итог воркера, сторож релиза; 23.12): текст ушёл агенту не от человека — записью в ленту, не «ты»;
+        // по ресинке — из журнала (флаг internal) или транскрипта (узнаём по шапке текста, lib/feedModel)
+        if (e.internal === true && e.text !== undefined) {
+          const id = `i${e.seq}`;
+          if (!s.items.some((it) => it.id === id)) s.items.push({ id, kind: 'user', data: { text: e.text, internal: true, ...(e.release ? { release: { ...e.release } } : {}) }, ts: e.ts });
+          break;
+        }
         // результат приклеиваем к карточке вызова (по toolUseId), отдельного блока не плодим
         const target = e.toolUseId ? [...s.items].reverse().find((it) => it.kind === 'tool-use' && it.data['id'] === e.toolUseId) : undefined;
         if (target) {

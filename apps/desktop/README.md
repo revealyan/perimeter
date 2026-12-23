@@ -119,6 +119,50 @@ npx tsx apps/desktop/scripts/local-v2-shot.mts 9333 <папка снимков> 
 всё по PID/группе (включая локальный supervisor окна), прод 8790 заблокирован сидами. В dev окно пишет реестр локальной
 среды в `<репозиторий>/.local-state.json` — скрипт убирает.
 
+## Сторож релизов (23.12): supervisor следит за тегом, итог — записью в ленте
+
+Владелец: «всё делаем в v1»; слежка за релизом жила в сессии агента (`relwatch.py`) и дважды за сутки умирала вместе с её
+процессом. Теперь следит **supervisor**: `packages/supervisor/src/watchers.ts` (`ReleaseWatchers`) опрашивает публичный API
+GitHub (`actions/workflows/release.yml/runs?branch=<tag>` → пока `status != completed`; по завершении — `runs/<id>/jobs`,
+для упавших — `check-runs/<job_id>/annotations` (до 10, с диффами Expected/Received), `releases/tags/<tag>` — ассеты с
+размерами) и вписывает итог в сессию internal-репликой (`manager.send …, { internal: true, release }` — как итог воркера
+делегирования): «собран: windows ✓ mac ✓, ассеты…» / «провал: джобы, шаги, аннотации» / «mac: раннер не выдан» словами.
+Вебхуков нет — supervisor слушает только 127.0.0.1 за ssh-туннелем (инвариант 6). Лимит без токена 60 запросов/час:
+опрос раз в 60 с (несколько сторожей — 90 с), 403/429 — отступ до `x-ratelimit-reset`; `GITHUB_TOKEN` окружения
+supervisor'а — только лимиты, в лог не пишется. Сторожа переживают рестарт (`~/.perimeter/watchers.json`, 0600: тег,
+сессия, runId), сессия удалена — заканчивает молча, итог — в журнал сервера.
+
+Протокол (`packages/protocol/src/frames.ts`): `cmd:watch.release { sessionId, tag, sha? }` → ack `{ watch, existing }`
+(err `SESSION_NOT_FOUND` / `WATCH_EXISTS` / `WATCH_LIMIT`), `cmd:watch.release.stop { tag }` (`WATCH_NOT_FOUND`),
+`cmd:watch.list` → `{ watches }`, событие `event:watch { watch: { id, tag, sessionId, state, runId?, detail?, … } }` всем
+прошедшим hello (seq 0); возможность `watch.release` в ack на hello — объявляет только supervisor беты. Internal-реплика
+живым клиентам — кадром `event:message.user { text, internal: true, release?: { tag, url, ok } }` (без `toolUseId`) с seq
+сессии; в журнале ленты — запись `u` с `internal`/`release` (кадр в журнал не идёт — без дубля).
+
+Агенту — инструмент `mcp__perimeter__watch_release { tag }` (второй инструмент сервера `perimeter`, `delegate.ts`):
+возвращает сразу («следит»), итог придёт в сессию отдельным сообщением и разбудит её. Без вопроса — имя в `allowedTools`
+фабрики (`WATCH_TOOL_NAME`); `delegate_to_agent` остался `always_ask`. `CLAUDE.md` «Слежение» велит не запускать
+`relwatch.py` и не опрашивать API руками. Репозиторий — `PERIMETER_RELEASE_REPO` → `repository.url` `apps/desktop/package.json`
+(из исходников) → `revealyan/perimeter` (сборка сервера — один файл, package.json при ней нет).
+
+Окно беты: internal-запись (`Feed.tsx · InternalBlock`) — не «ты»: пунктирная карточка, подпись «сторож · релиз v0.3.37»
+(или «воркер «…»» для итога делегирования — теперь он тоже записью, не репликой человека), шапка `[сторож · релиз …]` не
+повторяется, кнопка **«Открыть релиз»** (`openExternal`) и черта по исходу (зелёная/красная, `data-release`). Флаг
+приходит кадром и журналом; по ресинку из транскрипта Claude его нет — `lib/feedModel.ts · releaseNoteOf` узнаёт по шапке
+текста. `retryPrompt` internal-запись как реплику человека не повторяет. Строка «следит: …» на странице «Серверы» не делалась
+(минимум по заданию — запись в ленте).
+
+Тесты: supervisor — `watchers.spec.ts` (поддельный API — локальный http-сервер, настоящий `fetch`; идёт → успех с ассетами,
+провал с аннотациями, mac не выдан, час не дождался, idempotent, stop, удалённая сессия, рестарт по файлу, 403/429/5xx,
+аннотации 403 и токен, утилиты; в наборе тестов настоящий API не опрашивается — `baseUrl` обязателен, живой прогон —
+`PERIMETER_WATCH_LIVE=1`), `wss-watch.spec.ts` (сокеты: ack, `event:watch`, internal-кадр в потоке сессии, ошибки),
+`delegate.spec.ts` (обработчик инструмента напрямую, схема аргументов, конфиг сервера), `feed/journal.spec.ts` +
+`feed/items.spec.ts` (запись с `release`, кадр — мимо журнала); protocol — `frames.spec.ts`; окно —
+`components/internalNote.spec.tsx` (модель + рендер в строку), `supervisor.spec.ts` (живой кадр → запись в ленте).
+Живой прогон: `/tmp/wt-8c65672f/live-watch.mts v0.3.34` — настоящий WssServer + настоящий API, 3 запроса, реплика
+«собран» с 10 ассетами через 1,6 с. Стенд: демо-сервер с `DEMO_WATCH_API=<адрес поддельного API>` → `cmd:watch.release`
+сокетом → снимок ленты с записью и кнопкой (сценарий открывает сессию и ждёт `.block.user.internal[data-release]`).
+
 ## Уведомления пульта через окно: кадр `perimeter:notify` моста (`scripts/notify-shot.mts`)
 
 Пульт v2 в `<webview>` решает сам, когда человек должен узнать о конце хода или карточке разрешения, не глядя в окно

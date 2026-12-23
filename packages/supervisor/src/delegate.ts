@@ -19,11 +19,16 @@ import type { SessionManager, SessionCreateOptions, SpawnInfo } from './session/
 import type { ProfileRegistry } from './profiles.js';
 import { realGit, type GitRunner } from './storage.js';
 import { SUPERVISOR_VERSION } from './version.js';
+import type { ReleaseWatchers } from './watchers.js';
 
 // имя сервера делегирования — в ядре сессии (фабрика SDK выставляет ему режим разрешений)
 import { DELEGATE_SERVER } from '@perimeter/engine/src/session/sdk';
 export { DELEGATE_SERVER };
 export const DELEGATE_TOOL = 'delegate_to_agent';
+/** Второй инструмент сервера perimeter (23.12): слежение за релизом — итог придёт в сессию internal-репликой. */
+export const WATCH_TOOL = 'watch_release';
+/** Как инструмент зовёт Claude Code (allowedTools — без вопроса: наблюдение безвредно). */
+export const WATCH_TOOL_NAME = `mcp__${DELEGATE_SERVER}__${WATCH_TOOL}`;
 /** Сколько наблюдатель ждёт первый ход воркера (итог всё равно приедет родителю сообщением). */
 export const DELEGATE_WAIT_MS = 30 * 60_000;
 /** Фоновый предел наблюдения за воркером: дольше — сообщение «работает дольше обычного». */
@@ -83,6 +88,8 @@ export interface DelegateDeps {
   /** имена серверов (MCP) аккаунта во user scope (внешнее имя, как в сессии) — чтобы сказать, чего у воркера на
    *  другом аккаунте нет */
   mcpNamesOf?: (profileExternal: string | undefined) => string[];
+  /** сторожа релизов (23.12) для инструмента watch_release; нет — инструмент отвечает «недоступно» (тесты делегирования) */
+  watchers?: Pick<ReleaseWatchers, 'start'>;
 }
 
 /** Worktree воркера: своя копия рабочей папки на отдельной ветке — воркер может править файлы,
@@ -150,6 +157,15 @@ export const delegateArgsSchema = z.object({
   name: z.string().min(1).max(80).optional().describe('короткое имя воркера для списка сессий'),
 });
 export type DelegateArgs = z.infer<typeof delegateArgsSchema>;
+
+/** Аргументы watch_release: только тег (sha — дело API: run по head_branch). */
+export const watchArgsSchema = z.object({
+  tag: z.string().min(2).max(120).regex(/^v\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?$/).describe('тег релиза: vX.Y.Z (например v0.3.37)'),
+});
+export type WatchArgs = z.infer<typeof watchArgsSchema>;
+
+/** Описание watch_release: модель не должна слежить сама (relwatch.py умирал вместе с сессией — просьба владельца 23.12). */
+export const WATCH_TOOL_DESCRIPTION = 'Следить за релизным прогоном тега (workflow release в GitHub Actions) и принести итог в ЭТУ сессию отдельным сообщением, когда прогон закончится (~10–15 мин; уже завершённый — через пару секунд): «собран: windows ✓ mac ✓, ассеты с размерами» или «провал: джобы, шаги, аннотации». Слежение живёт в supervisor и переживает рестарт процесса сессии. После пуска релиза (пуш тега) вызови это и продолжай работу — не жди. НЕ запускай relwatch.py, не опрашивай API GitHub через curl и не спи в ожидании: только этот инструмент. Повторный вызов с тем же тегом ничего не дублирует.';
 
 /** Описание инструмента со списком доступных аккаунтов — модель видит, кому можно делегировать.
  *  Слаг обязателен: его же ждёт аргумент account (модель не должна гадать между displayName и именем). */
@@ -371,8 +387,32 @@ export async function delegateRun(
 }
 
 /**
+ * watch_release { tag }: поставить сторожа релиза для сессии-клиента (callerId — сессия инструмента, не модель). Инструмент
+ * возвращается сразу («следит»); итог придёт в сессию internal-репликой и разбудит её. Обработчик напрямую — для тестов.
+ */
+export async function watchReleaseTool(
+  deps: DelegateDeps,
+  callerId: string,
+  args: WatchArgs,
+): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
+  if (!deps.watchers) return { content: [{ type: 'text', text: 'WATCH_UNAVAILABLE: этот сервер не следит за релизами' }], isError: true };
+  if (!deps.manager.get(callerId)) return { content: [{ type: 'text', text: 'WATCH_NO_CALLER: сессия не найдена' }], isError: true };
+  const r = deps.watchers.start(args.tag, callerId);
+  if (!r.ok) return { content: [{ type: 'text', text: `${r.code}: ${r.error}` }], isError: true };
+  return {
+    content: [{
+      type: 'text',
+      text: r.existing
+        ? `За релизом ${args.tag} уже слежу — итог придёт в эту сессию отдельным сообщением, когда прогон закончится. Ничего не делай: не переспрашивай и не жди.`
+        : `Слежу за релизом ${args.tag} (прогон release в GitHub Actions). Итог придёт в эту сессию отдельным сообщением, когда прогон закончится — обычно через 10–15 минут, для уже завершённого почти сразу. Продолжай свою работу и не жди: не опрашивай API и не спи. Статус — cmd:watch.list (в окне сервера).`,
+    }],
+  };
+}
+
+/**
  * Конфиг встроенного MCP-сервера делегирования для options.mcpServers конкретной сессии-родителя.
- * Политика always_ask: каждый вызов идёт через canUseTool → карточка «Разрешить делегирование» в UI.
+ * Политика always_ask: каждый вызов delegate_to_agent идёт через canUseTool → карточка «Разрешить делегирование» в UI.
+ * watch_release — без вопроса (наблюдение безвредно): имя уходит в allowedTools фабрики (supervisor.ts, WATCH_TOOL_NAME).
  */
 export function createDelegateServerConfig(deps: DelegateDeps, caller: DelegateCaller): McpServerConfig {
   const server = createSdkMcpServer({
@@ -383,6 +423,11 @@ export function createDelegateServerConfig(deps: DelegateDeps, caller: DelegateC
       description: toolDescription(deps.profiles),
       inputSchema: delegateArgsSchema.shape,
       handler: async (args) => delegateRun(deps, caller.callerId, delegateArgsSchema.parse(args)),
+    }, {
+      name: WATCH_TOOL,
+      description: WATCH_TOOL_DESCRIPTION,
+      inputSchema: watchArgsSchema.shape,
+      handler: async (args) => watchReleaseTool(deps, caller.callerId, watchArgsSchema.parse(args)),
     }],
   });
   return { ...server, tools: [{ name: DELEGATE_TOOL, permission_policy: 'always_ask' as const }] };

@@ -344,6 +344,12 @@ export type HelloAck = z.infer<typeof helloAckSchema>;
  * Клиент шлёт команду только тому, кто её объявил (§2.3 п.3): старый сервер выбросил бы её молча.
  */
 export const SERVER_SETTINGS_FEATURE = 'server.settings';
+/**
+ * Возможность сервера (23.12): cmd:watch.release / .stop / cmd:watch.list — сторожа релизов, событие event:watch.
+ * В HELLO_FEATURES не входит: её объявляет только supervisor беты (wss.ts — своя строка в ack на hello), хост v2
+ * сторожей не исполняет и возможности не заявляет.
+ */
+export const WATCH_FEATURE = 'watch.release';
 export const HELLO_FEATURES = ['ping', 'delegate-settings', SERVER_SETTINGS_FEATURE] as const;
 /** Возможности из ack на hello: пустой или битый ack — старый сервер — ни одной. */
 export function helloFeatures(data: unknown): string[] {
@@ -945,6 +951,68 @@ export function idleTimeoutLabel(ms: number): string {
   return rest === 0 ? `${h} ч` : `${h} ч ${rest} мин`;
 }
 
+// ─── Сторожа релизов (23.12, просьба владельца: «всё делаем в v1») ──────────
+
+/** Тег релиза: `vX.Y.Z` (допускаем суффиксы `v2.0.0-pre.6`, `+build`) — им же фильтруется run по head_branch. */
+export const releaseTagSchema = z.string().min(2).max(120).regex(/^v\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?$/);
+/** Полный sha коммита (40 hex), каким его даёт `git rev-parse HEAD`. */
+const fullSha = z.string().regex(/^[0-9a-f]{40}$/);
+
+/**
+ * Состояние сторожа тега. queued — прогона по тегу ещё нет; pending/running — прогон идёт (последний — найден run);
+ * success/failure/cancelled — итог прогона (реплика в сессию уже ушла, сторож снят); not-found — час не дождались;
+ * rate-limited — отступили после 403/429 до сброса лимита (retryAt); stopped — снят командой.
+ */
+export const watchStateSchema = z.enum(['queued', 'running', 'rate-limited', 'success', 'failure', 'cancelled', 'not-found', 'stopped']);
+export type WatchState = z.infer<typeof watchStateSchema>;
+
+/** Один сторож: тег → сессия, которой вручается итог internal-репликой. */
+export const releaseWatchSchema = z.object({
+  id: z.string().uuid(),
+  tag: releaseTagSchema,
+  /** сессия, попросившая слежение (cmd:watch.release с её sessionId; инструмент watch_release — сессия-клиент) */
+  sessionId: z.string().uuid(),
+  /** sha, если был указан: берётся run тега именно на этом коммите */
+  sha: fullSha.optional(),
+  state: watchStateSchema,
+  /** id прогона workflow, когда найден */
+  runId: z.number().int().positive().optional(),
+  /** что увидели в API: conclusion прогона (success/failure/cancelled/…) */
+  conclusion: z.string().max(40).optional(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+  /** словами: «прогона ещё нет», «идёт 12 мин», «мак: раннер не выдан», «лимит API — до 14:05» */
+  detail: z.string().max(400).optional(),
+  /** до какого момента (мс) сторож не опрашивает API после 403/429 */
+  retryAt: z.number().int().nonnegative().optional(),
+});
+export type ReleaseWatch = z.infer<typeof releaseWatchSchema>;
+
+/** Итог по тегу для записи в ленте: тег, страница релиза, собран ли релиз (false — провал). */
+export const releaseNoteSchema = z.object({
+  tag: releaseTagSchema,
+  url: z.string().url().max(600),
+  ok: z.boolean(),
+});
+export type ReleaseNote = z.infer<typeof releaseNoteSchema>;
+
+/**
+ * Следить за релизным прогоном тега (workflow `release`): supervisor опрашивает публичный API GitHub, пока прогон не
+ * завершится, и вписывает итог internal-репликой в сессию `sessionId` кадра (та, что просила). Сторож переживает
+ * рестарт supervisor'а (~/.perimeter/watchers.json); одна реплика на тег — повторный запрос той же сессии даёт того же
+ * сторожа (ack тот же watch), чужой сессии — err WATCH_EXISTS. ack: { watch }. err: SESSION_NOT_FOUND (сессии нет),
+ * WATCH_EXISTS (за тегом следит другая сессия), WATCH_LIMIT (слишком много сторожей).
+ */
+export const cmdWatchRelease = cmdBase.extend({
+  type: z.literal('cmd:watch.release'), tag: releaseTagSchema, sha: fullSha.optional(),
+});
+/** Снять сторожа тега (итог в сессию не придёт). ack: { watch } (state stopped) — сторожа не было: WATCH_NOT_FOUND. */
+export const cmdWatchReleaseStop = cmdBase.extend({ type: z.literal('cmd:watch.release.stop'), tag: releaseTagSchema });
+/** Список сторожей сервера. ack: { watches: ReleaseWatch[] }. */
+export const cmdWatchList = cmdBase.extend({ type: z.literal('cmd:watch.list') });
+/** Сторож изменился (поставлен, найден прогон, отступил, завершился, снят): всем прошедшим hello, seq 0, мимо ринга. */
+export const eventWatch = eventBase.extend({ type: z.literal('event:watch'), watch: releaseWatchSchema });
+
 export const eventHello = eventBase.extend({
   type: z.literal('event:hello'),
   server: z.object({ version: z.string(), uptimeMs: z.number().int().nonnegative() }),
@@ -1026,6 +1094,15 @@ export const eventMessageUser = eventBase.extend({
   toolName: z.string().optional(),
   result: z.unknown().optional(), // структурированный toolUseResult
   isError: z.boolean().optional(),
+  /**
+   * internal-реплика (23.12): текст, ушедший агенту не от человека — итог воркера делегирования или сторожа релиза
+   * (manager.send …, { internal: true }). Без toolUseId — это не результат инструмента: окно показывает её записью
+   * в ленте, не репликой «ты». Журнал ленты хранит её отдельной записью 'u' (journaled этот кадр отсекает — без дубля).
+   */
+  text: z.string().max(256 * 1024).optional(),
+  internal: z.boolean().optional(),
+  /** итог сторожа релиза: тег, страница релиза, исход — для кнопки «Открыть релиз» и тона записи */
+  release: releaseNoteSchema.optional(),
 });
 
 /** Вариант ответа на карточку от харнеса (Codex: accept / acceptForSession / decline; ACP: allow_once…): id уходит обратно в cmd:permission.respond.decision. */
@@ -1411,6 +1488,7 @@ export const CmdSchema = z.discriminatedUnion('type', [
   cmdMcpShared, cmdMcpToggle, cmdMcpSharedAdd, cmdMcpSharedRemove, cmdMcpPreset,
   cmdDelegateSettings, cmdDelegateSettingsSet,
   cmdServerSettings, cmdServerSettingsSet,
+  cmdWatchRelease, cmdWatchReleaseStop, cmdWatchList,
   cmdProjectList, cmdProjectNew, cmdProjectRename, cmdProjectDelete,
   cmdStorageSet, cmdProjectInspect, cmdProjectCreate, cmdProjectScan, cmdProjectMkdir,
   cmdSessionRename, cmdSessionArchive, cmdSessionDelete, cmdSessionExport, cmdSessionImport, cmdSysStats,
@@ -1426,7 +1504,7 @@ export const EventSchema = z.discriminatedUnion('type', [
   eventTurnResult, eventSubagentStart, eventSubagentMessage, eventSubagentStop, eventError,
   eventTermOutput, eventTermExit, eventProfiles, eventApiRetry, eventContextCompact,
   eventRbFrame, eventRbState, eventRbExit, eventProfileLogin, eventUsage,
-  eventSessionUsage, eventMcp,
+  eventSessionUsage, eventMcp, eventWatch,
 ]);
 export type Event = z.infer<typeof EventSchema>;
 
@@ -1444,7 +1522,7 @@ export const KNOWN_EVENT_TYPES: readonly string[] = [
   'event:error',
   'event:term.output', 'event:term.exit', 'event:profiles', 'event:api.retry', 'event:context.compact',
   'event:rb.frame', 'event:rb.state', 'event:rb.exit', 'event:profile.login', 'event:usage',
-  'event:session.usage', 'event:mcp',
+  'event:session.usage', 'event:mcp', 'event:watch',
 ] as const;
 
 export const KNOWN_CMD_TYPES: readonly string[] = [
@@ -1457,6 +1535,7 @@ export const KNOWN_CMD_TYPES: readonly string[] = [
   'cmd:mcp.list', 'cmd:mcp.add', 'cmd:mcp.remove', 'cmd:mcp.login.start', 'cmd:mcp.catalog.search',
   'cmd:mcp.shared', 'cmd:mcp.toggle', 'cmd:mcp.shared.add', 'cmd:mcp.shared.remove', 'cmd:mcp.preset',
   'cmd:delegate.settings', 'cmd:delegate.settings.set', 'cmd:server.settings', 'cmd:server.settings.set',
+  'cmd:watch.release', 'cmd:watch.release.stop', 'cmd:watch.list',
   'cmd:project.list', 'cmd:project.new', 'cmd:project.rename', 'cmd:project.delete',
   'cmd:storage.set', 'cmd:project.inspect', 'cmd:project.create', 'cmd:project.scan', 'cmd:project.mkdir',
   'cmd:session.rename', 'cmd:session.archive', 'cmd:session.delete', 'cmd:session.export', 'cmd:session.import', 'cmd:sys.stats',

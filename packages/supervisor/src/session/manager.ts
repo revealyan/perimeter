@@ -3,7 +3,7 @@
 
 import { randomUUID } from 'node:crypto';
 import {
-  EventSchema, IDLE_TIMEOUT_MAX_MS, PROTOCOL_VERSION, type EffortLevel, type Event, type SessionState, type ProviderId, type QueuedMessage,
+  EventSchema, IDLE_TIMEOUT_MAX_MS, PROTOCOL_VERSION, type EffortLevel, type Event, type SessionState, type ProviderId, type QueuedMessage, type ReleaseNote,
 } from '@perimeter/protocol';
 import { assertTransition, SeqCounter } from './state.js';
 import type { SpawnInfo } from '@perimeter/engine/src/session/types';
@@ -114,12 +114,14 @@ export interface SessionCreateOptions {
 
 type Subscriber = (e: Event) => void;
 
-/** Реплика человека, ушедшая агенту (userReplySink): текст, картинки, время; internal — делегирование, не человек. */
+/** Реплика человека, ушедшая агенту (userReplySink): текст, картинки, время; internal — делегирование/сторож, не человек. */
 export interface UserReply {
   text: string;
   ts: number;
   images?: string[];
   internal?: boolean;
+  /** internal-реплика — итог сторожа релиза (23.12): тег, страница, исход — для записи в ленте с кнопкой */
+  release?: ReleaseNote;
   clientTag?: string;
 }
 
@@ -655,9 +657,10 @@ export class SessionManager {
    * состояний: в ходе/на карточке/после interrupt сообщение встаёт в очередь CLI, а состояние ведёт поток событий.
    * Реплика, отправленная в занятой сессии, попадает и в нашу очередь (queue): окно закрывается — реплика остаётся
    * видна и не теряется со смертью процесса. clientTag — метка реплики в ленте клиента (вернётся в очереди);
-   * internal — реплика не от человека (делегирование), в очередь ленты не попадает.
+   * internal — реплика не от человека (делегирование, сторож релиза), в очередь ленты не попадает, а клиентам уходит
+   * кадром event:message.user { text, internal: true } — записью в ленте, не репликой «ты».
    */
-  send(sessionId: string, text: string, images?: string[], opts: { clientTag?: string; internal?: boolean } = {}): void {
+  send(sessionId: string, text: string, images?: string[], opts: { clientTag?: string; internal?: boolean; release?: ReleaseNote } = {}): void {
     const s = this.require(sessionId);
     s.wokeUnused = false;
     s.touchedAt = Date.now();
@@ -672,7 +675,9 @@ export class SessionManager {
       this.flushQueue(sessionId, s);
     }
     s.engine.send(text, images);
-    this.noteReply(sessionId, { text, ts: Date.now(), ...(images && images.length ? { images: [...images] } : {}), ...(opts.internal ? { internal: true } : {}), ...(opts.clientTag ? { clientTag: opts.clientTag } : {}) });
+    this.noteReply(sessionId, { text, ts: Date.now(), ...(images && images.length ? { images: [...images] } : {}), ...(opts.internal ? { internal: true } : {}), ...(opts.release ? { release: opts.release } : {}), ...(opts.clientTag ? { clientTag: opts.clientTag } : {}) });
+    // internal-реплика — живым клиентам кадром (в ринге: догон по lastSeq её увидит); журнал хранит её записью 'u' выше
+    if (opts.internal) this.emitInternal(sessionId, s, text, opts.release);
     // internal — реплика не от человека (итог воркера делегирования родителю): в очереди ленты ей не место
     if (busy && !opts.internal) {
       const tag = opts.clientTag;
@@ -1049,6 +1054,21 @@ export class SessionManager {
     } catch (err) {
       console.error(`[feed] реплика не записана в журнал (${String((err as Error)?.message ?? err).slice(0, 200)})`);
     }
+  }
+
+  /**
+   * internal-реплика (итог воркера, сторожа релиза) — клиентам кадром event:message.user с text/internal (без toolUseId):
+   * иначе окно, не отправлявшее её само, узнало бы о ней только по ресинку. Seq — как у всякого кадра сессии (догон по
+   * lastSeq из ринга её видит); в журнал ленты кадр не идёт — там уже есть запись 'u' (journaled его отсекает).
+   */
+  private emitInternal(sessionId: string, s: Entry, text: string, release: ReleaseNote | undefined): void {
+    const parsed = EventSchema.safeParse({
+      v: PROTOCOL_VERSION, ts: Date.now(), sessionId, seq: 0, type: 'event:message.user',
+      text, internal: true, ...(release !== undefined ? { release } : {}),
+    });
+    if (!parsed.success) return; // кадр сверх лимита схемы — реплика агенту всё равно ушла
+    this.broadcast({ ...parsed.data, seq: s.seq.take() } as Event);
+    this.persistHook?.();
   }
 
   /** Убирает из очереди те из candidates, что агент уже взял (сверка с транскриптом); возвращает оставшиеся. */

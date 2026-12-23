@@ -1,7 +1,7 @@
 // Инварианты протокола (docs/p0-design.md §5: п.5 — схема и прямая совместимость)
 import { describe, expect, it } from 'vitest';
 import {
-  CmdSchema, EventSchema, HELLO_FEATURES, IDLE_CHOICES, KNOWN_CMD_TYPES, KNOWN_EVENT_TYPES, SERVER_SETTINGS_FEATURE,
+  CmdSchema, EventSchema, HELLO_FEATURES, IDLE_CHOICES, KNOWN_CMD_TYPES, KNOWN_EVENT_TYPES, SERVER_SETTINGS_FEATURE, WATCH_FEATURE,
   PROTOCOL_VERSION, helloAckSchema, helloFeatures, idleTimeoutLabel, isCmd, isEvent, makeAck, makeErr, parseFrame, sanitizeLastSeq, serverSettingsSchema,
 } from './frames.js';
 
@@ -37,6 +37,10 @@ const cmdSamples = [
   { v: PROTOCOL_VERSION, ts, id: 's2', type: 'cmd:sessions.adopt', account: 'zai', claudeSessionId: '11111111-1111-4111-8111-111111111111' },
   { v: PROTOCOL_VERSION, ts, id: 'ss1', type: 'cmd:server.settings' },
   { v: PROTOCOL_VERSION, ts, id: 'ss2', type: 'cmd:server.settings.set', idleTimeoutMs: 15 * 60_000 },
+  { v: PROTOCOL_VERSION, ts, id: 'w1', sessionId: sid, type: 'cmd:watch.release', tag: 'v0.3.37' },
+  { v: PROTOCOL_VERSION, ts, id: 'w2', sessionId: sid, type: 'cmd:watch.release', tag: 'v0.3.37', sha: 'a'.repeat(40) },
+  { v: PROTOCOL_VERSION, ts, id: 'w3', type: 'cmd:watch.release.stop', tag: 'v0.3.37' },
+  { v: PROTOCOL_VERSION, ts, id: 'w4', type: 'cmd:watch.list' },
 ] as const;
 
 const eventSamples = [
@@ -54,6 +58,8 @@ const eventSamples = [
   { v: PROTOCOL_VERSION, ts, seq: 10, sessionId: sid, type: 'event:subagent.message', parentToolUseId: 't2', kind: 'text' },
   { v: PROTOCOL_VERSION, ts, seq: 11, sessionId: sid, type: 'event:subagent.stop', parentToolUseId: 't2' },
   { v: PROTOCOL_VERSION, ts, seq: 12, sessionId: sid, type: 'event:error', code: 'RESYNC_NEEDED', message: 'дыра глубже ринг-буфера' },
+  { v: PROTOCOL_VERSION, ts, seq: 0, type: 'event:watch', watch: { id: sid, tag: 'v0.3.37', sessionId: sid, state: 'running', runId: 1, createdAt: ts, updatedAt: ts } },
+  { v: PROTOCOL_VERSION, ts, seq: 13, sessionId: sid, type: 'event:message.user', text: '[сторож · релиз v0.3.37 · собран]\nv0.3.37 собран: windows ✓ mac ✓', internal: true, release: { tag: 'v0.3.37', url: 'https://github.com/revealyan/perimeter/releases/tag/v0.3.37', ok: true } },
 ] as const;
 
 describe('протокол v1', () => {
@@ -188,6 +194,35 @@ describe('протокол v1', () => {
     expect(helloFeatures({ features: [1] })).toEqual([]);
     // ответ как кадр проходит общий парсер
     expect(parseFrame(makeAck('c1', { features: ['ping'] })).ok).toBe(true);
+  });
+
+  it('сторожа релизов (23.12): cmd:watch.release { tag, sha? } — тег vX.Y.Z и sha 40 hex, иначе SCHEMA; stop/list; event:watch несёт watch (seq 0); internal-реплика — event:message.user с text/internal без toolUseId и release-пометкой; возможность объявлена', () => {
+    const w = (fields: Record<string, unknown>) => parseFrame({ v: PROTOCOL_VERSION, ts, id: 'w', sessionId: sid, type: 'cmd:watch.release', ...fields });
+    expect(w({ tag: 'v0.3.37' }).ok).toBe(true);
+    expect(w({ tag: 'v2.0.0-pre.6', sha: 'a'.repeat(40) }).ok).toBe(true);
+    expect(w({ tag: '0.3.37' })).toMatchObject({ ok: false, code: 'SCHEMA' });               // без «v» — не тег
+    expect(w({ tag: 'v0.3.37; rm -rf /' })).toMatchObject({ ok: false, code: 'SCHEMA' });
+    expect(w({ tag: 'v0.3.37', sha: 'abc' })).toMatchObject({ ok: false, code: 'SCHEMA' });  // короткий sha
+    expect(w({})).toMatchObject({ ok: false, code: 'SCHEMA' });                               // без тега
+    expect(parseFrame({ v: PROTOCOL_VERSION, ts, id: 's', type: 'cmd:watch.release.stop', tag: 'v0.3.37' }).ok).toBe(true);
+    expect(parseFrame({ v: PROTOCOL_VERSION, ts, id: 's', type: 'cmd:watch.release.stop' }).ok).toBe(false);
+    expect(parseFrame({ v: PROTOCOL_VERSION, ts, id: 'l', type: 'cmd:watch.list' }).ok).toBe(true);
+    // событие сторожа: состояние из списка; неизвестное — кадр не проходит
+    const ev = EventSchema.parse({ v: PROTOCOL_VERSION, ts, seq: 0, type: 'event:watch', watch: { id: sid, tag: 'v0.3.37', sessionId: sid, state: 'rate-limited', createdAt: ts, updatedAt: ts, retryAt: ts + 1 } });
+    expect(ev.type === 'event:watch' && ev.watch.state).toBe('rate-limited');
+    expect(EventSchema.safeParse({ v: PROTOCOL_VERSION, ts, seq: 0, type: 'event:watch', watch: { id: sid, tag: 'v0.3.37', sessionId: sid, state: 'done', createdAt: ts, updatedAt: ts } }).success).toBe(false);
+    // internal-реплика: text + internal, без toolUseId (не результат инструмента); release — тег/страница/исход
+    const msg = EventSchema.parse({ v: PROTOCOL_VERSION, ts, seq: 5, sessionId: sid, type: 'event:message.user', text: '[сторож · релиз v0.3.37 · собран]', internal: true, release: { tag: 'v0.3.37', url: 'https://github.com/revealyan/perimeter/releases/tag/v0.3.37', ok: true } });
+    expect(msg.type === 'event:message.user' && msg.internal).toBe(true);
+    expect(EventSchema.safeParse({ v: PROTOCOL_VERSION, ts, seq: 5, sessionId: sid, type: 'event:message.user', internal: true, release: { tag: 'bad', url: 'https://x', ok: true } }).success).toBe(false);
+    expect(EventSchema.safeParse({ v: PROTOCOL_VERSION, ts, seq: 5, sessionId: sid, type: 'event:message.user', internal: true, release: { tag: 'v0.3.37', url: 'не ссылка', ok: true } }).success).toBe(false);
+    // прежний кадр (результат инструмента) — как раньше
+    expect(EventSchema.safeParse({ v: PROTOCOL_VERSION, ts, seq: 5, sessionId: sid, type: 'event:message.user', toolUseId: 't1', result: { a: 1 } }).success).toBe(true);
+    // возможность — своя строка в ack на hello супервизора беты (wss.ts), не в общем HELLO_FEATURES: хост v2 её не заявляет
+    expect(WATCH_FEATURE).toBe('watch.release');
+    expect(HELLO_FEATURES).not.toContain(WATCH_FEATURE);
+    expect(KNOWN_CMD_TYPES).toContain('cmd:watch.release');
+    expect(KNOWN_EVENT_TYPES).toContain('event:watch');
   });
 
   it('KNOWN-списки совпадают с дискриминантами союзов (схема не разъехалась)', () => {

@@ -6,7 +6,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Event } from '@perimeter/protocol';
+import type { Event, ReleaseNote } from '@perimeter/protocol';
 import { RingBuffer } from '../ringbuffer.js';
 import { stripImages } from '../transcript.js';
 import type { UserReply } from '../session/manager.js';
@@ -19,7 +19,7 @@ export interface FrameRecord {
   f: Event;
 }
 
-/** Реплика человека: время, текст, картинки; internal — делегирование, не человек; clientTag — метка от окна. */
+/** Реплика человека: время, текст, картинки; internal — делегирование/сторож, не человек; clientTag — метка от окна. */
 export interface UserRecord {
   t: 'u';
   ts: number;
@@ -28,6 +28,8 @@ export interface UserRecord {
   /** картинок было столько, но реплика не влезла в лимит — в истории без них */
   imagesDropped?: number;
   internal?: boolean;
+  /** internal-реплика — итог сторожа релиза: тег/страница/исход (для записи в ленте с кнопкой) */
+  release?: ReleaseNote;
   clientTag?: string;
 }
 
@@ -46,6 +48,9 @@ const SAFE_ID = /^[A-Za-z0-9_-]{1,80}$/;
  */
 export function journaled(e: Event): boolean {
   if (e.sessionId === undefined) return false;
+  // internal-реплика живым клиентам кадром (manager.emitInternal), а в журнале она — записью 'u' из userReplySink:
+  // кадр здесь дал бы дубль по ресинку
+  if (e.type === 'event:message.user' && e.internal === true) return false;
   switch (e.type) {
     case 'event:stream.delta':      // дельты — на порядки тяжелее всего остального, лента собирается из готовых блоков
     case 'event:term.output':       // терминал и браузер — не лента (адресуются по termId/rbId, seq 0)
@@ -112,6 +117,10 @@ export function parseRecord(line: string): FeedRecord | null {
     if (Array.isArray(o['images']) && o['images'].every((x) => typeof x === 'string')) out.images = o['images'] as string[];
     if (typeof o['imagesDropped'] === 'number') out.imagesDropped = o['imagesDropped'];
     if (o['internal'] === true) out.internal = true;
+    const rel = o['release'];
+    if (typeof rel === 'object' && rel !== null && !Array.isArray(rel) && typeof (rel as ReleaseNote)['tag'] === 'string' && typeof (rel as ReleaseNote)['url'] === 'string' && typeof (rel as ReleaseNote)['ok'] === 'boolean') {
+      out.release = { tag: (rel as ReleaseNote).tag, url: (rel as ReleaseNote).url, ok: (rel as ReleaseNote).ok };
+    }
     if (typeof o['clientTag'] === 'string' && o['clientTag'] !== '') out.clientTag = o['clientTag'];
     return out;
   }
@@ -160,7 +169,7 @@ export class FeedJournal {
 
   /** Реплика человека (userReplySink менеджера): картинки на входе бывают мегабайтными — не влезла в лимит реплика остаётся без них, с пометкой. */
   user(sessionId: string, r: UserReply): void {
-    const rec: UserRecord = { t: 'u', ts: r.ts, text: r.text, ...(r.images && r.images.length ? { images: [...r.images] } : {}), ...(r.internal ? { internal: true } : {}), ...(r.clientTag ? { clientTag: r.clientTag } : {}) };
+    const rec: UserRecord = { t: 'u', ts: r.ts, text: r.text, ...(r.images && r.images.length ? { images: [...r.images] } : {}), ...(r.internal ? { internal: true } : {}), ...(r.release ? { release: { ...r.release } } : {}), ...(r.clientTag ? { clientTag: r.clientTag } : {}) };
     let line = JSON.stringify(rec);
     if (Buffer.byteLength(line, 'utf8') > FEED_RECORD_MAX_BYTES && rec.images) {
       const { images, ...rest } = rec;

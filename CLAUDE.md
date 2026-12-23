@@ -28,9 +28,13 @@ Electron-приложение + supervisor, которые держат сесс
   `TMPDIR=<домашняя папка>/.cache/tmp`).
 - Версия — `apps/desktop/package.json` и корневая строка `version` в `package-lock.json`. Пуш тега `vX.Y.Z`
   запускает `.github/workflows/release.yml` (win + mac, ~10–15 мин).
-- Слежение: `python3 scripts/relwatch.py vX.Y.Z 25 <полный sha>` (в фоне). Статус релиза:
-  `curl https://api.github.com/repos/revealyan/perimeter/releases/tags/<tag>`. Логи джобов дают 403, для
-  упавшего — `/repos/.../check-runs/<job_id>/annotations`. `gh` локально нет.
+- Слежение: после пуша тега попроси `mcp__perimeter__watch_release { tag }` — следит **supervisor** (переживает рестарт
+  процесса сессии), итог релиза придёт в эту сессию отдельным сообщением, когда workflow закончится (~10–15 мин; готовый
+  тег — сразу), и разбудит её. Не запускай `relwatch.py`, не опрашивай API руками и не жди в фоне: дважды слежка умирала
+  вместе с сессией. Список сторожей — `cmd:watch.list` (окно сервера). Реплики сторожа (`[сторож · релиз vX · собран]`)
+  — внутренние, не человека: после них продолжай дело (скажи владельцу итог словами). Статус руками, если надо:
+  `curl https://api.github.com/repos/revealyan/perimeter/releases/tags/<tag>`; логи джобов дают 403, для упавшего —
+  `/repos/.../check-runs/<job_id>/annotations` (сторож уже приносит их в реплике). `gh` локально нет.
 
 ## Стенд (визуальная проверка любого изменения UI)
 

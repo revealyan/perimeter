@@ -31,7 +31,7 @@ vi.stubGlobal('requestAnimationFrame', () => 0);
 
 const { SupervisorClient, computeSyncSuggestions } = await import('./supervisor');
 const { groupSessions } = await import('./lib/sessionGroups');
-const { retryPrompt, turnFailed } = await import('./lib/feedModel');
+const { retryPrompt, turnFailed, isInternalItem } = await import('./lib/feedModel');
 
 const S1 = '11111111-1111-4111-8111-111111111111';
 const S2 = '22222222-2222-4222-8222-222222222222';
@@ -402,6 +402,26 @@ describe('SupervisorClient', () => {
     expect(it.data['queued']).toBeUndefined();
     expect(v.items.at(-1)).toBe(it);
     expect(v.queue).toEqual([]);
+  });
+
+  it('internal-реплика (итог сторожа релиза, 23.12): event:message.user с text и internal — записью в ленту (не «ты», не результат инструмента), с release-пометкой; повтор кадра — без дубля', () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'working' }]));
+    const v = c.sessions.get(S1)!;
+    const text = '[сторож · релиз v0.3.37 · собран]\nv0.3.37 собран: windows ✓ mac ✓\nассеты: latest.yml · 348 Б';
+    const release = { tag: 'v0.3.37', url: 'https://github.com/revealyan/perimeter/releases/tag/v0.3.37', ok: true };
+    ws.recv({ type: 'event:message.user', sessionId: S1, seq: 5, text, internal: true, release });
+    expect(v.items.at(-1)).toMatchObject({ id: 'i5', kind: 'user', data: { text, internal: true, release } });
+    expect(v.items.at(-1)!.data['toolName']).toBeUndefined();
+    // тот же seq повторно (перевыпуск) — одной записью
+    ws.recv({ type: 'event:message.user', sessionId: S1, seq: 5, text, internal: true, release });
+    expect(v.items.filter((i) => i.id === 'i5')).toHaveLength(1);
+    // итог воркера — тоже internal, без release
+    ws.recv({ type: 'event:message.user', sessionId: S1, seq: 6, text: '[воркер «обзор» · zai · 42 с]\nГотово.', internal: true });
+    expect(v.items.at(-1)).toMatchObject({ id: 'i6', kind: 'user', data: { text: '[воркер «обзор» · zai · 42 с]\nГотово.', internal: true } });
+    expect('release' in v.items.at(-1)!.data).toBe(false);
+    // обычный результат инструмента — как раньше, к карточке
+    expect(isInternalItem(v.items.find((i) => i.id === 'i5')!)).toBe(true);
   });
 
   it('чем запущена сессия: cmd:session.runtime → runtimeBySession; старый supervisor — молча', async () => {

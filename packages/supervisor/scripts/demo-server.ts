@@ -42,6 +42,7 @@ import { isInside } from '../src/panels/paths.js';
 import { findChromium } from '../src/panels/rbrowser.js';
 import { WssServer } from '../src/wss.js';
 import { ServerSettingsStore } from '../src/serverSettings.js';
+import { ReleaseWatchers } from '../src/watchers.js';
 import { FeedJournal } from '../src/feed/journal.js';
 import { ProfileRegistry } from '../src/profiles.js';
 import { ProjectStore } from '../src/projects.js';
@@ -511,8 +512,10 @@ const manager = new DemoSessionManager(0);
 // правка из карточки действует сразу (спокойная сессия стенды гасится, сообщение будит)
 const serverSettings = new ServerSettingsStore(join(root, 'server-settings.json'), { idleTimeoutMs: 15 * 60_000 });
 manager.setIdleTimeout(serverSettings.get().idleTimeoutMs);
+// сторожа релизов стенда: DEMO_WATCH_API — адрес поддельного API GitHub (сценарий стенда), нет — настоящий API, в памяти
 const server = new WssServer(manager, {
   port, host: '127.0.0.1', profiles, projects, git: demoGit, serverSettings,
+  ...(process.env['DEMO_WATCH_API'] ? { watchers: new ReleaseWatchers({ manager, baseUrl: process.env['DEMO_WATCH_API'] }) } : {}),
   // стенд: страница окна идёт с vite (Origin http://localhost:5173) — в продукте чужие Origin закрываются (1008)
   devOrigins: true,
   // данные стенда (журнал, переезд) — во временной папке стенда, не в настоящем ~/.perimeter

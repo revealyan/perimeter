@@ -6,7 +6,8 @@ import type { SdkMsg, SdkUserInput } from './session/types.js';
 import { ProfileRegistry } from './profiles.js';
 import { isWriteTool, wrapReadonly } from './session/sdk.js';
 import {
-  delegateRun, delegateValidate, makeWorktree, waitChildResult, worktreeChanges, DelegatePrefsStore, DELEGATE_TOOL,
+  createDelegateServerConfig, delegateRun, delegateValidate, makeWorktree, waitChildResult, watchArgsSchema, watchReleaseTool, worktreeChanges,
+  DelegatePrefsStore, DELEGATE_TOOL, WATCH_TOOL, WATCH_TOOL_DESCRIPTION, WATCH_TOOL_NAME,
   type DelegateDeps,
 } from './delegate.js';
 import type { GitRunner } from './storage.js';
@@ -272,6 +273,56 @@ describe('waitChildResult', () => {
     const out = await wait;
     expect(out.kind).toBe('failed');
     if (out.kind === 'failed') expect(out.reason).toContain('остановлен');
+  });
+});
+
+describe('watch_release (23.12): второй инструмент сервера perimeter — слежение за релизом', () => {
+  it('обработчик напрямую: ставит сторожа для сессии-клиента и отвечает «следит» (без ожидания); повторно — «уже слежу»; нет сессии — WATCH_NO_CALLER; нет сторожей на сервере — WATCH_UNAVAILABLE; чужая сессия — ошибка с кодом', async () => {
+    const { manager, deps } = setup();
+    const parentId = manager.create({ name: 'родитель', cwd: process.cwd(), profile: 'yan', factory: queryLike(workerScript) });
+    const started: Array<[string, string | undefined]> = [];
+    deps.watchers = {
+      start: (tag, sid) => {
+        started.push([tag, sid]);
+        return { ok: true, existing: false, watch: { id: '11111111-1111-4111-8111-111111111111', tag, sessionId: sid, state: 'queued', createdAt: 1, updatedAt: 1 } };
+      },
+    };
+    const res = await watchReleaseTool(deps, parentId, { tag: 'v0.3.37' });
+    expect(res.isError).toBeUndefined();
+    expect(res.content[0]!.text).toContain('Слежу за релизом v0.3.37');
+    expect(res.content[0]!.text).toContain('не жди');
+    expect(res.content[0]!.text).not.toContain('инструмент'); // модель — не про инструменты, а про то, что делать
+    expect(started).toEqual([['v0.3.37', parentId]]);
+    // тот же тег — «уже слежу», не ошибка
+    deps.watchers = { start: () => ({ ok: true, existing: true, watch: { id: '11111111-1111-4111-8111-111111111111', tag: 'v0.3.37', sessionId: parentId, state: 'running', createdAt: 1, updatedAt: 1 } }) };
+    const again = await watchReleaseTool(deps, parentId, { tag: 'v0.3.37' });
+    expect(again.isError).toBeUndefined();
+    expect(again.content[0]!.text).toContain('уже слежу');
+    // сессии нет / сервер без сторожей / тег занят другой сессией — isError с кодом
+    expect((await watchReleaseTool(deps, 'нет-сессии', { tag: 'v0.3.37' })).content[0]!.text).toContain('WATCH_NO_CALLER');
+    const bare = setup();
+    const p2 = bare.manager.create({ name: 'р', cwd: process.cwd(), profile: 'yan', factory: queryLike(workerScript) });
+    expect((await watchReleaseTool(bare.deps, p2, { tag: 'v0.3.37' })).content[0]!.text).toContain('WATCH_UNAVAILABLE');
+    deps.watchers = { start: () => ({ ok: false, code: 'WATCH_EXISTS', error: 'за тегом v0.3.37 уже следит сессия «другая» — итог придёт туда' }) };
+    const busy = await watchReleaseTool(deps, parentId, { tag: 'v0.3.37' });
+    expect(busy.isError).toBe(true);
+    expect(busy.content[0]!.text).toContain('WATCH_EXISTS: за тегом v0.3.37 уже следит');
+  });
+
+  it('аргумент — только тег vX.Y.Z (sha не спрашиваем: run берётся по head_branch); описание велит не следить руками; always_ask — только у делегирования, watch_release — в allowedTools', () => {
+    expect(watchArgsSchema.safeParse({ tag: 'v0.3.37' }).success).toBe(true);
+    expect(watchArgsSchema.safeParse({ tag: 'v2.0.0-pre.6' }).success).toBe(true);
+    expect(watchArgsSchema.safeParse({ tag: '0.3.37' }).success).toBe(false);
+    expect(watchArgsSchema.safeParse({ tag: 'v0.3.37', sha: 'a'.repeat(40) }).success).toBe(true); // лишнее поле — не мешает
+    expect(watchArgsSchema.safeParse({}).success).toBe(false);
+    expect(WATCH_TOOL).toBe('watch_release');
+    expect(WATCH_TOOL_NAME).toBe(`mcp__perimeter__${WATCH_TOOL}`);
+    expect(WATCH_TOOL_DESCRIPTION).toContain('НЕ запускай relwatch.py');
+    expect(WATCH_TOOL_DESCRIPTION).toContain('принести итог в ЭТУ сессию');
+    const { deps } = setup();
+    const cfg = createDelegateServerConfig(deps, { callerId: '11111111-1111-4111-8111-111111111111' }) as unknown as { tools: unknown; name: string };
+    expect(cfg.tools).toEqual([{ name: DELEGATE_TOOL, permission_policy: 'always_ask' }]);
+    expect(cfg.name).toBe('perimeter');
   });
 });
 

@@ -23,7 +23,8 @@ export function feedItems(records: FeedRecord[]): TranscriptItem[] {
         if (seenTags.has(r.clientTag)) continue;
         seenTags.add(r.clientTag);
       }
-      items.push({ kind: 'user', data: { text: r.text, ...(r.images && r.images.length ? { images: r.images } : {}), ...(r.imagesDropped !== undefined ? { imagesDropped: r.imagesDropped } : {}) } });
+      // internal — реплика не от человека (итог воркера, сторожа релиза): окно показывает записью, не «ты»
+      items.push({ kind: 'user', data: { text: r.text, ...(r.images && r.images.length ? { images: r.images } : {}), ...(r.imagesDropped !== undefined ? { imagesDropped: r.imagesDropped } : {}), ...(r.internal ? { internal: true } : {}), ...(r.release ? { release: { ...r.release } } : {}) } });
       continue;
     }
     const e = r.f;
@@ -38,6 +39,8 @@ export function feedItems(records: FeedRecord[]): TranscriptItem[] {
         break;
       }
       case 'event:message.user': {
+        // internal-реплика живым клиентам кадром, в журнале — запись 'u' (выше); кадр в хвосте ринга — не результат инструмента
+        if (e.internal === true) continue;
         const target = e.toolUseId !== undefined ? findToolUse(items, e.toolUseId) : undefined;
         if (target) {
           target.data['result'] = e.result;
