@@ -397,6 +397,7 @@ describe('worktree воркера', () => {
     try {
       const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
       git('init', '-q', '-b', 'main');
+      git('config', 'core.autocrlf', 'false'); // на windows-раннере autocrlf=true: checkout давал бы CRLF
       writeFileSync(join(dir, 'a.txt'), 'один\n');
       git('add', 'a.txt');
       git('commit', '-q', '-m', 'init');
