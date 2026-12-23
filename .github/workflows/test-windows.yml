@@ -30,7 +30,10 @@ jobs:
       - name: Тесты шарда (${{ matrix.shard }})
         run: npx vitest run ${{ matrix.shard }} --reporter=json --outputFile=report.json
         continue-on-error: true
-      - name: Итог и упавшие 1–10
+      - name: Итог
+        if: always()
+        run: node scripts/ci-annotations.mjs report.json summary
+      - name: Упавшие 1–10
         if: always()
         run: node scripts/ci-annotations.mjs report.json 0
       - name: Упавшие 11–20

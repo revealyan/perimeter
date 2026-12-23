@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs';
 
 const [file, sliceArg] = process.argv.slice(2);
+const summaryOnly = sliceArg === 'summary';
 const slice = Number(sliceArg ?? 0);
 let report;
 try { report = JSON.parse(readFileSync(file, 'utf8')); } catch { console.log('нет отчёта'); process.exit(0); }
@@ -17,7 +18,8 @@ for (const r of report.testResults ?? []) {
     failed.push({ file: r.name, title: 'набор файла упал целиком (ошибка вне теста)', msg: r.message ?? '' });
   }
 }
-if (slice === 0) console.log(`::notice title=итог::тестов ${report.numTotalTests}, упало ${failed.length} (файлов ${report.numFailedTestSuites ?? '?'})`);
+if (slice === 0 || summaryOnly) console.log(`::notice title=итог::тестов ${report.numTotalTests}, упало ${failed.length} (файлов ${report.numFailedTestSuites ?? '?'})`);
+if (summaryOnly) process.exit(0);
 for (const f of failed.slice(slice * 10, slice * 10 + 10)) {
   const line = /\.(?:ts|tsx|mjs):(\d+):\d+/.exec(f.msg.split('\n').slice(0, 3).join('\n'))?.[1] ?? '';
   const where = line ? `file=${f.file.replace(/.*[\\/]perimeter[\\/]/, '')},line=${line}` : `file=${f.file.replace(/.*[\\/]perimeter[\\/]/, '')}`;
