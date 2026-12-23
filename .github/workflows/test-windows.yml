@@ -28,7 +28,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Тесты шарда (${{ matrix.shard }})
-        run: npx vitest run ${{ matrix.shard }} --reporter=json --reporter=default --outputFile.json=report.json > vitest.txt 2>&1
+        run: npx vitest run ${{ matrix.shard }} --reporter=json --reporter=default --outputFile.json=report.json > report.txt 2>&1
         env:
           NO_COLOR: '1'
           FORCE_COLOR: '0'
