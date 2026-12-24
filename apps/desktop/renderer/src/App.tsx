@@ -559,6 +559,7 @@ export default function App() {
                 hasChanges={hasChanges}
                 onTab={(t) => setPanel((s) => toggleTab(s, t))}
                 onTogglePanel={() => setPanel((s) => ({ ...s, open: !s.open, fullscreen: false }))}
+                onOpenSession={(id) => selectSession(activeEnv, id)}
               />
             : <header className="topbar"><div className="topbar-title"><span className="topbar-name">perimeter</span></div></header>}
           {client.status !== 'live' && (

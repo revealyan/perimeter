@@ -1,8 +1,9 @@
 // Список сайдбара: группы по проектам после фильтра среды, ждущие — отдельно, счётчики чипов; воркеры делегирования
-// (ЭП-2) — вложенными строками под родителем, вне счётчика группы.
+// (ЭП-2) — вложенными строками под родителем, вне счётчика группы. Свёртка воркеров (24.12): умолчание, выбор человека
+// по id родителя, работающие дети, бейдж «◆ аккаунт» и подпись «субагент · аккаунт».
 import { describe, expect, it } from 'vitest';
 import type { SessionRow } from '../data/types';
-import { envCounts, isWorker, parentName, sidebarGroups, urgentSessions, workersOf } from './sessions';
+import { ACTIVE_PARENT_MAX, envCounts, isWorker, loadParentsOpen, parentName, parentOpen, sidebarGroups, subagentBadge, subagentLabel, urgentSessions, withParentOpen, workersOf, workingCount } from './sessions';
 
 const S = (id: string, project: string | null, env: SessionRow['env'], urgent = false): SessionRow =>
   ({ id, name: id, project, env, model: '', time: 'сейчас', state: 'idle', urgent });
@@ -72,5 +73,35 @@ describe('список сайдбара', () => {
     expect(sidebarGroups(live, projects, 'all').map((x) => [x.project.id, x.sessions.map((s) => s.id)])).toEqual([['a', ['a1', 'a2']], ['b', ['b1', 'w4']]]);
     // пустая группа только из воркеров не появляется: родитель отфильтрован — воркер строкой, пустых групп нет
     expect(sidebarGroups([W('w', 'nope', 'a')], projects, 'all').map((x) => x.sessions.map((s) => s.id))).toEqual([['w']]);
+  });
+});
+
+describe('свёртка воркеров под родителем (24.12)', () => {
+  it('parentOpen: выбор человека важнее всего; иначе активная дочь разворачивает, активный родитель — только с немногими детьми, прочие — свёрнуты', () => {
+    expect(ACTIVE_PARENT_MAX).toBe(3);
+    expect(parentOpen({ saved: undefined, childActive: false, parentActive: false, children: 1 })).toBe(false);
+    expect(parentOpen({ saved: undefined, childActive: true, parentActive: false, children: 12 })).toBe(true);
+    expect(parentOpen({ saved: undefined, childActive: false, parentActive: true, children: ACTIVE_PARENT_MAX })).toBe(true);
+    expect(parentOpen({ saved: undefined, childActive: false, parentActive: true, children: ACTIVE_PARENT_MAX + 1 })).toBe(false); // 12 воркеров владельца — свёрнуты и у активного родителя
+    expect(parentOpen({ saved: false, childActive: true, parentActive: true, children: 1 })).toBe(false);
+    expect(parentOpen({ saved: true, childActive: false, parentActive: false, children: 12 })).toBe(true);
+  });
+  it('workingCount — только идущие ходы; бейдж строки — компактный «◆ <аккаунт>» / «◆ субагент», подпись словами — «субагент · <аккаунт>» / «субагент»', () => {
+    expect(workingCount([{ state: 'run' }, { state: 'wait' }, { state: 'idle' }, { state: 'run' }])).toBe(2);
+    expect(subagentBadge('z.ai · GLM')).toBe('◆ z.ai · GLM');
+    expect(subagentBadge('zai')).toBe('◆ zai');
+    expect(subagentBadge(null)).toBe('◆ субагент');
+    expect(subagentLabel('z.ai · GLM')).toBe('субагент · z.ai · GLM');
+    expect(subagentLabel(null)).toBe('субагент');
+  });
+  it('хранение: только true/false записи, битое — пусто; переключение пишет/убирает запись', () => {
+    const ls = { getItem: () => JSON.stringify({ a: true, b: false, c: 'yes', d: 1 }), setItem: (_k: string, _v: string) => undefined };
+    expect(loadParentsOpen(ls)).toEqual({ a: true, b: false });
+    expect(loadParentsOpen({ getItem: () => '{не json' })).toEqual({});
+    expect(loadParentsOpen({ getItem: () => '[true]' })).toEqual({});
+    expect(loadParentsOpen({ getItem: () => { throw new Error('нет хранилища'); } })).toEqual({});
+    expect(withParentOpen({ a: true }, 'b', true)).toEqual({ a: true, b: true });
+    expect(withParentOpen({ a: true, b: true }, 'b', false)).toEqual({ a: true, b: false });
+    expect(withParentOpen({ a: true }, 'a', undefined)).toEqual({});
   });
 });

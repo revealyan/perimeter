@@ -167,6 +167,55 @@ export interface MergedGroup<T> {
   latest: number;
 }
 
+// ─── свёртка воркеров под родителем (владелец 24.12: скрин старого сайдбара — родитель «тж, хочу значит че…» и под
+// ним 12 воркеров с бейджами zai/zai-2; список утопал в чужих строках) ─────────────────────────────────────────
+
+/** localStorage: { [id родителя]: true | false } — выбор человека шевроном (развёрнуто / свёрнуто); нет записи — умолчание. */
+export const PARENTS_OPEN_KEY = 'perimeter:parents-open';
+/** Активный родитель с немногими детьми — развёрнут (гнездо видно целиком); с многими — свёрнут, как все. */
+export const ACTIVE_PARENT_MAX = 3;
+
+export interface FoldInput {
+  /** выбор человека по этому родителю (localStorage); undefined — не выбирал */
+  saved: boolean | undefined;
+  /** открыта дочерняя сессия (строка воркера должна быть видна) */
+  childActive: boolean;
+  parentActive: boolean;
+  /** детей под родителем (строк) */
+  children: number;
+}
+
+/**
+ * Развёрнуты ли воркеры под родителем: выбор человека (шеврон, по id родителя) — важнее всего; иначе умолчание —
+ * активная дочерняя разворачивает (иначе активная строка невидима), активный родитель с детьми не больше
+ * ACTIVE_PARENT_MAX — развёрнут, прочие — свёрнуты (одна строка родителя со счётчиком «+N»).
+ */
+export const parentOpen = (i: FoldInput): boolean => i.saved !== undefined ? i.saved : i.childActive || (i.parentActive && i.children <= ACTIVE_PARENT_MAX);
+
+/** Работающие дети (ход, подготовка) — пометка «⟳ N» у свёрнутого родителя. */
+export const workingCount = (children: readonly Pick<SessionLike, 'state'>[]): number =>
+  children.filter((s) => s.state === 'working' || s.state === 'initializing' || s.state === 'creating').length;
+
+/** Выбор человека по родителям из хранилища (битое/чужое — пусто; только true/false). */
+export function loadParentsOpen(ls: Pick<Storage, 'getItem'>): Record<string, boolean> {
+  try {
+    const v = JSON.parse(ls.getItem(PARENTS_OPEN_KEY) ?? '{}') as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([, o]) => typeof o === 'boolean')) as Record<string, boolean> : {};
+  } catch { return {}; }
+}
+
+export function saveParentsOpen(ls: Pick<Storage, 'setItem'>, open: Record<string, boolean>): void {
+  ls.setItem(PARENTS_OPEN_KEY, JSON.stringify(open));
+}
+
+/** Переключить родителя: true/false — записать выбор, undefined — убрать запись (снова умолчание). */
+export function withParentOpen(open: Record<string, boolean>, id: string, value: boolean | undefined): Record<string, boolean> {
+  const next = { ...open };
+  if (value === undefined) delete next[id];
+  else next[id] = value;
+  return next;
+}
+
 /**
  * Строки секций обеих сред — группами по ИМЕНИ проекта (среды связаны по имени): со свежей активностью выше,
  * внутри — работающие, затем свежие; «без проекта» — последней. includeEmpty — и проекты без сессий (у них «+»).

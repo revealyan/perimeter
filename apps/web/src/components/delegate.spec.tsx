@@ -1,6 +1,6 @@
 // Делегирование в пульте (ЭП-2) — рендер в строку (без браузера): воркер вложенной строкой под родителем в сайдбаре
 // (отступ, бейдж аккаунта, вне счётчика группы), ждущий воркер в «Ждут тебя» с «сабагент · родитель», шапка воркера
-// «воркер · родитель <имя>», карточка вызова в ленте (Normal — свёрнуто, Verbose — развёрнуто; «Открыть ленту», «Стоп»
+// «субагент родителя <имя>», карточка вызова в ленте (Normal — свёрнуто, Verbose — развёрнуто; «Открыть ленту», «Стоп»
 // только с правом записи), итог воркера отдельным элементом, то же на телефоне; раздел «Субагенты» — по возможности
 // хоста, настройки с готовыми данными. Клики — на стенде scripts/delegate-shot.mts в настоящем Chromium.
 import { renderToString } from 'react-dom/server';
@@ -66,7 +66,7 @@ async function hub(o: { sessions?: SessionSummaryV2[]; rights?: string[]; featur
 const render = (source: LiveSource, ui: React.ReactNode): string => renderToString(<ConsoleProvider live={source}>{ui}</ConsoleProvider>);
 
 describe('сайдбар и шапка: воркер под родителем', () => {
-  it('воркер — вложенной строкой под родителем (data-live="worker"), с бейджем аккаунта профиля; счётчик группы — без воркера; шапка воркера — «воркер · родитель <имя>»', async () => {
+  it('воркер — вложенной строкой под родителем (data-live="worker"), с бейджем аккаунта профиля; счётчик группы — без воркера; шапка воркера — «субагент родителя <имя>»', async () => {
     const { source } = await hub();
     const html = render(source, <Sidebar onHide={() => undefined} />);
     expect(html).toMatch(/perimeter<span class="n">1<\/span>/); // счётчик группы — только родитель
@@ -86,22 +86,22 @@ describe('сайдбар и шапка: воркер под родителем',
     search = `?view=session&id=${W}`;
     const head = render(source, <SessionHeader />);
     expect(head).toContain('data-live="worker-of"');
-    expect(txt(head)).toContain('воркер · родитель Разбор ленты');
+    expect(txt(head)).toContain('субагент родителя Разбор ленты');
     search = `?view=session&id=${P}`;
     expect(render(source, <SessionHeader />)).not.toContain('data-live="worker-of"');
   });
 
-  it('ждущий воркер — в «Ждут тебя» с пометкой «сабагент · родитель», не под родителем; родителя нет в списке — «родитель скрыт»', async () => {
+  it('ждущий воркер — в «Ждут тебя» с пометкой «субагент · родитель», не под родителем; родителя нет в списке — «родитель скрыт»', async () => {
     const { source } = await hub({ workerState: 'waiting_permission' });
     const html = render(source, <Sidebar onHide={() => undefined} />);
     expect(html).toContain('class="srow need worker"');
     expect(html).toContain('data-live="worker-of"');
-    expect(txt(html)).toContain('сабагент · Разбор ленты');
+    expect(txt(html)).toContain('субагент · z.ai · GLM · Разбор ленты'); // 24.12: маркер — с аккаунтом («субагент · <аккаунт> · родитель»)
     expect(html).not.toContain('class="srow sub"'); // ждущий — не под родителем
     expect(html).toMatch(/ремонт<\/span><span class="st w"><i class="dot"><\/i>ждёт/); // как всякая ждущая — «ждёт», пометка следом
     const orphan = await hub({ sessions: [worker({ state: 'waiting_permission' })] });
     const html2 = render(orphan.source, <Sidebar onHide={() => undefined} />);
-    expect(txt(html2)).toContain('сабагент · родитель скрыт');
+    expect(txt(html2)).toContain('субагент · z.ai · GLM · родитель скрыт');
   });
 
   it('раздел «Субагенты» в сайдбаре (в настройках) — только когда хост объявил делегирование; в подставном режиме его нет', async () => {
@@ -219,7 +219,7 @@ describe('лента родителя: карточка вызова и итог
     expect(refused).not.toContain('data-live="delegate-stop"');
   });
 
-  it('телефон: на вкладке «Сессии» воркер вложенной строкой с бейджем, ждущий — «сабагент · родитель»; на вкладке «Лента» — карточка (кнопки) и итог текстом', async () => {
+  it('телефон: на вкладке «Сессии» воркер вложенной строкой с бейджем, ждущий — «субагент · родитель»; на вкладке «Лента» — карточка (кнопки) и итог текстом', async () => {
     const { source } = await hub();
     await source.open(P);
     for (const it of ITEMS()) source.ingest({ type: 'event:feed.item', sessionId: P, item: it });
@@ -239,7 +239,7 @@ describe('лента родителя: карточка вызова и итог
     const { source: waiting } = await hub({ workerState: 'waiting_permission', withResult: false });
     const w = render(waiting, <Phone chrome={false} />);
     expect(w).toContain('data-live="worker-of"');
-    expect(txt(w)).toContain('сабагент · Разбор ленты');
+    expect(txt(w)).toContain('субагент · Разбор ленты');
     await waiting.open(P);
     search = `?view=session&id=${P}&ptab=f`;
     const wf = render(waiting, <Phone chrome={false} />);
@@ -248,7 +248,7 @@ describe('лента родителя: карточка вызова и итог
     // шапка воркера на телефоне — «воркер · родитель <имя>» перед моделью
     search = `?view=session&id=${W}&ptab=f`;
     const wh = render(source, <Phone chrome={false} />);
-    expect(txt(wh)).toMatch(/воркер · родитель Разбор ленты · zai/);
+    expect(txt(wh)).toMatch(/субагент родителя Разбор ленты · zai/);
     search = `?view=session&id=${P}`;
   });
 });
@@ -301,5 +301,74 @@ describe('настройки → «Субагенты»', () => {
     const mock = renderToString(<ConsoleProvider><Agents /></ConsoleProvider>);
     expect(txt(mock)).toContain('читаю настройки…');
     expect(txt(mock)).toContain('Профилей нет');
+  });
+});
+
+describe('сайдбар: свёртка воркеров под родителем (24.12)', () => {
+  const W1 = 'a1b2c3d4-1111-4222-8333-444455556667';
+  const W2 = 'a1b2c3d4-1111-4222-8333-444455556668';
+  const W3 = 'a1b2c3d4-1111-4222-8333-444455556669';
+  const OTHER = 'a1b2c3d4-1111-4222-8333-444455557777';
+  /** Родитель и три воркера (первый работает, если working): zai, zai, без аккаунта; OTHER — посторонняя сессия для вида «ничего из гнезда не открыто». */
+  const three = (working = true): SessionSummaryV2[] => [
+    parent({ state: 'idle' }),
+    worker({ id: W1, name: 'один', state: working ? 'working' : 'idle' }),
+    worker({ id: W2, name: 'два', state: 'idle' }),
+    worker({ id: W3, name: 'три', state: 'idle', profile: undefined }),
+    { ...parent({ id: OTHER, name: 'другая' }), parentSessionId: undefined } as SessionSummaryV2,
+  ];
+  const many = (): SessionSummaryV2[] => [parent({ state: 'idle' }), ...Array.from({ length: 12 }, (_, i) => worker({ id: `w-${i}`, name: `воркер ${i + 1}`, state: 'idle', profile: i % 2 ? 'zai' : 'yan' })), { ...parent({ id: OTHER, name: 'другая' }), parentSessionId: undefined } as SessionSummaryV2];
+  const side = async (sessions: SessionSummaryV2[]): Promise<string> => render((await hub({ sessions })).source, <Sidebar onHide={() => undefined} />);
+  const workerRows = (html: string): number => (html.match(/data-live="worker"/g) ?? []).length;
+
+  it('ничего из гнезда не открыто — свёрнуто: строка родителя со счётчиком «+3» и «⟳ 1» (один в ходу), шеврон — role=button; строк воркеров нет', async () => {
+    mem.delete('perimeter:parents-open');
+    search = `?view=session&id=${OTHER}`;
+    const html = await side(three());
+    expect(html).toMatch(/class="srow parent"[^>]*aria-expanded="false"[^>]*data-kids="3" data-kids-open="false"/);
+    expect(html).toContain('aria-label="Развернуть воркеров (3)"');
+    expect(html).toMatch(/<span class="badge kids" data-live="kids" data-count="3" title="Воркеров: 3">\+<!-- -->3<\/span>/);
+    expect(html).toMatch(/⟳ <!-- -->1<\/span>/); // «⟳ 1» — один работающий
+    expect(workerRows(html)).toBe(0);
+    // счётчик группы — только родитель и посторонняя (воркеры не считаются)
+    expect(html).toMatch(/perimeter<span class="n">2<\/span>/);
+  });
+
+  it('нет работающих детей — пометки нет; активный родитель с ≤ 3 детьми — развёрнуто: три строки воркеров с бейджем «◆ аккаунт» («◆ субагент» без аккаунта); 12 — свёрнуто и у активного', async () => {
+    mem.delete('perimeter:parents-open');
+    search = `?view=session&id=${OTHER}`;
+    const calm = await side(three(false));
+    expect(txt(calm)).toContain('+3');
+    expect(calm).not.toContain('kids-working');
+    search = `?view=session&id=${P}`;
+    const open = await side(three(false));
+    expect(open).toMatch(/class="srow on parent"[^>]*aria-expanded="true"[^>]*data-kids="3" data-kids-open="true"/);
+    expect(workerRows(open)).toBe(3);
+    expect(open).not.toContain('class="badge kids"'); // развёрнуто — счётчика нет
+    expect(txt(open)).toContain('◆ z.ai · GLM'); // компактный бейдж воркера — аккаунт (displayName профиля)
+    expect(open).toContain('class="badge subagent" data-live="worker-account"');
+    expect(open).toContain('title="субагент · z.ai · GLM — воркер родителя «Разбор ленты»"'); // полная формулировка — в подсказке
+    expect(open).toMatch(/>◆ субагент<\/span>/); // воркер без своего аккаунта
+    expect(open).toMatch(/title="[^"]*субагент родителя Разбор ленты/);
+    search = `?view=session&id=${P}`;
+    const twelve = await side(many());
+    expect(twelve).toContain('data-kids="12" data-kids-open="false"');
+    expect(txt(twelve)).toContain('+12');
+    expect(workerRows(twelve)).toBe(0);
+  });
+
+  it('активная дочь разворачивает свёрнутое; выбор человека (localStorage по id родителя) важнее активности дочери и родителя', async () => {
+    mem.delete('perimeter:parents-open');
+    search = `?view=session&id=${W2}`;
+    expect(workerRows(await side(three()))).toBe(3);
+    mem.set('perimeter:parents-open', JSON.stringify({ [P]: false }));
+    expect(workerRows(await side(three()))).toBe(0); // свернул сам — свёрнуто и у активной дочери
+    search = `?view=session&id=${P}`;
+    expect(workerRows(await side(three()))).toBe(0); // и у активного родителя
+    mem.set('perimeter:parents-open', JSON.stringify({ [P]: true }));
+    search = `?view=session&id=${OTHER}`;
+    expect(workerRows(await side(many()))).toBe(12); // развернул сам — развёрнуто и с 12, и без активных
+    mem.delete('perimeter:parents-open');
+    search = `?view=session&id=${P}`;
   });
 });

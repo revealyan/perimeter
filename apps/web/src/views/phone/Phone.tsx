@@ -89,9 +89,9 @@ function PSessions({ onOpen, onCreate }: { onOpen: (id: string) => void; onCreat
         <div className="pchips">{chip('all', `Все ${n.all}`)}{!c.live && <>{chip('here', `Здесь ${n.here}`, true)}{chip('vps', `VPS ${n.vps}`, true)}</>}</div>
         <div className="plist">
           {c.live && c.sessions.length === 0 && <LiveEmpty title="Сессии" text={LIVE_EMPTY.sessions} />}
-          {/* воркер, ждущий разрешения (ЭП-2), — в «Ждут тебя» с пометкой «сабагент · родитель» */}
+          {/* воркер, ждущий разрешения (ЭП-2), — в «Ждут тебя» с пометкой «субагент · родитель» */}
           {urgentSessions(c.sessions, c.filter).map((s) => (
-            <button type="button" className="prow" style={{ paddingLeft: 10 }} key={s.id} onClick={() => onOpen(s.id)}><span className="nm">{s.name}</span>{s.parent !== undefined && <span className="evm subof" data-live="worker-of" data-worker-of={s.parent}>сабагент · {parentName(c.sessions, s)}</span>}<span className="st w"><i className="dot"></i>ждёт</span><span className="tm">{timeLabel(s.time)}</span></button>
+            <button type="button" className="prow" style={{ paddingLeft: 10 }} key={s.id} onClick={() => onOpen(s.id)}><span className="nm">{s.name}</span>{s.parent !== undefined && <span className="evm subof" data-live="worker-of" data-worker-of={s.parent}>субагент · {parentName(c.sessions, s)}</span>}<span className="st w"><i className="dot"></i>ждёт</span><span className="tm">{timeLabel(s.time)}</span></button>
           ))}
           {groups.map(({ project, sessions, workers }) => (
             <div className="pgroup" key={project.id} data-project-group={project.id}>
@@ -518,7 +518,7 @@ export function Phone({ chrome }: { chrome: boolean }) {
       {tab === 's' && <PSessions onOpen={open} onCreate={() => { setDraft(true); setTab('f'); }} />}
       {tab === 'f' && !draft && row && data && (
         <>
-          <PHeader title={row.name} back={() => setTab('s')} sub={c.live ? `${row.parent !== undefined ? `воркер · родитель ${parentName(c.sessions, row)} · ` : ''}${row.harness && row.harness !== 'claude' ? `${harnessLabel(row.harness, c.source?.harnesses ?? [])} · ` : ''}${row.model} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}` : `${row.project ?? ''} · ${row.env === 'vps' ? 'VPS' : 'здесь'} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}`}
+          <PHeader title={row.name} back={() => setTab('s')} sub={c.live ? `${row.parent !== undefined ? `субагент родителя ${parentName(c.sessions, row)} · ` : ''}${row.harness && row.harness !== 'claude' ? `${harnessLabel(row.harness, c.source?.harnesses ?? [])} · ` : ''}${row.model} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}` : `${row.project ?? ''} · ${row.env === 'vps' ? 'VPS' : 'здесь'} · ${row.state === 'run' ? 'работает' : row.state === 'wait' ? 'ждёт разрешения' : 'спокойна'}`}
             right={c.live
               ? <button type="button" className="gbtn ic" style={{ width: 34, height: 34 }} title="Удалить сессию" aria-label="Удалить сессию" data-live="delete-session"
                   onClick={() => { if (window.confirm(`Удалить сессию «${row.name}»? Переписка и журнал уйдут с сервера.`)) c.deleteSession(row.id); }}><Icon n="trash" s /></button>

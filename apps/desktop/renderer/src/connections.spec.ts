@@ -382,6 +382,36 @@ describe('общий переключатель «Интерфейс: стары
     mem.delete('perimeter:local-transport');
   });
 
+  it('вид хаба переживает пересборку записей (список из main при смене статуса VPS — setVps; redecorate): иначе открытый пульт падал в «Пульт не запущен» до следующего изменения статуса хаба (поймано стендом 24.12)', async () => {
+    const c = await import('./connections');
+    mem.set('perimeter:local-transport', 'tcp');
+    hubCalls.length = 0;
+    c.connections.list = [c.connections.list[0]!, { ...vps, kind: 'vps' as const }];
+    c.connections.setBetaUi('new');
+    await tick();
+    expect(hubCalls).toEqual(['start:local', 'start:c-xxl']);
+    // виды из main: оба хаба запущены
+    hubCb!({ connId: 'local', ...hubUp });
+    hubCb!({ connId: 'c-xxl', ...hubUp });
+    expect(c.connections.get(c.LOCAL)?.hub).toEqual(hubUp);
+    expect(c.connections.get('c-xxl')?.hub).toEqual(hubUp);
+    // main прислал список подключений (у VPS обновился статус) — записи пересобраны, виды хаба на месте
+    (c.connections as unknown as { setVps(list: unknown[]): void }).setVps([{ ...vps, status: 'нет связи' }]);
+    expect(c.connections.get(c.LOCAL)?.hub).toEqual(hubUp);
+    expect(c.connections.get('c-xxl')?.hub).toEqual(hubUp);
+    expect(c.connections.get('c-xxl')?.status).toBe('нет связи');
+    expect(c.connections.get(c.LOCAL)?.ui).toBe('new');
+    // повторный переключатель (redecorate) — то же; «старый» — вида хаба в записи нет, хоть кэш и помнит
+    c.connections.setBetaUi('new');
+    expect(c.connections.get(c.LOCAL)?.hub).toEqual(hubUp);
+    c.connections.setBetaUi('old');
+    await tick();
+    expect(c.connections.get(c.LOCAL)?.hub).toBeUndefined();
+    expect(c.connections.get('c-xxl')?.hub).toBeUndefined();
+    expect(c.connections.betaHub('c-xxl')).toEqual(hubUp); // сам вид — по-прежнему спрашивается
+    mem.delete('perimeter:local-transport');
+  });
+
   it('транспорт сервера сменился в main (список пересчитывается тем же decorate): «порт» под общим «новым» — запись new и хаб стартует; обратно «без портов» — старый с пометкой (стоп ушедшему хабу в окне делает эффект App по diff — см. betaUi.spec)', async () => {
     const c = await import('./connections');
     c.connections.list = [c.connections.list[0]!, { ...stdio }] as never;
@@ -393,8 +423,9 @@ describe('общий переключатель «Интерфейс: стары
     hubCalls.length = 0;
     c.connections.setBetaUi('new');
     await tick();
-    expect(c.connections.get('c-stdio')).toMatchObject({ ui: 'new', transport: 'tcp', hub: null });
+    expect(c.connections.get('c-stdio')).toMatchObject({ ui: 'new', transport: 'tcp' }); // без uiBlocked
     expect(c.connections.get('c-stdio')?.uiBlocked).toBeUndefined();
+    expect(c.connections.get('c-stdio')?.hub).toEqual(hubUp); // последний вид из кэша (раньше при «без портов» в записи не показывался) — хаб перезапускается, статус придёт событием
     expect(hubCalls).toEqual(['start:c-stdio']);
     c.connections.list = [c.connections.list[0]!, { ...stdio }] as never;
     c.connections.setBetaUi('new');
@@ -487,7 +518,7 @@ describe('общий переключатель «Интерфейс: стары
     expect(hubCalls).toEqual(['start:local']);
     expect(c.localTransport()).toBe('tcp');
     expect(mem.get('perimeter:local-transport-saved')).toBe('stdio');
-    expect(c.connections.get(c.LOCAL)).toMatchObject({ id: 'local', ui: 'new', transport: 'tcp', wsUrl: 'ws://127.0.0.1:8791', hub: null });
+    expect(c.connections.get(c.LOCAL)).toMatchObject({ id: 'local', ui: 'new', transport: 'tcp', wsUrl: 'ws://127.0.0.1:8791', hub: hubUp }); // последний вид хаба — из кэша (пережил уход на v2 и назад), новый статус придёт событием
     expect(c.connections.get(c.LOCAL_V2)).toBeUndefined();
     hubCb!({ connId: 'local', ...hubUp });
     expect(c.connections.get(c.LOCAL)?.hub).toEqual(hubUp);

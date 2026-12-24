@@ -134,6 +134,12 @@ interface Entry {
   idleTimer: ReturnType<typeof setTimeout> | null;
   /** с какого момента сессия спокойна (state idle) — таймер простоя считают от него; null — не idle (настройка простоя на ходу пересчитывает идущие таймеры) */
   idleSince: number | null;
+  /**
+   * таймер простоя снят, потому что у сессии есть живые дети (воркеры делегирования, 24.12): родитель остаётся тёплым,
+   * чтобы итог воркера обработался сразу; когда последний ребёнок закончит — простой считается с того момента
+   * (syncParentIdle), а не с момента, когда родитель сам успокоился
+   */
+  idleHeld: boolean;
   /** последнее касание (выбор в окне, набор, отправка, смена состояния) — кого вытеснять первым при лимите */
   touchedAt: number;
   /** разбужена заранее (wake) и хода с тех пор не было — гасится по короткому простою */
@@ -382,6 +388,7 @@ export class SessionManager {
         },
         idleTimer: null,
         idleSince: null,
+        idleHeld: false,
         touchedAt: 0,
         wokeUnused: false,
         evicting: false,
@@ -427,6 +434,8 @@ export class SessionManager {
     if (s.info.state === 'idle') void s.engine.stop().catch(() => undefined);
     // карточек нет (waiting_permission не проходит проверку выше), хвост движка отсечётся в onEvent
     this.sessions.delete(sessionId);
+    // родитель мог ждать этого воркера (простой снят) — детей не осталось: его простой считается с этого момента
+    this.syncParentIdle(s.info.parentSessionId);
     this.persistHook?.();
     return 'ok';
   }
@@ -593,13 +602,14 @@ export class SessionManager {
     return true;
   }
 
-  /** Архив: сессия уезжает вниз сайдбара, из архива возвращается без потерь. */
+  /** Архив: сессия уезжает вниз сайдбара, из архива возвращается без потерь. Архивный воркер родителя не держит. */
   setArchived(sessionId: string, archived: boolean): boolean {
     const s = this.sessions.get(sessionId);
     if (!s) return false;
     s.info.archived = archived;
     // вернуть в строй = отменить несостоявшийся переезд (пометка «переехала → …» теряет смысл)
     if (!archived) delete s.info.movedTo;
+    this.syncParentIdle(s.info.parentSessionId);
     this.persistHook?.();
     return true;
   }
@@ -764,14 +774,15 @@ export class SessionManager {
 
   /**
    * Место под ещё один процесс: живых ≥ maxLive — гасим давно не тронутые простаивающие (кроме самой сессии).
-   * false — гасить некого (живые заняты ходом/карточкой).
+   * false — гасить некого (живые заняты ходом/карточкой). Родитель с живыми детьми не кандидат (24.12): его процесс
+   * держит итог воркера тёплым, как и простой его не гасит (armIdle).
    */
   private makeRoom(exceptId: string): boolean {
     let live = this.liveCount();
     if (live < this.live.maxLive) return true;
     // рантаймные тоже мимо: их гашение слота процесса claude не освобождает
     const idle = [...this.sessions.entries()]
-      .filter(([id, e]) => id !== exceptId && e.info.state === 'idle' && !e.evicting && !e.runtime)
+      .filter(([id, e]) => id !== exceptId && e.info.state === 'idle' && !e.evicting && !e.runtime && !this.hasLiveChildren(id))
       .sort((a, b) => a[1].touchedAt - b[1].touchedAt);
     for (const [id, e] of idle) {
       if (live < this.live.maxLive) break;
@@ -799,7 +810,7 @@ export class SessionManager {
   private launch(id: string, info: SessionInfo, opts: SessionCreateOptions, factory: EngineFactory): void {
     const entry: Entry = {
       info, seq: new SeqCounter(), engine: null as unknown as SessionEngine,
-      runPromise: Promise.resolve(), opts, idleTimer: null, idleSince: null, touchedAt: Date.now(), wokeUnused: false, evicting: false, pending: new Map(),
+      runPromise: Promise.resolve(), opts, idleTimer: null, idleSince: null, idleHeld: false, touchedAt: Date.now(), wokeUnused: false, evicting: false, pending: new Map(),
       queueCheck: null, queueFinal: null, envStale: false,
       runtime: opts.runtime ?? this.runtimeOf(info),
     };
@@ -957,8 +968,11 @@ export class SessionManager {
     s.touchedAt = Date.now();
     // idle-reaping: простаивающую живую сессию останавливаем — сообщение поднимет через resume
     s.idleSince = to === 'idle' ? s.touchedAt : null;
+    if (to !== 'idle') s.idleHeld = false;
     if (to === 'idle') this.armIdle(sessionId, s);
     else if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
+    // это воркер делегирования (завёлся, закончил, упал, проснулся): простой его родителя пересматривается (syncParentIdle)
+    this.syncParentIdle(s.info.parentSessionId);
 
     this.broadcast({
       v: PROTOCOL_VERSION, ts: Date.now(), sessionId, seq: s.seq.take(),
@@ -991,20 +1005,60 @@ export class SessionManager {
    * Таймер простоя: обычный idleTimeoutMs; разбуженной заранее без хода — короче (wakeIdleMs). Отсчёт — от момента,
    * когда сессия успокоилась (idleSince): настройка на ходу (setIdleTimeout) перевооружает уже идущие таймеры, и
    * перестоявшая с новым коротким пределом гасится сразу, а не получает ещё один полный срок.
+   *
+   * Родитель с живыми детьми (воркеры делегирования) по простою не гасится (владелец 24.12: «родитель не спит, пока
+   * есть дети»): процесс остаётся тёплым, чтобы итог воркера обработался сразу, а не после подъёма. Таймер снят
+   * (idleHeld); когда последний ребёнок закончит — простой считается с того момента (syncParentIdle).
    */
   private armIdle(sessionId: string, s: Entry): void {
     if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
     if (this.idleTimeoutMs <= 0 || !s.engine.isRunning) return;
+    if (this.hasLiveChildren(sessionId)) { this.holdIdle(s); return; }
+    s.idleHeld = false;
     const full = s.wokeUnused ? Math.min(this.idleTimeoutMs, this.live.wakeIdleMs) : this.idleTimeoutMs;
     const elapsed = s.idleSince === null ? 0 : Math.max(0, Date.now() - s.idleSince);
     const ms = full - elapsed;
     if (ms <= 0) { void this.stop(sessionId).catch(() => undefined); return; }
     s.idleTimer = setTimeout(() => {
       s.idleTimer = null;
-      if (this.sessions.get(sessionId)?.info.state === 'idle') {
-        void this.stop(sessionId).catch(() => undefined);
-      }
+      if (this.sessions.get(sessionId)?.info.state !== 'idle') return;
+      // страховка: дети появились, а таймер уже тикал (мимо syncParentIdle) — гасить нельзя, держим
+      if (this.hasLiveChildren(sessionId)) { this.holdIdle(s); return; }
+      void this.stop(sessionId).catch(() => undefined);
     }, ms);
+  }
+
+  // ─── родитель и дети делегирования (24.12: «родитель не спит, пока есть дети») ───
+
+  /** Есть ли у сессии живые дети — воркеры с parentSessionId === id, чей процесс есть (не dead/error, не в архиве). */
+  private hasLiveChildren(sessionId: string): boolean {
+    for (const e of this.sessions.values()) {
+      if (e.info.parentSessionId === sessionId && !e.info.archived && e.info.state !== 'dead' && e.info.state !== 'error') return true;
+    }
+    return false;
+  }
+
+  /** Таймер простоя снять: у сессии живые дети, по простою её не гасим. */
+  private holdIdle(s: Entry): void {
+    if (s.idleTimer) { clearTimeout(s.idleTimer); s.idleTimer = null; }
+    s.idleHeld = true;
+  }
+
+  /**
+   * Дети родителя изменились (воркер заведён, закончил, упал, удалён, ушёл в архив). Спокойный родитель с живыми детьми
+   * не гасится — таймер снят (и уже тикавший тоже: воркер заведён у простаивающего родителя). Последнего ребёнка не
+   * стало — простой родителя считается с этого момента, а не с того, когда он сам успокоился (иначе гасился бы сразу,
+   * уже перестояв). Занятого родителя не касается: его простой начнёт armIdle в конце хода.
+   */
+  private syncParentIdle(parentId: string | undefined): void {
+    if (parentId === undefined) return;
+    const p = this.sessions.get(parentId);
+    if (!p || p.info.state !== 'idle') return;
+    if (this.hasLiveChildren(parentId)) { this.holdIdle(p); return; }
+    if (!p.idleHeld) return;
+    p.idleHeld = false;
+    p.idleSince = Date.now();
+    this.armIdle(parentId, p);
   }
 
   private broadcast(e: Event): void {

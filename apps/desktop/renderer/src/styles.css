@@ -305,6 +305,21 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .srow.sub { margin-left: 18px; padding-top: 4px; padding-bottom: 4px; opacity: 0.9; }
 .srow.sub .srow-name { font-size: var(--fs-sm); }
 .srow-badge { flex: none; font-size: var(--fs-xs); color: var(--fg-2); background: var(--hover); border-radius: 4px; padding: 0 5px; line-height: 16px; }
+/* воркеры под родителем (24.12): шеврон слева от имени — слот у каждой строки (точки и имена в одну колонку), у родителя
+   с детьми — кнопка; свёрнуто — счётчик «+N» и, когда дети работают, «⟳ дети работают»; строка воркера — бейдж «субагент»
+   другим цветом (акцент), чтобы гнездо читалось не отступом одним */
+.srow-fold { flex: none; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--dim); cursor: pointer; }
+.srow-fold:hover { background: var(--surface); color: var(--fg); }
+.srow-fold.ph { visibility: hidden; }
+.srow-badge.srow-kids { color: var(--fg-2); }
+.srow-badge.srow-kids-working { color: var(--info); }
+.srow-badge.srow-subagent { color: var(--accent-hi); flex: none; white-space: nowrap; }
+/* имя не вытесняется: у свёрнутого родителя и у строк воркеров времени нет (оно у родителя), бейдж воркера ограничен
+   и сжимается первым; отступ воркеров — чуть меньше, чтобы имя читалось */
+.srow[data-kids] .srow-name { min-width: 7ch; }
+.srow[data-kids-open="false"] .srow-time, .srow.sub .srow-time { display: none; }
+.srow.sub .srow-name { min-width: 7ch; }
+.pgroup .srow.sub { margin-left: 28px; }
 .srow-sub { display: flex; align-items: center; gap: 0; min-width: 0; font-size: var(--fs-sm); color: var(--dim); padding-left: 24px; }
 .wcard .srow-sub { padding-left: 24px; }
 .wcard-what { color: var(--warn); font-size: var(--fs-sm); padding-left: 24px; }
@@ -394,6 +409,9 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .topbar-project .ptag-sq { width: 9px; height: 9px; }
 .topbar-slash { color: var(--dim); }
 .topbar-name { flex: 0 1 auto; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 72px; }
+/* воркер делегирования в шапке: «субагент родителя <имя> →» — кнопка в ленту родителя, акцентной пилюлей */
+.topbar-subagent { display: inline-flex; align-items: center; gap: 4px; flex: none; font: inherit; font-size: var(--fs-sm); color: var(--accent-hi); background: var(--hover); border: 0; border-radius: 999px; padding: 1px 8px; cursor: pointer; white-space: nowrap; }
+.topbar-subagent:hover { background: var(--surface); }
 .topbar-project { flex: 0 3 auto; min-width: 0; overflow: hidden; display: flex; }
 .topbar-controls { display: flex; gap: 8px; align-items: center; flex: none; }
 .badge { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); padding: 2px 8px; border-radius: 4px; background: var(--surface); color: var(--fg-2); white-space: nowrap; flex: none; }

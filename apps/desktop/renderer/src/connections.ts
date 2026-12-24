@@ -326,13 +326,27 @@ class ConnectionsStore {
     for (const fn of [...this.listeners]) fn();
   }
 
-  /** Запись локальной среды выбранного продукта: бета — со статусом supervisor'а, v2 — с видом V2Local. */
+  /**
+   * Запись локальной среды выбранного продукта: бета — со статусом supervisor'а, v2 — с видом V2Local; при «новом»
+   * интерфейсе — с последним видом хаба из кэша (withHub).
+   */
   private local(): Conn {
-    return localProduct() === 'v2' ? localV2Conn(this.v2View) : localConn(this.localStatus);
+    return this.withHub(localProduct() === 'v2' ? localV2Conn(this.v2View) : localConn(this.localStatus));
+  }
+
+  /**
+   * Записи пересобираются (setVps — список из main при любом изменении статусов VPS; redecorate — переключатель
+   * интерфейса, транспорт), а вид хаба приходит событием только при изменении его статуса: пересборка без вида роняла
+   * открытый пульт в «Пульт не запущен» до следующего события (поймано стендом 24.12: статус стендового VPS «нет связи»
+   * обновился среди хода — webview ушёл). Последний вид каждой среды хранится (betaHubs) — возвращаем его в запись с «новым».
+   */
+  private withHub(c: Conn): Conn {
+    const hub = c.ui === 'new' ? this.betaHubs.get(c.id) : undefined;
+    return hub ? { ...c, hub } : c;
   }
 
   private setVps(vps: Array<Omit<Conn, 'kind'>>): void {
-    this.list = [this.local(), ...vps.map((c) => ({ ...decorate({ ...c, kind: 'vps' as const }) }))];
+    this.list = [this.local(), ...vps.map((c) => this.withHub({ ...decorate({ ...c, kind: 'vps' as const }) }))];
     this.emit();
   }
 
@@ -344,7 +358,7 @@ class ConnectionsStore {
 
   /** Пересобрать записи беты с «новым интерфейсом» (ui и вид хаба из настройки и видов main); v2 и старый UI — как были. */
   private redecorate(): void {
-    this.list = this.list.map((c) => (c.kind === 'local' ? this.local() : decorate(c)));
+    this.list = this.list.map((c) => (c.kind === 'local' ? this.local() : this.withHub(decorate(c))));
     this.emit();
   }
 

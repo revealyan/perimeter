@@ -1,5 +1,6 @@
 // Шапка сессии («Смесь»): проект / имя, состояние; справа — «Изменения», «Инструменты» и показ панели.
 // Выбор «аккаунт · модель» и режима переехал в поле ввода (SessionPickers) — как в Claude Code.
+// Воркер делегирования (24.12): «субагент родителя <имя> →» — явно и кликом в ленту родителя.
 import type { SessionView, SupervisorClient } from '../supervisor';
 import { envLabel } from '../supervisor';
 import type { PanelTab } from '../lib/panelLayout';
@@ -24,7 +25,12 @@ export const PANEL_META: Record<PanelTab, { icon: IconName; label: string; key?:
 };
 const TOOLS: PanelTab[] = ['terminal', 'files', 'browser', 'ports'];
 
-export function SessionHeader({ session, client, projectName, panelOpen, panelTab, hasChanges, onTab, onTogglePanel }: {
+/** Подпись строки воркера в шапке: «субагент родителя <имя>»; родителя нет в реестре — «родитель скрыт». */
+export function subagentOf(session: Pick<SessionView, 'parentSessionId'>, client: Pick<SupervisorClient, 'sessions'>): string {
+  return `субагент родителя ${session.parentSessionId !== undefined ? client.sessions.get(session.parentSessionId)?.name ?? 'родитель скрыт' : ''}`;
+}
+
+export function SessionHeader({ session, client, projectName, panelOpen, panelTab, hasChanges, onTab, onTogglePanel, onOpenSession }: {
   session: SessionView;
   client: SupervisorClient;
   projectName?: string | undefined;
@@ -33,6 +39,8 @@ export function SessionHeader({ session, client, projectName, panelOpen, panelTa
   hasChanges: boolean;
   onTab: (t: PanelTab) => void;
   onTogglePanel: () => void;
+  /** открыть другую сессию этой среды (воркер → лента родителя) */
+  onOpenSession?: (id: string) => void;
 }) {
 
   const lastTool = useRef<PanelTab>('terminal');
@@ -52,6 +60,12 @@ export function SessionHeader({ session, client, projectName, panelOpen, panelTa
         <span className="topbar-slash">/</span>
         <span className="topbar-name" title={session.name}>{session.name}</span>
         <span className={`badge st-${waking ? 'dead' : session.state}`} data-tip={stateLabel}><span className="badge-dot" /><span className="badge-text">{stateLabel}</span></span>
+        {/* воркер делегирования: «субагент родителя <имя> →» — кнопка в ленту родителя */}
+        {session.parentSessionId !== undefined && (
+          <button type="button" className="topbar-subagent" data-live="worker-of" data-worker-of={session.parentSessionId} data-tip="Сессию завёл родитель инструментом делегирования — открыть его ленту" onClick={() => onOpenSession?.(session.parentSessionId!)}>
+            <Icon name="fork" size={12} />{subagentOf(session, client)}<Icon name="arrowRight" size={12} />
+          </button>
+        )}
       </div>
       <div className="topbar-controls">
         <button className={`ui-btn hdr-btn ${changesOn ? 'is-on' : ''}`} aria-pressed={changesOn} onClick={() => onTab('changes')} data-tip="Правки агента по файлам" data-key="Ctrl Shift D">

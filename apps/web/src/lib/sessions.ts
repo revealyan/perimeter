@@ -1,5 +1,5 @@
 // Список сайдбара: группы по проектам с фильтром среды, счётчики для чипов; воркеры делегирования (ЭП-2) — вложенными
-// строками под родителем.
+// строками под родителем; свёртка воркеров под родителем (24.12) — умолчание, выбор человека и работающие дети — здесь же.
 import type { EnvFilter, Project, SessionRow } from '../data/types';
 
 export interface SidebarGroup {
@@ -16,10 +16,64 @@ export const NO_PROJECT: Project = { id: '', name: 'Без проекта', remo
 export const isWorker = (s: Pick<SessionRow, 'parent'>): boolean => s.parent !== undefined;
 /** Воркеры сессии-родителя (по parentSessionId), в порядке списка. */
 export const workersOf = (sessions: readonly SessionRow[], parentId: string): SessionRow[] => sessions.filter((s) => s.parent === parentId);
-/** Имя родителя для пометки «сабагент · <родитель>»; родителя нет в списке — «родитель скрыт» (как в бете). */
+/** Имя родителя для пометки «субагент · <родитель>»; родителя нет в списке — «родитель скрыт» (как в бете). */
 export function parentName(sessions: readonly SessionRow[], s: Pick<SessionRow, 'parent'>): string | null {
   if (s.parent === undefined) return null;
   return sessions.find((x) => x.id === s.parent)?.name ?? 'родитель скрыт';
+}
+
+// ─── свёртка воркеров под родителем (владелец 24.12: родитель «тж, хочу значит че…» и 12 воркеров под ним) ──────
+
+/** localStorage: { [id родителя]: true | false } — выбор человека шевроном; нет записи — умолчание. */
+export const PARENTS_OPEN_KEY = 'perimeter:parents-open';
+/** Активный родитель с немногими детьми — развёрнут; с многими — свёрнут, как все. */
+export const ACTIVE_PARENT_MAX = 3;
+
+export interface FoldInput {
+  /** выбор человека по этому родителю (localStorage); undefined — не выбирал */
+  saved: boolean | undefined;
+  /** открыта дочерняя сессия (строка воркера должна быть видна) */
+  childActive: boolean;
+  parentActive: boolean;
+  /** детей под родителем (строк) */
+  children: number;
+}
+
+/**
+ * Развёрнуты ли воркеры под родителем: выбор человека — важнее всего; иначе умолчание — активная дочерняя разворачивает,
+ * активный родитель с детьми не больше ACTIVE_PARENT_MAX — развёрнут, прочие — свёрнуты (строка родителя со счётчиком «+N»).
+ */
+export const parentOpen = (i: FoldInput): boolean => i.saved !== undefined ? i.saved : i.childActive || (i.parentActive && i.children <= ACTIVE_PARENT_MAX);
+
+/** Работающие дети (идёт ход) — пометка «⟳ N» у свёрнутого родителя. */
+export const workingCount = (children: readonly Pick<SessionRow, 'state'>[]): number => children.filter((s) => s.state === 'run').length;
+
+/** Подпись воркера словами (карточка «Ждут тебя», шапка): «субагент · <аккаунт>»; без аккаунта — «субагент». */
+export const subagentLabel = (account: string | null): string => (account ? `субагент · ${account}` : 'субагент');
+/**
+ * Бейдж строки воркера в сайдбаре — компактный: «◆ <аккаунт>» (ромб — метка субагента, цвет — акцент), без аккаунта —
+ * «◆ субагент»; в строке 300 px полная формулировка обрезалась до «субагент · z…» и прятала аккаунт (24.12, снимки стенда).
+ */
+export const subagentBadge = (account: string | null): string => (account ? `◆ ${account}` : '◆ субагент');
+
+/** Выбор человека по родителям из хранилища (битое/чужое — пусто; только true/false). */
+export function loadParentsOpen(ls: Pick<Storage, 'getItem'>): Record<string, boolean> {
+  try {
+    const v = JSON.parse(ls.getItem(PARENTS_OPEN_KEY) ?? '{}') as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([, o]) => typeof o === 'boolean')) as Record<string, boolean> : {};
+  } catch { return {}; }
+}
+
+export function saveParentsOpen(ls: Pick<Storage, 'setItem'>, open: Record<string, boolean>): void {
+  ls.setItem(PARENTS_OPEN_KEY, JSON.stringify(open));
+}
+
+/** Переключить родителя: true/false — записать выбор, undefined — убрать запись (снова умолчание). */
+export function withParentOpen(open: Record<string, boolean>, id: string, value: boolean | undefined): Record<string, boolean> {
+  const next = { ...open };
+  if (value === undefined) delete next[id];
+  else next[id] = value;
+  return next;
 }
 
 /**

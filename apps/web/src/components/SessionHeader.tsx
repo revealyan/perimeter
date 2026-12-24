@@ -1,8 +1,8 @@
 // Шапка сессии: название, проект, статус, справа — режим доступа, колонка карточек, «развернуть»; в живом режиме —
 // режим детализации ленты Normal / Thinking / Verbose (Э3-5, запоминается), удалить и «…» (перенос на другой сервер,
 // Э2-7: цель — из сред, переданных приложением; право admin, возможность хоста); колонка карточек в живом режиме
-// открыта по умолчанию (Э3-1: «Изменения» и «Приложение» на данных хоста); воркер делегирования (ЭП-2) — «воркер ·
-// родитель <имя>» кнопкой в сессию родителя.
+// открыта по умолчанию (Э3-1: «Изменения» и «Приложение» на данных хоста); воркер делегирования (ЭП-2, 24.12 — явно) —
+// «субагент родителя <имя> →» кнопкой в сессию родителя.
 import { useRef, useState } from 'react';
 import type { Mode } from '../data/types';
 import { FEED_LEVELS } from '../lib/feedMode';
@@ -50,10 +50,10 @@ export function SessionHeader() {
     <header className="mhead">
       <span className="ttl">{active?.name ?? 'Новая сессия'}</span>
       {project && <button type="button" className="pick">{project} <Icon n="d" s /></button>}
-      {/* воркер делегирования (ЭП-2): «воркер · родитель <имя>» — кнопка в ленту родителя; родителя нет в списке — «родитель скрыт» */}
+      {/* воркер делегирования (ЭП-2, 24.12 — явно): «субагент родителя <имя> →» — кнопка в ленту родителя; родителя нет в списке — «родитель скрыт» */}
       {active?.parent !== undefined && (
         <button type="button" className="pick worker-of" data-live="worker-of" data-worker-of={active.parent} title="Сессию завёл родитель инструментом delegate_to_agent — открыть его ленту" onClick={() => c.go({ kind: 'session', id: active.parent! })}>
-          <Icon n="branch" s />воркер · родитель {c.sessions.find((s) => s.id === active.parent)?.name ?? 'родитель скрыт'}
+          <Icon n="branch" s />субагент родителя {c.sessions.find((s) => s.id === active.parent)?.name ?? 'родитель скрыт'} <Icon n="arrow" s />
         </button>
       )}
       {/* харнес (Э3-6): сессия не на Claude — пометка в шапке (кто крутит) */}

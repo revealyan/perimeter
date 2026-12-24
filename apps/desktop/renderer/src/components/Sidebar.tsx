@@ -1,15 +1,20 @@
 // Сайдбар «Смесь» (шаг 4): проекты сверху — группы по имени через все среды; сервер — меткой на строке и фильтром
 // «Все · velohost · ПК». Сверху общий «Ждут тебя» (ответ прямо в карточке), внизу общий архив.
 // Строки по средам собирает layoutEnvs (ждущие, воркеры под родителем, архив), группы — mergedProjectGroups.
+// Воркеры делегирования (владелец 24.12: родитель и 12 воркеров под ним): свёрнуты под родителем по умолчанию — одна
+// строка родителя со счётчиком «+N» и шевроном (слева от имени); развёрнуты, когда активна дочерняя или активный родитель
+// с немногими детьми; выбор шевроном помнится по id родителя; новые воркеры при свёрнутом растят счётчик, а строка
+// помечается «⟳ N» (N работающих — имя родителя не вытесняется). Строка воркера — с компактным бейджем «◆ <аккаунт>»
+// (ромб + акцент; полная формулировка «субагент · <аккаунт>» — в подсказке, карточке «Ждут тебя» и шапке воркера).
 import { Fragment, useEffect, useRef, useState } from 'react';
-import type { EnvId, SessionView, SupervisorClient, ClientSet } from '../supervisor';
+import type { EnvId, ProfileInfo, SessionView, SupervisorClient, ClientSet } from '../supervisor';
 import { envLabel, envShort, isRemote, profileLabel } from '../supervisor';
 import { LOCAL, LOCAL_V2, connections, localEntry, localTransport } from '../connections';
 import { groupOf, projectColor, waitingInfo, type GroupId } from '../lib/sessionGroups';
 import { activityText } from '../lib/activity';
 import { compactingText } from '../lib/compactLine';
 import { loginNeeded } from '../lib/loginNeeded';
-import { layoutEnvs, mergeProjects, mergedProjectGroups, type MergedGroup } from '../lib/envSections';
+import { loadParentsOpen, parentOpen, saveParentsOpen, layoutEnvs, mergeProjects, mergedProjectGroups, withParentOpen, workingCount, type MergedGroup } from '../lib/envSections';
 import { lastAction } from '../lib/feedModel';
 import { STATE_LABEL, ago } from './labels';
 import { Icon } from './Icon';
@@ -31,6 +36,53 @@ function EnvTag({ env }: { env: EnvId }) {
       {envShort(env)}
     </span>
   );
+}
+
+/** Аккаунт воркера — подпись профиля (displayName), нет профиля — null. */
+export function workerAccount(s: Pick<SessionView, 'profile'>, profiles: ProfileInfo[]): string | null {
+  return s.profile ? profileLabel(profiles.find((p) => p.name === s.profile) ?? { name: s.profile }) : null;
+}
+
+/** Подпись воркера словами (карточка «Ждут тебя»): «субагент · <аккаунт>»; без своего аккаунта — «субагент». */
+export function subagentLabel(s: Pick<SessionView, 'profile'>, profiles: ProfileInfo[]): { text: string; account: string | null } {
+  const account = workerAccount(s, profiles);
+  return { text: account ? `субагент · ${account}` : 'субагент', account };
+}
+
+/**
+ * Бейдж строки воркера — компактный: «◆ <аккаунт>» (ромб — метка субагента, цвет — акцент), без своего аккаунта —
+ * «◆ субагент»; в сайдбаре 290 px полная формулировка обрезалась до «субагент · z.ai · G…» и прятала имя воркера
+ * (24.12, снимки стенда). Полная — в подсказке и в шапке воркера.
+ */
+export function subagentBadge(s: Pick<SessionView, 'profile'>, profiles: ProfileInfo[]): { text: string; account: string | null } {
+  const account = workerAccount(s, profiles);
+  return { text: account ? `◆ ${account}` : '◆ субагент', account };
+}
+
+/** Воркеры родителя в строке: счётчик, работающие, развёрнутость и переключатель (шеврон). */
+interface Kids { count: number; working: number; open: boolean; toggle: () => void }
+
+/** Шеврон свёртки воркеров — слот у каждой строки (точки и имена стоят в одну колонку); у родителя с детьми — кнопка. */
+function Fold({ kids }: { kids?: Kids }) {
+  if (!kids) return <span className="srow-fold ph" aria-hidden="true" />;
+  return (
+    <button
+      type="button"
+      className="srow-fold"
+      aria-label={kids.open ? `Свернуть воркеров (${kids.count})` : `Развернуть воркеров (${kids.count})`}
+      aria-expanded={kids.open}
+      data-tip={kids.open ? 'Свернуть воркеров' : `Воркеров: ${kids.count}${kids.working > 0 ? ` · работают ${kids.working}` : ''} — развернуть`}
+      onClick={(e) => { e.stopPropagation(); kids.toggle(); }}
+    >
+      <Icon name={kids.open ? 'chevronDown' : 'chevronRight'} size={12} />
+    </button>
+  );
+}
+
+/** Бейдж «◆ аккаунт» в строке воркера (родитель — для подсказки с полной формулировкой). */
+function SubagentBadge({ s, client, parent }: { s: SessionView; client: SupervisorClient; parent?: SessionView }) {
+  const b = subagentBadge(s, client.profiles);
+  return <span className="srow-badge srow-subagent" data-tip={`${subagentLabel(s, client.profiles).text} — воркер родителя «${parent?.name ?? client.sessions.get(s.parentSessionId ?? '')?.name ?? 'родитель скрыт'}» (сессию завёл инструмент делегирования)`}>{b.text}</span>;
 }
 
 function SessionMenu({ s, client, onRename, onTransfer }: { s: SessionView; client: SupervisorClient; onRename: () => void; onTransfer?: () => void }) {
@@ -102,6 +154,10 @@ interface RowProps {
   project?: string | undefined;
   /** перенос в другую среду (меню «⋯»); нет — среда одна/переносить некуда */
   onTransfer?: () => void;
+  /** у родителя с воркерами: счётчик, свёртка, шеврон */
+  kids?: Kids;
+  /** строка воркера: её родитель (для бейджа «◆ аккаунт» с подсказкой) */
+  parent?: SessionView;
 }
 
 /** Карточка «ждёт тебя»: что именно ждёт, ответ прямо здесь — в клиент среды этой сессии. */
@@ -128,7 +184,8 @@ function WaitingCard({ s, client, env, showEnv, active, onSelect, project, onTra
       </div>
       <div className="srow-sub"><ProjectTag name={project} extra={profile ? <span className="dim"> · {profile}</span> : null} /></div>
       {s.parentSessionId !== undefined && (
-        <div className="srow-sub dim">сабагент · {client.sessions.get(s.parentSessionId)?.name ?? 'родитель скрыт'}</div>
+        // воркер, ждущий разрешения: «субагент · <аккаунт> · родитель «имя»» — явно, а не только отступом
+        <div className="srow-sub dim">{subagentLabel(s, client.profiles).text} · родитель «{client.sessions.get(s.parentSessionId)?.name ?? 'родитель скрыт'}»</div>
       )}
       {w.kind === 'permission' && (
         <>
@@ -159,11 +216,13 @@ function WaitingCard({ s, client, env, showEnv, active, onSelect, project, onTra
   );
 }
 
-/** Строка сессии в группе проекта: точка состояния, имя, метка среды (когда сред несколько), время. sub — воркер делегирования. */
-function SessionRow({ s, client, env, showEnv, active, onSelect, onTransfer, group, sub }: RowProps & { group: GroupId; sub?: boolean }) {
+/**
+ * Строка сессии в группе проекта: точка состояния, имя, метка среды (когда сред несколько), время. sub — воркер
+ * делегирования: бейдж «◆ <аккаунт>»; kids — родитель с воркерами: шеврон, счётчик «+N», «⟳ N».
+ */
+function SessionRow({ s, client, env, showEnv, active, onSelect, onTransfer, group, sub, kids, parent }: RowProps & { group: GroupId; sub?: boolean }) {
   const rename = useRename(s, client);
   const live = client.status === 'live';
-  const workerAccount = sub && s.profile ? profileLabel(client.profiles.find((p) => p.name === s.profile) ?? { name: s.profile! }) : null;
   return (
     <div
       className={`srow g-${group} st-${s.state} ${active ? 'active' : ''} ${sub ? 'sub' : ''} ${live ? '' : 'off'}`}
@@ -174,11 +233,17 @@ function SessionRow({ s, client, env, showEnv, active, onSelect, onTransfer, gro
       onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) onSelect(); }}
       draggable={onTransfer !== undefined && !sub && (s.state === 'idle' || s.state === 'dead')}
       onDragStart={(e) => { e.dataTransfer.setData('text/plain', `perimeter-transfer:${env}:${s.id}`); e.dataTransfer.effectAllowed = 'move'; }}
+      data-session={s.id}
+      {...(kids ? { 'data-kids': kids.count, 'data-kids-open': kids.open ? 'true' : 'false' } : {})}
+      {...(sub ? { 'data-subagent': parent?.name ?? s.parentSessionId ?? '' } : {})}
     >
       <div className="srow-head">
+        <Fold kids={kids} />
         <span className="srow-dot" />
         {rename.node}
-        {workerAccount !== null && <span className="srow-badge" data-tip="аккаунт воркера">{workerAccount}</span>}
+        {kids && !kids.open && <span className="srow-badge srow-kids" data-tip={`Воркеров: ${kids.count}`}>+{kids.count}</span>}
+        {kids && !kids.open && kids.working > 0 && <span className="srow-badge srow-kids-working" data-tip={`Дети работают: ${kids.working} из ${kids.count}`}>⟳ {kids.working}</span>}
+        {sub && <SubagentBadge s={s} client={client} parent={parent} />}
         {showEnv && <EnvTag env={env} />}
         <span className="srow-time">{ago(s.lastActivity)}</span>
         <SessionMenu s={s} client={client} onRename={rename.start} onTransfer={onTransfer} />
@@ -282,6 +347,13 @@ export function Sidebar({ clients, envs, activeEnv, localSup, onSelect, onCreate
     if (!next[key]) delete next[key];
     setClosed(next);
     localStorage.setItem(GROUPS_CLOSED_KEY, JSON.stringify(next));
+  };
+  // свёрнутость воркеров под родителем: выбор человека (шеврон) помнится по id родителя; без выбора — умолчание parentOpen
+  const [parentsOpen, setParentsOpen] = useState<Record<string, boolean>>(() => loadParentsOpen(localStorage));
+  const toggleParent = (id: string, open: boolean) => {
+    const next = withParentOpen(parentsOpen, id, open);
+    setParentsOpen(next);
+    saveParentsOpen(localStorage, next);
   };
   // архив раскрывается внизу прокрутки — показываем его
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -437,14 +509,22 @@ export function Sidebar({ clients, envs, activeEnv, localSup, onSelect, onCreate
                     <Icon name="plus" size={12} />
                   </button>
                 </div>
-                {!isClosed && g.rows.map(({ env, s, group }) => (
-                  <Fragment key={`${env}:${s.id}`}>
-                    <SessionRow {...props(env, s)} group={group} />
-                    {(secOf(env)?.children.get(s.id) ?? []).map((w) => (
-                      <SessionRow key={w.id} {...props(env, w)} group={groupOf(w)} sub />
-                    ))}
-                  </Fragment>
-                ))}
+                {!isClosed && g.rows.map(({ env, s, group }) => {
+                  // воркеры делегирования под родителем: свёрнуты (счётчик «+N», шеврон), пока их не развернут или не откроют дочь
+                  const kids = secOf(env)?.children.get(s.id) ?? [];
+                  const activeId = clients.get(env).activeId;
+                  const open = kids.length > 0 && parentOpen({ saved: parentsOpen[s.id], childActive: kids.some((w) => w.id === activeId), parentActive: activeId === s.id, children: kids.length });
+                  return (
+                    <Fragment key={`${env}:${s.id}`}>
+                      <SessionRow
+                        {...props(env, s)}
+                        group={group}
+                        {...(kids.length > 0 ? { kids: { count: kids.length, working: workingCount(kids), open, toggle: () => toggleParent(s.id, !open) } } : {})}
+                      />
+                      {open && kids.map((w) => <SessionRow key={w.id} {...props(env, w)} group={groupOf(w)} sub parent={s} />)}
+                    </Fragment>
+                  );
+                })}
               </div>
             );
           })}
