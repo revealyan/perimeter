@@ -44,6 +44,14 @@ export function SettingsPage({ clients, initial, composerStyle, onComposerStyle,
   const [tab, setTab] = useState<Tab>(() => (typeof initial === 'string' && isTab(initial) ? initial : initial ? 'servers' : 'general'));
   /** сервер в селекторе шапки; «Серверы» — та же выборка, 'new' — новый сервер */
   const [envSel, setEnv] = useState<EnvId | 'new'>(initial === 'add' ? 'new' : typeof initial === 'string' && list.some((c) => c.id === initial) ? initial : list[0]?.id ?? 'new');
+  // настройки уже открыты, а их позвали снова с другим `initial` (палитра Ctrl+K «Настройки → Серверы», строка сайдбара
+  // «настройки сервера →»): следуем за ним — вкладка и сервер, а не держим первые (24.12, поймано стендом)
+  useEffect(() => {
+    if (initial === undefined) return;
+    setTab(typeof initial === 'string' && isTab(initial) ? initial : initial ? 'servers' : 'general');
+    if (initial === 'add') setEnv('new');
+    else if (typeof initial === 'string' && !isTab(initial)) setEnv(initial);
+  }, [initial]);
   // выбранной записи больше нет («этот компьютер» переключили с v2 на бету — id сменился, local-v2 → local): показываем
   // локальную запись, а не форму нового сервера
   const env: EnvId | 'new' = envSel !== 'new' && !list.some((c) => c.id === envSel) ? (localEntry()?.id ?? envSel) : envSel;

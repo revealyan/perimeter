@@ -14,7 +14,7 @@ import { SessionsSettings } from './SessionsSettings';
 import { PublicAddress } from './PublicAddress';
 import { Button } from '../ds/kit';
 import { Icon, type IconName } from '../Icon';
-import { BetaUiPicker, ConnForm, LocalLink, LocalV2Link, TransportPicker, ipcError } from './ConnForm';
+import { ConnForm, LocalLink, LocalV2Link, TransportPicker, ipcError } from './ConnForm';
 
 const FEAT_ICON: Record<FeatureId, IconName> = { git: 'gitBranch', terminal: 'terminal', browser: 'globe', docker: 'binary' };
 /** короткая подпись строки возможности (полная — в подсказке) */
@@ -428,8 +428,13 @@ function ServerDetail({ conn, client, st, onRefresh, onMigrate, onAccounts, onRe
       </div>
       {conn.kind === 'local' && <LocalLink conn={conn} />}
       {conn.kind === 'vps' && <TransportPicker conn={conn} />}
-      {/* сервер беты: старый интерфейс (клиент приложения) или новый (пульт v2 на хабе-адаптере, Н2) */}
-      <BetaUiPicker conn={conn} />
+      {/* интерфейс (старый | новый) — один на всё приложение, «Настройки → Общие» (владелец 24.12); сервер «без портов» под
+          «новым» остаётся в старом — адаптеру нужен порт: сказать словами здесь (в сайдбаре — строка с кнопкой сюда) */}
+      {conn.uiBlocked && (
+        <div className="dim acct-note" role="status" data-beta-ui-blocked="stdio">
+          Интерфейс приложения — «новый», но этот сервер остаётся в старом: транспорту «без портов» хаб-адаптер недоступен. Переключите транспорт на «порт» — пульт откроется в рабочей области.
+        </div>
+      )}
       {conn.kind === 'vps' && !ipcM?.serverStatus && (
         <div className="dim acct-note">Статус supervisor на сервере — в приложении (тут стенд без Electron).</div>
       )}
@@ -494,9 +499,10 @@ function ServerDetail({ conn, client, st, onRefresh, onMigrate, onAccounts, onRe
         </>
       )}
       {/* «сколько живут сессии» (22.12): простои на сервере / на этом компьютере — та же команда через соединение среды;
-          с «новым интерфейсом» клиент беты не подключается — «Сколько живут сессии» в настройках пульта («Общие»), ключи — в старом */}
+          с «новым интерфейсом» клиент беты не подключается — «Сколько живут сессии» в настройках пульта («Общие»), ключи — в старом
+          (переключатель — «Настройки → Общие», один на всё приложение) */}
       {conn.ui === 'new'
-        ? <div className="dim acct-note">С «новым интерфейсом» клиент беты не подключается: «Сколько живут сессии» — в настройках пульта («Общие»); ключи сервера — переключите интерфейс на «старый».</div>
+        ? <div className="dim acct-note" data-beta-ui="new">С «новым интерфейсом» (общий переключатель в «Настройки → Общие») клиент беты не подключается: «Сколько живут сессии» — в настройках пульта («Общие»); ключи сервера — переключите интерфейс на «старый».</div>
         : <>
             {/* публичный адрес (23.12): Caddy на сервере (установщик, IPC) и вебхук GitHub (сокет) — только для VPS */}
             {conn.kind === 'vps' && <PublicAddress conn={conn} client={client} st={st} onRefresh={onRefresh} />}
@@ -573,7 +579,7 @@ export function ServersSettings({ clients, conns, selected, onSelect, onMigrate,
             const line2 = c.kind === 'vps'
               ? c.product === 'v2'
                 ? `${ssh === 'подключён' ? 'ssh ✓' : ssh ? `ssh ${ssh}` : 'ssh'} · Perimeter v2${c.publicDomain ? ` · ${c.publicDomain}` : ''}`
-                : `${ssh === 'подключён' ? 'ssh ✓' : ssh ? `ssh ${ssh}` : 'ssh'} · supervisor ${st?.running ?? st?.current ?? (ipcM?.serverStatus ? '…' : cl.serverVersion ?? '—')}${c.ui === 'new' ? ' · новый UI' : ''}`
+                : `${ssh === 'подключён' ? 'ssh ✓' : ssh ? `ssh ${ssh}` : 'ssh'} · supervisor ${st?.running ?? st?.current ?? (ipcM?.serverStatus ? '…' : cl.serverVersion ?? '—')}${c.ui === 'new' ? ' · новый UI' : c.uiBlocked ? ' · без портов — старый UI' : ''}`
               : c.product === 'v2'
                 ? `Perimeter v2 · ${c.status ?? 'не запущен'}`
                 : c.ui === 'new'

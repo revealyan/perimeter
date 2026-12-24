@@ -224,7 +224,18 @@ function EnvOffline({ env, client, localSup, named, onOpenV2 }: { env: EnvId; cl
   );
 }
 
-export function Sidebar({ clients, envs, activeEnv, localSup, onSelect, onCreate, onNewProject, onAddConnection, onSync, onTransfer, onSearchAll, onSearchForeign, onLogin, onOpenV2 }: {
+/** Сервер «без портов» под общим «новым» интерфейсом: остаётся в старом — строка над списком (среда и живая, и нет) с кнопкой в настройки сервера (транспорт). */
+function EnvStdioOld({ env, named, onServerSettings }: { env: EnvId; named: boolean; onServerSettings?: (env: EnvId) => void }) {
+  const who = named ? `«${envLabel(env)}»: ` : '';
+  return (
+    <div className="env-offline env-stdio-old" role="status" data-env={env} data-beta-ui-blocked="stdio">
+      <span className="dim env-off" data-tip="Интерфейс приложения — «новый», но этому серверу нужен транспорт «порт»: переключите транспорт на «порт» в настройках сервера">{who}без портов — старый интерфейс</span>
+      <button className="link-btn" onClick={() => onServerSettings?.(env)}>настройки сервера →</button>
+    </div>
+  );
+}
+
+export function Sidebar({ clients, envs, activeEnv, localSup, onSelect, onCreate, onNewProject, onAddConnection, onSync, onTransfer, onSearchAll, onSearchForeign, onLogin, onOpenV2, onServerSettings }: {
   clients: ClientSet;
   /** поиск по истории всех сессий (Ctrl+K) — палитра */
   onSearchAll?: () => void;
@@ -247,6 +258,8 @@ export function Sidebar({ clients, envs, activeEnv, localSup, onSelect, onCreate
   onAddConnection: () => void;
   /** сервер Perimeter v2 из сайдбара — открыть его пульт в рабочей области */
   onOpenV2?: (env: EnvId) => void;
+  /** сервер «без портов» под общим «новым» интерфейсом — его страница в настройках (переключить транспорт) */
+  onServerSettings?: (env: EnvId) => void;
   onSync: (env: EnvId) => void;
   /** перенос сессии в другую среду (T-ряд): открывает диалог */
   onTransfer: (env: EnvId, sid: string) => void;
@@ -362,8 +375,10 @@ export function Sidebar({ clients, envs, activeEnv, localSup, onSelect, onCreate
       )}
 
       <div className="side-scroll" ref={scrollRef}>
-        {/* среды без связи — строкой над списком; их сессии (из кэша) остаются в группах, приглушённые */}
-        {shown.filter((env) => !live(env)).map((env) => <EnvOffline key={env} env={env} client={clients.get(env)} localSup={localSup ?? ''} named={shown.length > 1} onOpenV2={onOpenV2} />)}
+        {/* серверы «без портов» под общим «новым» интерфейсом — строкой над списком (живые тоже: клиент беты работает, пульт — нет);
+            среды без связи — строкой над списком; их сессии (из кэша) остаются в группах, приглушённые */}
+        {shown.filter((env) => connections.get(env)?.uiBlocked).map((env) => <EnvStdioOld key={env} env={env} named={shown.length > 1} onServerSettings={onServerSettings} />)}
+        {shown.filter((env) => !live(env) && !connections.get(env)?.uiBlocked).map((env) => <EnvOffline key={env} env={env} client={clients.get(env)} localSup={localSup ?? ''} named={shown.length > 1} onOpenV2={onOpenV2} />)}
         {shown.map((env) => {
           const client = clients.get(env);
           const n = client.syncSuggestions.length;

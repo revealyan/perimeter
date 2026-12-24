@@ -1652,7 +1652,7 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .nb-count { position: absolute; top: -4px; right: -6px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; background: var(--accent); color: var(--accent-fg, #fff); font: 600 10px/15px var(--mono); text-align: center; }
 .nb-btn.has.lvl-err .nb-count { background: var(--err); }
 .nb-btn.has.lvl-warn .nb-count { background: var(--warn); color: #1a1a1a; }
-.nb-flash { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; border: 0; cursor: pointer; font-size: var(--fs-sm); color: var(--fg-2); padding: 0 4px; animation: fadeSlideIn 160ms ease-out; }
+.nb-flash { max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; border: 0; cursor: pointer; font-size: var(--fs-sm); color: var(--fg-2); padding: 0 4px; animation: fadeSlideIn 160ms ease-out; }
 .nb-flash.lvl-err { color: var(--err); }
 .nb-flash.lvl-warn { color: var(--warn); }
 .nb-flash.lvl-ok { color: var(--ok); }

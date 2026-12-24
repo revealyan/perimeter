@@ -274,10 +274,16 @@ export default function App() {
     if (localV2On) void window.perimeterIPC?.startV2Local?.().catch(() => undefined);
   }, [localV2On]);
   // сервер беты с «новым интерфейсом» (Н2): хаб-адаптер — процесс main, main при старте ничего не запускает — окно зовёт
-  // само (повторный вызов безопасен: один запуск за раз); выключение и удаление подключения хаб гасит main
+  // само (повторный вызов безопасен: один запуск за раз). Общий переключатель «Интерфейс» (Настройки → Общие) и всякое
+  // изменение списка пересчитывают ui записей: среде с «новым» — старт, среде, что его потеряла (переключили на «старый»,
+  // транспорт стал «без портов») — стоп; выключенному и удалённому VPS хаб гасит main
   const betaNewIds = connections.list.filter((c) => c.enabled && betaNewUi(c)).map((c) => c.id).join(',');
+  const betaNewPrev = useRef<string[]>([]);
   useEffect(() => {
-    for (const id of betaNewIds ? betaNewIds.split(',') : []) void window.perimeterIPC?.startBetaHub?.(id).catch(() => undefined);
+    const now = betaNewIds ? betaNewIds.split(',') : [];
+    for (const id of now) void window.perimeterIPC?.startBetaHub?.(id).catch(() => undefined);
+    for (const id of betaNewPrev.current) if (!now.includes(id)) void window.perimeterIPC?.stopBetaHub?.(id).catch(() => undefined);
+    betaNewPrev.current = now;
   }, [betaNewIds]);
   useEffect(() => () => { for (const c of clients.all()) c.close(); }, [clients]);
 
@@ -460,6 +466,7 @@ export default function App() {
           onSearchForeign={() => setSearch({ foreign: true })}
           onLogin={(env, profile) => setLoginFor({ env, profile })}
           onOpenV2={setActiveEnv}
+          onServerSettings={(env) => setShowSettings(env)}
         />
       )}
       {syncEnv && <SyncDialog client={clients.get(syncEnv)} onClose={() => setSyncEnv(null)} />}

@@ -1,10 +1,51 @@
-// Настройки → «Общие»: версия и обновление, поле ввода, тема, уведомления, звук, сон, автозапуск.
+// Настройки → «Общие»: версия и обновление, интерфейс (старый | новый — один на всё приложение), поле ввода, тема,
+// уведомления, звук, сон, автозапуск.
 import { useEffect, useState } from 'react';
 import { THEME_KEY, loadTheme, type ThemeMode } from '../../lib/theme';
 import { playTurnDone } from '../../lib/sound';
 import { COMPOSER_STYLE_HINT, COMPOSER_STYLE_LABEL, type ComposerStyle } from '../../lib/composerModel';
 import { updateText } from '../../lib/updateModel';
 import { useUpdate } from '../../lib/useUpdate';
+import { betaUiPref, canBetaUi, connections, takeBetaUiHint, type BetaUi } from '../../connections';
+import { notifications } from '../../notifications';
+import { ipcError } from './ConnForm';
+
+/** Подпись под переключателем: что такое «новый» и кому он не достаётся. */
+export const BETA_UI_HINT = 'Новый — пульт «Стекло» поверх каждого сервера и «этого компьютера»; серверы с транспортом «без портов» остаются в старом';
+/** Подсказка при первом включении нового интерфейса (один раз): куда смотреть — заголовок уведомления (вспышка у колокольчика). */
+export const BETA_UI_FIRST = 'Пульт — в рабочей области; «открыть пульт →» в сайдбаре';
+
+/**
+ * «Интерфейс: старый | новый» — общий переключатель (владелец 24.12: «а почему интерфейс выбирается исходя из сервера,
+ * че-т не понимаю»): раньше был настройкой каждого сервера беты и «этого компьютера», теперь один — в «Общих», действует
+ * на все среды сразу (connections.setBetaUi: пересчёт ui, хаб-адаптеры стартуют/останавливаются, транспорт локальной беты
+ * — «порт» под новым). При первом включении нового — подсказка уведомлением (один раз, perimeter:beta-ui-hint). Без моста
+ * к хаб-адаптеру (стенд, старое приложение) «новый» выключен — ему нечем работать.
+ */
+export function BetaUiSwitch() {
+  const [err, setErr] = useState('');
+  const cur: BetaUi = canBetaUi() ? betaUiPref() : 'old';
+  const pick = (ui: BetaUi) => {
+    setErr('');
+    try {
+      connections.setBetaUi(ui);
+      if (ui === 'new' && takeBetaUiHint()) {
+        notifications.push({ level: 'info', kind: 'other', key: 'beta-ui-hint', title: BETA_UI_FIRST, text: `${BETA_UI_HINT}. Переключатель — здесь, в «Настройки → Общие».` });
+      }
+    } catch (e) { setErr(ipcError(e)); }
+  };
+  return (
+    <div className="field" data-beta-ui={cur}>
+      <span>Интерфейс</span>
+      <div className="seg env-seg" role="radiogroup" aria-label="Интерфейс">
+        <button type="button" role="radio" aria-checked={cur === 'old'} className={cur === 'old' ? 'on' : ''} onClick={() => pick('old')}>старый</button>
+        <button type="button" role="radio" aria-checked={cur === 'new'} className={cur === 'new' ? 'on' : ''} disabled={!canBetaUi()} data-tip={canBetaUi() ? undefined : 'новому интерфейсу нужен хаб-адаптер — только в приложении'} onClick={() => pick('new')}>новый</button>
+      </div>
+      <span className="dim field-hint">{BETA_UI_HINT}</span>
+      {err && <div className="err-text acct-note" role="alert">{err}</div>}
+    </div>
+  );
+}
 
 /** Версия приложения и обновление: проверить сейчас, перезапустить, когда скачано. */
 function UpdateRow() {
@@ -61,6 +102,7 @@ export function GeneralSettings({ composerStyle, onComposerStyle }: { composerSt
   return (
     <div className="spage-form">
       <UpdateRow />
+      <BetaUiSwitch />
       <div className="field">
         <span>Поле ввода</span>
         <div className="seg env-seg" role="radiogroup" aria-label="Поле ввода">

@@ -92,13 +92,15 @@ describe('пульт v2 для «этого компьютера»', () => {
 });
 
 describe('настройки: «Этот компьютер: бета / v2»', () => {
-  it('переключатель — только с мостом: выбранное по localStorage, бета по умолчанию; без моста — ничего', async () => {
+  it('переключатель — только с мостом: выбранное по localStorage, бета по умолчанию; без моста — ничего; ровно два варианта (интерфейс — общий переключатель в «Общих», 24.12)', async () => {
     const { LocalProductPicker } = await import('./settings/ConnForm');
     expect(html(<LocalProductPicker />)).toBe('');
     const beta = withIpc({ startV2Local: async () => running }, () => html(<LocalProductPicker />));
     expect(beta).toContain('data-local-product="beta"');
     expect(beta).toMatch(/role="radio"[^>]*aria-checked="true"[^>]*>бета<\/button>/);
     expect(beta).toMatch(/role="radio"[^>]*aria-checked="false"[^>]*>Perimeter v2<\/button>/);
+    expect((beta.match(/role="radio"/g) ?? []).length).toBe(2);
+    expect(beta).not.toContain('новый UI');
     expect(beta).toContain('supervisor беты: панели, проекты, переезд');
     mem.set('perimeter:local-product', 'v2');
     const v2 = withIpc({ startV2Local: async () => running }, () => html(<LocalProductPicker />));

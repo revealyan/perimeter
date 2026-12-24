@@ -7,8 +7,9 @@
 // Electron — заглушка.
 // Сервер беты с «новым интерфейсом» (Н2, 22.12) — тот же пульт на хаб-адаптере «бета → хаб» (main/beta-hub.mjs: процесс
 // main, подключается к supervisor'у беты — туннель подключения или локальный supervisor «порт»; вид с адресом — по IPC
-// так же, как у V2Local). «Запустить» — хаб-адаптера; сервер — через мост как есть (bridge=1&conn=<id>: проброс портов
-// работает для любого подключения), «этот компьютер» — bridge=local&conn=local.
+// так же, как у V2Local). «Запустить» — хаб-адаптера; «этот компьютер» без запущенного supervisor'а — сначала он
+// (транспорт «порт»), затем хаб (кнопка и в шапке, пока хаб «запускается…»); сервер — через мост как есть (bridge=1&conn=<id>:
+// проброс портов работает для любого подключения), «этот компьютер» — bridge=local&conn=local.
 // Перенос сессий (Э2-7): пульт подключён к одному хабу, цели — другие среды v2, до которых окно дотягивается из
 // этого же webview (Origin app://perimeter — локальное соединение на любом из них): приложение передаёт их странице
 // параметром `targets` (все остальные включённые среды v2 с адресом: серверы v2 — туннель ws://127.0.0.1:<порт>,
@@ -113,13 +114,21 @@ export function V2Console({ conn, envs, onSelectEnv, onSettings, onGeneral }: { 
     : local ? (conn.status ?? 'не запущен') : conn.status === 'подключён' ? 'ssh ✓' : conn.status ? `ssh: ${conn.status}` : 'ssh';
   const down = ownHub && v2LocalDown({ status: hub.status } as Conn);
   const starting = ownHub && !running && !down;
-  const start = () => void (betaNew ? ipcM?.startBetaHub?.(conn.id) : ipcM?.startV2Local?.())?.catch(() => undefined);
+  // «этот компьютер» с новым интерфейсом: пульту нужен локальный supervisor (транспорт «порт»); его нет (не запущен,
+  // остановлен, упал) — «Запустить» поднимает его и хаб-адаптер, и видна она даже пока хаб «запускается…» (одному ему не с чем работать)
+  const supDown = betaNew && local && v2LocalDown({ status: conn.status } as Conn);
+  const start = () => void (async () => {
+    if (supDown) await ipcM?.startLocalSupervisor?.('tcp').catch(() => undefined);
+    await (betaNew ? ipcM?.startBetaHub?.(conn.id) : ipcM?.startV2Local?.())?.catch(() => undefined);
+  })();
   const canStart = betaNew ? Boolean(ipcM?.startBetaHub) : Boolean(ipcM?.startV2Local);
   // подпись варианта селектора: «· v2» у сервера v2 (у «этого компьютера» оно уже в имени), «· новый UI» у беты с новым
   // интерфейсом, «· supervisor» у беты со старым
   const optionLabel = (c: Conn) => `${c.name}${c.product === 'v2' ? (c.kind === 'local' ? '' : ' · v2') : betaNewUi(c) ? ' · новый UI' : ' · supervisor'}`;
-  // хаб из main не запущен: что происходит — словами по статусу
-  const idleText = betaNew
+  // хаб из main не запущен: что происходит — словами по статусу; «этот компьютер» без supervisor'а — сначала про него
+  const idleText = supDown
+    ? `Supervisor беты на этом компьютере не запущен${conn.status && conn.status !== 'не запущен' ? ` (${conn.status})` : ''} — новому интерфейсу нужен он и транспорт «порт». «Запустить» поднимет его и хаб-адаптер.`
+    : betaNew
     ? (starting ? `Хаб-адаптер для «${conn.name}» запускается — пульт откроется здесь сам.`
       : conn.hub?.status?.startsWith('упал') ? 'Хаб-адаптер упал — перезапускаю сам (пауза до 30 с); пульт откроется, когда поднимется.'
         : `Хаб-адаптер для «${conn.name}» не запущен — пульт откроется здесь, когда запустится.`)
@@ -135,7 +144,9 @@ export function V2Console({ conn, envs, onSelectEnv, onSettings, onGeneral }: { 
         <select className="v2bar-env" value={conn.id} onChange={(e) => onSelectEnv(e.target.value)} aria-label="Сервер">
           {envs.map((c) => <option key={c.id} value={c.id}>{optionLabel(c)}</option>)}
         </select>
-        <span className={`v2bar-status ${down ? 'warn-text' : 'dim'}`} data-tip={ownHub ? status : undefined}>{betaNew ? <>Новый интерфейс · {status}</> : <>Perimeter v2 · {status}</>}</span>
+        <span className={`v2bar-status ${down || supDown ? 'warn-text' : 'dim'}`} data-tip={ownHub ? status : undefined}>{betaNew ? <>Новый интерфейс · {status}</> : <>Perimeter v2 · {status}</>}</span>
+        {/* «этот компьютер» без supervisor'а: хаб один не поможет (адаптеру нужна бета на 8791) — кнопка и в шапке, даже когда пульт уже открыт и ждёт хаб */}
+        {supDown && canStart && <button className="btn sm primary" onClick={start}>Запустить</button>}
         <span className="spacer" />
         {url && <button className="btn sm" onClick={() => void ipcM?.openExternal?.(url)} data-tip={url}><Icon name="externalLink" size={12} /> В браузере</button>}
         <button className="btn sm" onClick={() => (ref.current as Webview | null)?.reloadIgnoringCache?.()} aria-label="Перезагрузить пульт" data-tip="Перезагрузить пульт"><Icon name="refresh" size={12} /></button>
@@ -155,7 +166,7 @@ export function V2Console({ conn, envs, onSelectEnv, onSettings, onGeneral }: { 
           <h2>{betaNew ? <>Новый интерфейс · {status}</> : <>Perimeter v2 · {status}</>}</h2>
           {hub.wsUrl && <p className="dim mono">{hub.wsUrl}</p>}
           <p className="dim">{idleText}</p>
-          {down && canStart && <button className="btn primary" onClick={start}>Запустить</button>}
+          {(down || supDown) && canStart && <button className="btn primary" onClick={start}>Запустить</button>}
         </div>
       ) : src ? (
         <>
