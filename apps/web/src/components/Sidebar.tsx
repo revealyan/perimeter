@@ -126,7 +126,12 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
                 <span className="nm">{s.name}</span><span className="evm"><Icon n="arrow" s /> {s.movedTo ?? 'в архиве'}</span>
               </button>
             ))}
-            {c.live && c.sessions.length === 0 && <div className="srow dim" style={{ cursor: 'default' }} data-live="no-sessions">Сессий пока нет — «Новая сессия» заведёт первую</div>}
+            {/* живой режим, сессий нет: пока хаб не ответил — «загружаются», без связи — так и скажем, иначе — как заводить первую */}
+            {c.live && c.sessions.length === 0 && (
+              <div className="srow dim" style={{ cursor: 'default' }} data-live={c.source?.access === 'connecting' ? 'no-sessions-loading' : c.source?.access === 'offline' ? 'no-sessions-offline' : 'no-sessions'}>
+                {c.source?.access === 'connecting' ? 'Сессии загружаются…' : c.source?.access === 'offline' ? 'Нет связи с сервером — сессии появятся, когда она вернётся' : 'Сессий пока нет — «Новая сессия» заведёт первую'}
+              </div>
+            )}
             {!c.live && <div className="more">Показать ещё</div>}
           </div>
         </>

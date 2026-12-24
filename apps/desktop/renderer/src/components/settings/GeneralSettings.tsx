@@ -6,32 +6,33 @@ import { playTurnDone } from '../../lib/sound';
 import { COMPOSER_STYLE_HINT, COMPOSER_STYLE_LABEL, type ComposerStyle } from '../../lib/composerModel';
 import { updateText } from '../../lib/updateModel';
 import { useUpdate } from '../../lib/useUpdate';
-import { betaUiPref, canBetaUi, connections, takeBetaUiHint, type BetaUi } from '../../connections';
-import { notifications } from '../../notifications';
+import { betaUiPref, canBetaUi, connections, queuePultToast, takeBetaUiHint, type BetaUi } from '../../connections';
 import { ipcError } from './ConnForm';
 
 /** Подпись под переключателем: что такое «новый» и кому он не достаётся. */
 export const BETA_UI_HINT = 'Новый — пульт «Стекло» поверх каждого сервера и «этого компьютера»; серверы с транспортом «без портов» остаются в старом';
-/** Подсказка при первом включении нового интерфейса (один раз): куда смотреть — заголовок уведомления (вспышка у колокольчика). */
-export const BETA_UI_FIRST = 'Пульт — в рабочей области; «открыть пульт →» в сайдбаре';
+/** Подсказка при первом включении нового интерфейса (один раз) — тостом внутри пульта: куда смотреть и где переключатель. */
+export const BETA_UI_FIRST = 'Новый интерфейс включён — это пульт. Вернуть прежний: Настройки → Общие → Интерфейс';
 
 /**
  * «Интерфейс: старый | новый» — общий переключатель (владелец 24.12: «а почему интерфейс выбирается исходя из сервера,
  * че-т не понимаю»): раньше был настройкой каждого сервера беты и «этого компьютера», теперь один — в «Общих», действует
  * на все среды сразу (connections.setBetaUi: пересчёт ui, хаб-адаптеры стартуют/останавливаются, транспорт локальной беты
- * — «порт» под новым). При первом включении нового — подсказка уведомлением (один раз, perimeter:beta-ui-hint). Без моста
- * к хаб-адаптеру (стенд, старое приложение) «новый» выключен — ему нечем работать.
+ * — «порт» под новым). «новый» сразу показывает пульт: onUiPicked — окно закрывает настройки и открывает среду с новым
+ * интерфейсом (владелец 24.12: «я думал, если переключаем интерфейс, то полностью весь»). При первом включении нового —
+ * подсказка тостом внутри пульта (queuePultToast → мост забирает на perimeter:ui.get; один раз, perimeter:beta-ui-hint).
+ * Без моста к хаб-адаптеру (стенд, старое приложение) «новый» выключен — ему нечем работать.
  */
-export function BetaUiSwitch() {
+export function BetaUiSwitch({ onUiPicked }: { onUiPicked?: (ui: BetaUi) => void } = {}) {
   const [err, setErr] = useState('');
   const cur: BetaUi = canBetaUi() ? betaUiPref() : 'old';
   const pick = (ui: BetaUi) => {
     setErr('');
     try {
       connections.setBetaUi(ui);
-      if (ui === 'new' && takeBetaUiHint()) {
-        notifications.push({ level: 'info', kind: 'other', key: 'beta-ui-hint', title: BETA_UI_FIRST, text: `${BETA_UI_HINT}. Переключатель — здесь, в «Настройки → Общие».` });
-      }
+      // первый раз: подсказка — тостом в пульте (её заберёт мост), не уведомлением старого окна
+      if (ui === 'new' && takeBetaUiHint()) queuePultToast(BETA_UI_FIRST);
+      onUiPicked?.(ui);
     } catch (e) { setErr(ipcError(e)); }
   };
   return (
@@ -84,7 +85,7 @@ function UpdateRow() {
   );
 }
 
-export function GeneralSettings({ composerStyle, onComposerStyle }: { composerStyle: ComposerStyle; onComposerStyle: (v: ComposerStyle) => void }) {
+export function GeneralSettings({ composerStyle, onComposerStyle, onUiPicked }: { composerStyle: ComposerStyle; onComposerStyle: (v: ComposerStyle) => void; onUiPicked?: (ui: BetaUi) => void }) {
   const [theme, setTheme] = useState<ThemeMode>(loadTheme(localStorage));
   const [notifyOn, setNotifyOn] = useState(localStorage.getItem('perimeter:notify') !== 'off');
   const [turnSound, setTurnSound] = useState(localStorage.getItem('perimeter:turn-sound') ?? 'bg');
@@ -102,7 +103,7 @@ export function GeneralSettings({ composerStyle, onComposerStyle }: { composerSt
   return (
     <div className="spage-form">
       <UpdateRow />
-      <BetaUiSwitch />
+      <BetaUiSwitch {...(onUiPicked ? { onUiPicked } : {})} />
       <div className="field">
         <span>Поле ввода</span>
         <div className="seg env-seg" role="radiogroup" aria-label="Поле ввода">

@@ -61,10 +61,10 @@ export function SecHead({ children, small, style }: { children: ReactNode; small
   return <h2 className="sec" style={style}>{children}{small && <small>{small}</small>}</h2>;
 }
 
-/** Строка настроек: «Заголовок / пояснение» слева, управление справа. */
-export function SetRow({ title, sub, children }: { title: ReactNode; sub: ReactNode; children?: ReactNode }) {
+/** Строка настроек: «Заголовок / пояснение» слева, управление справа; data-атрибуты — на строку (стенды, тесты). */
+export function SetRow({ title, sub, children, ...data }: { title: ReactNode; sub: ReactNode; children?: ReactNode } & Record<`data-${string}`, string | undefined>) {
   return (
-    <div className="set">
+    <div className="set" {...data}>
       <span className="tt"><b>{title}</b><small>{sub}</small></span>
       {children}
     </div>

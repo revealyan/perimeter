@@ -1,7 +1,7 @@
 // «Этот компьютер» на v2 в окне (Э2-3): пульт v2 в рабочей области для локального хаба (адрес из вида V2Local, свой
-// раздел хранения, статус в шапке вместо ssh), пока хост и хаб не запущены — статус и «Запустить»; сайдбар — строка v2
-// с «открыть пульт →»; настройки — выбор «бета / v2» (только с мостом) и страница локальной v2; окно само запускает v2.
-// Рендер в строку (эффекты не выполняются — webview без is-ready, как в первый кадр).
+// раздел хранения; шапка тихая — пока всё хорошо, ни статуса, ни адреса), пока хост и хаб не запущены — уведомление под
+// шапкой и «Запустить»; сайдбар — строка v2 с «открыть пульт →»; настройки — выбор «бета / v2» (только с мостом) и страница
+// локальной v2; окно само запускает v2. Рендер в строку (эффекты не выполняются — webview без is-ready, как в первый кадр).
 import { renderToString } from 'react-dom/server';
 import type { ReactNode } from 'react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -24,7 +24,7 @@ const withIpc = <T,>(ipc: unknown, fn: () => T): T => { w.perimeterIPC = ipc; tr
 const html = (node: ReactNode): string => renderToString(node);
 
 describe('пульт v2 для «этого компьютера»', () => {
-  it('запущен: webview на локальном хабе (server — имя записи), раздел persist:v2-local-v2, в шапке — статус V2Local вместо ssh', async () => {
+  it('запущен: webview на локальном хабе (server — имя записи), раздел persist:v2-local-v2, шапка тихая — ни статуса V2Local, ни адреса, пока всё хорошо', async () => {
     const { V2Console } = await import('./V2Console');
     const out = withIpc({ startV2Local: async () => running }, () => html(<V2Console conn={localV2 as never} envs={[vps as never, localV2 as never]} onSelectEnv={() => undefined} onSettings={() => undefined} onGeneral={() => undefined} />));
     // envs: сервер v2 «Полигон» — цель переноса (Э2-7): env — метка этой среды, targets — остальные среды v2 с адресом
@@ -33,7 +33,9 @@ describe('пульт v2 для «этого компьютера»', () => {
     expect(out).toContain('partition="persist:v2-local-v2"');
     // allowpopups: window.open / target=_blank из пульта (адрес порта, Э3-4) — во внешний браузер через main
     expect(out).toContain('allowpopups=""');
-    expect(out).toContain('Perimeter v2 · <!-- -->запущен · ws://127.0.0.1:8792');
+    // шапка продуктовой (24.12): статуса и адреса в ней нет, уведомления под ней нет
+    expect(out).not.toContain('v2notice');
+    expect(out).not.toContain('ws://127.0.0.1:8792');
     expect(out).not.toContain('ssh');
     // селектор сред: у «этого компьютера» имя уже с «· v2» — без второго суффикса; у сервера v2 — «· v2»
     expect(out).toContain('<option value="local-v2" selected="">Этот компьютер · v2</option>');
@@ -41,39 +43,50 @@ describe('пульт v2 для «этого компьютера»', () => {
     expect(out).not.toContain('v2 · v2');
     expect(out).not.toContain('Запустить');
     expect(out).toContain('Открываю пульт');
-    expect(out).not.toContain('В браузере'); // локальному пульту нет публичного адреса
-    expect(out).toContain('Настройки этого компьютера: бета / v2');
+    // у локального v2 нет «Старый интерфейс» в меню (пульт и есть интерфейс); страница локальной среды — пунктом меню
+    const srcText = readText(new URL('./V2Console.tsx', import.meta.url));
+    expect(srcText).toContain("{local ? 'Настройки этого компьютера…' : 'Настройки сервера…'}");
+    expect(srcText).toContain('{betaNew && <button type="button" role="menuitem"');
+    // «Открыть в браузере» — только у сервера с публичным адресом (в меню, не в шапке)
+    expect(out).not.toContain('В браузере');
+    expect(srcText).toContain('{url && <button type="button" role="menuitem"');
   });
 
-  it('не запущен: без webview — статус и «Запустить»; запускается (адрес уже есть) — адрес и «откроется сам», без webview и кнопки; упал — то же с кнопкой', async () => {
+  it('не запущен: без webview — уведомление под шапкой со статусом (подсказкой) и «Запустить»; запускается — «откроется сам» без адреса, webview и кнопки; упал — то же с кнопкой', async () => {
     const { V2Console } = await import('./V2Console');
     const ipc = { startV2Local: async () => running };
     const props = { envs: [localV2 as never], onSelectEnv: () => undefined, onGeneral: () => undefined };
     const down = withIpc(ipc, () => html(<V2Console conn={{ ...localV2, wsUrl: null, status: 'не запущен: хост не поднялся за 30 с' } as never} onSettings={() => undefined} {...props} />));
     expect(down).not.toContain('<webview');
-    expect(down).toContain('Perimeter v2 · <!-- -->не запущен: хост не поднялся за 30 с');
-    expect(down).toContain('Хост и хаб на этом компьютере не запущены');
+    expect(down).toContain('<div class="v2notice warn" role="status" data-tip="не запущен: хост не поднялся за 30 с">');
+    expect(down).toContain('Perimeter v2 на этом компьютере не запущен.');
+    expect(down).toContain('<h2>Perimeter v2 на этом компьютере не запущен</h2>');
+    expect(down).not.toContain('Хост и хаб');
     expect(down).toMatch(/<button class="btn primary">Запустить<\/button>/);
     const starting = withIpc(ipc, () => html(<V2Console conn={{ ...localV2, status: 'запускается…' } as never} onSettings={() => undefined} {...props} />));
     expect(starting).not.toContain('<webview'); // пульт открывается только при «запущен» — иначе его первая попытка соединения пропадёт
-    expect(starting).toContain('Perimeter v2 · <!-- -->запускается…');
-    expect(starting).toContain('<p class="dim mono">ws://127.0.0.1:8792</p>');
-    expect(starting).toContain('Хост и хаб на этом компьютере запускаются — пульт откроется здесь сам.');
+    expect(starting).toContain('<div class="v2notice info" role="status" data-tip="запускается…">');
+    expect(starting).toContain('Perimeter v2 на этом компьютере запускается — откроется здесь сам.');
+    expect(starting).toContain('<h2>Perimeter v2 на этом компьютере запускается…</h2>');
+    expect(starting).not.toContain('ws://127.0.0.1:8792');
     expect(starting).not.toContain('Запустить');
     const crashed = withIpc(ipc, () => html(<V2Console conn={{ ...localV2, status: 'упал (код 1): Error: boom' } as never} onSettings={() => undefined} {...props} />));
     expect(crashed).not.toContain('<webview');
-    expect(crashed).toContain('Perimeter v2 · <!-- -->упал (код 1): Error: boom');
-    expect(crashed).toContain('перезапускаю сам');
+    expect(crashed).toContain('data-tip="упал (код 1): Error: boom"');
+    expect(crashed).toContain('Perimeter v2 на этом компьютере упал — перезапускаю сам');
+    expect(crashed).toContain('<h2>Perimeter v2 на этом компьютере перезапускается…</h2>');
     expect(crashed).toMatch(/<button class="btn primary">Запустить<\/button>/);
     // остановлен — как «не запущен»: адреса нет
     const stopped = withIpc(ipc, () => html(<V2Console conn={{ ...localV2, wsUrl: null, status: 'остановлен' } as never} onSettings={() => undefined} {...props} />));
     expect(stopped).not.toContain('<webview');
-    expect(stopped).toContain('>Запустить</button>');
+    expect(stopped).toContain('<h2>Perimeter v2 на этом компьютере не запущен</h2>');
+    expect(stopped).toMatch(/>Запустить<\/button>/);
     // без моста (стенд): заглушка, кнопки нет
     const noIpc = html(<V2Console conn={localV2 as never} onSettings={() => undefined} {...props} />);
     expect(noIpc).toContain('на стенде его нет');
     expect(noIpc).not.toContain('<webview');
     expect(noIpc).not.toContain('Запустить');
+    expect(noIpc).not.toContain('v2notice');
   });
 
   it('сайдбар: строка v2 («Perimeter v2» + «открыть пульт →») — и для локального; «выключен» — по записи локальной среды; окно само запускает v2', async () => {

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Интерактивный стенд: демо-сервер беты + vite + Electron под Xvfb (изолированный HOME), CDP 9336
 set -u
-R=/home/perimeter/projects/perimeter; W=$HOME/.cache/tmp/uiwalk
+R=$(cd "$(dirname "$0")/../../.." && pwd); W=${UIWALK_DIR:-/tmp/wt-uiwalk}
 rm -rf $W/home $W/demo-home; mkdir -p $W/home $W/demo-home $W/shots
 cd $R
 HOME=$W/demo-home PERIMETER_PORT=8899 setsid node node_modules/tsx/dist/cli.mjs packages/supervisor/scripts/demo-server.ts > $W/demo.log 2>&1 &

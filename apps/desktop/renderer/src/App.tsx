@@ -446,6 +446,14 @@ export default function App() {
     return () => window.removeEventListener('perimeter:command', on);
   }, []);
   const statusBar =<StatusBar client={client} session={active} tunnel={connections.get(activeEnv)?.status === 'подключён' ? 'up' : connections.get(activeEnv)?.status ?? ''} onTab={openTab} onSettings={toggleSettings} onNotes={toggleNotes} />;
+  /** «Интерфейс → новый» (Общие старого окна или «Общие» пульта): настройки закрыть, рабочая область сразу — пульт: текущая среда, если у неё новый интерфейс, иначе первая такая («этот компьютер» первым). Владелец 24.12: «переключаем интерфейс — значит полностью весь». */
+  const showConsole = (): void => {
+    closePages();
+    const cur = connections.get(activeEnv);
+    if (cur && (cur.product === 'v2' || betaNewUi(cur))) return;
+    const first = connections.list.find((c) => c.id === LOCAL && c.enabled && betaNewUi(c)) ?? connections.list.find((c) => c.enabled && betaNewUi(c));
+    if (first) setActiveEnv(first.id);
+  };
 
   return (
     <div className={`app ${full ? 'is-full' : ''}`}>
@@ -530,7 +538,7 @@ export default function App() {
         </div>
       ) : showSettings !== false ? (
         <div className="work settings">
-          <SettingsPage clients={clients} {...(typeof showSettings === 'string' ? { initial: showSettings } : {})} composerStyle={composerStyle} onComposerStyle={setComposerStyle} onClose={() => setShowSettings(false)} onOpenConsole={(id) => { setActiveEnv(id); setShowSettings(false); }} />
+          <SettingsPage clients={clients} {...(typeof showSettings === 'string' ? { initial: showSettings } : {})} composerStyle={composerStyle} onComposerStyle={setComposerStyle} onClose={() => setShowSettings(false)} onOpenConsole={(id) => { setActiveEnv(id); setShowSettings(false); }} onUiPicked={(ui) => { if (ui === 'new') showConsole(); }} />
           {statusBar}
         </div>
       ) : v2Conn ? (

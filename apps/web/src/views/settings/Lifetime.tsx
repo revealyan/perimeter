@@ -65,6 +65,9 @@ export function LifetimeRows({ s, readOnly, onChange, err }: { s: ServerSettings
         <SetRow title="Останавливать после простоя" sub={s === null ? 'читаю настройки…' : s.idleTimeoutMs === 0 ? 'никогда: процесс сессии живёт, пока сессию не остановят' : `через ${idleTimeoutLabel(s.idleTimeoutMs)} без сообщений процесс останавливается — история остаётся, сообщение разбудит`}>
           <Select ariaLabel="Останавливать после простоя" value={idleChoiceOf(s)} options={idleChoices(s)} onChange={(v) => onChange?.({ idleTimeoutMs: idleMsOf(v) })} width={220} disabled={off} />
         </SetRow>
+        {/* тепло по памяти — только у хоста v2 (настройки несут warm*); бета за адаптером их не знает — строк нет */}
+        {s !== null && s.warmIdleMs !== undefined && (
+          <>
         <SetRow title="При нехватке памяти гасить спокойные после" sub={s === null ? 'читаю настройки…' : s.warmIdleMs === undefined ? 'хост не сообщает' : s.warmIdleMs === 0 ? 'сразу любого спокойного — первыми тяжёлые и те, кто давно ждёт; занятые не трогаем' : `простоявших не меньше ${idleTimeoutLabel(s.warmIdleMs)} — первыми тяжёлые и те, кто давно ждёт; занятые не трогаем`}>
           <Select ariaLabel="При нехватке памяти гасить спокойные после" value={warmChoiceOf(s)} options={warmChoices(s)} onChange={(v) => onChange?.({ warmIdleMs: Number(v) })} width={220} disabled={off || s?.warmIdleMs === undefined} />
         </SetRow>
@@ -78,6 +81,8 @@ export function LifetimeRows({ s, readOnly, onChange, err }: { s: ServerSettings
             onChange={(e) => setHeavy(e.target.value)} onBlur={() => commit(heavy, s?.warmHeavyMb, 'warmHeavyMb', () => setHeavy(String(s?.warmHeavyMb ?? '')))}
             onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} style={{ width: 140 }} />
         </SetRow>
+          </>
+        )}
       </div>
       {readOnly && <div className="tnote" data-live="lifetime-ro">Только чтение: менять «сколько живут сессии» можно с компьютера — администратором.</div>}
       {err && <div className="tnote err" role="alert" data-live="lifetime-err">{err}</div>}

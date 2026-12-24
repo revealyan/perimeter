@@ -118,6 +118,42 @@ describe('окно сессии и «Новая сессия» в живом р�
     expect(html).toContain('1 из 2');
     expect(html).toContain('Пул тёплых процессов');
   });
+  it('«Настройки → Общие → Приложение» (24.12, владелец: «в настройках нового интерфейса отсутствует в принципе переключалка»): в окне приложения для беты с «новым» — «Интерфейс: старый | новый» (через мост), «Тема и палитра» → «Внешний вид», «Настройки приложения…» → «Открыть»; телефон, стенд и v2 — блока нет', async () => {
+    const { General, AppRows, APP_UI_HINT } = await import('./settings/General');
+    const { applyAppUi, resetAppUi } = await import('../lib/bridge');
+    // телефон (без bridge=): блока нет, что бы ни отвечало окно
+    loc.search = '';
+    try {
+      applyAppUi({ ui: 'new' });
+      expect(render(true, <General />)).not.toContain('data-live="app-ui"');
+      expect(renderToString(<ConsoleProvider live={fakeHub()}><AppRows /></ConsoleProvider>)).toBe('');
+      resetAppUi();
+      // окно приложения ещё не ответило (bridge=1, пульт только открылся) — блока пока нет
+      loc.search = '?live=ws%3A%2F%2F127.0.0.1%3A8793&bridge=local&conn=local';
+      expect(render(true, <AppRows />)).toBe('');
+      // окно ответило «новый»: блок первым на странице, сегмент с выбранным «новый», тема и настройки окна — кнопками
+      applyAppUi({ ui: 'new' });
+      const html = render(true, <General />);
+      expect(html.indexOf('Приложение')).toBeLessThan(html.indexOf('<h2 class="sec" style="margin-top:4px">Сервер</h2>'));
+      expect(html).toContain('data-live="app-ui" data-ui="new"');
+      expect(html).toMatch(/role="radiogroup" aria-label="Интерфейс"[\s\S]*?role="radio" aria-checked="false" class=""[^>]*>старый<\/button>[\s\S]*?role="radio" aria-checked="true" class="on"[^>]*>новый<\/button>/);
+      expect(html).toContain(APP_UI_HINT);
+      expect(html).toContain('Тема и палитра');
+      expect(html).toContain('>Внешний вид</button>');
+      expect(html).toContain('Настройки приложения…');
+      expect(html).toContain('серверы и подключения, аккаунты беты, переезд, обновления — страница окна приложения');
+      expect(html).toContain('>Открыть</button>');
+      expect(html).not.toContain('role="alert"');
+      // «старый» выбран (окно ответило old — например, переключают из «Общих» старого окна): сегмент следует
+      applyAppUi({ ui: 'old' });
+      expect(render(true, <AppRows />)).toContain('data-ui="old"');
+      resetAppUi();
+      // v2 (switchable false, без ui) — блока нет
+      applyAppUi({ toast: undefined });
+      expect(render(true, <AppRows />)).toBe('');
+    } finally { resetAppUi(); loc.search = ''; }
+  });
+
   it('«Настройки → Общие → Уведомления» (Э3-7c): три правила в обоих режимах; вне приложения — разрешение браузера (кнопка «Разрешить», пока не решено), в приложении — «окно приложения»', async () => {
     const { General } = await import('./settings/General');
     const live = render(true, <General />);

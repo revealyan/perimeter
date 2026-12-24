@@ -16,13 +16,25 @@
 // Уведомления (Э3-7c): `{ id, type: 'perimeter:notify', title, body }` → `{ id, type, ok }` — окно показывает уведомление
 // ОС (perimeter:notify в main, как бета); работает и для `bridge=local` (уведомление про окно, не про среду); строки
 // до NOTIFY_MAX знаков, иначе окно отказывает. Вне приложения (моста нет) — Notification API браузера (lib/notify.ts).
+// Интерфейс приложения (владелец 24.12: «в настройках нового интерфейса отсутствует в принципе переключалка») —
+// «Настройки → Общие» пульта switchают старый | новый через окно, обе стороны bridge=1 и bridge=local (appCall):
+//   пульт → окно   { id, type: 'perimeter:ui.get' }                     текущий выбор (пульт спрашивает сам после handshake)
+//                   { id, type: 'perimeter:ui.set', ui: 'old' | 'new' }  переключить интерфейс приложения (connections.setBetaUi)
+//                   { id, type: 'perimeter:app.settings', tab? }         открыть настройки приложения (старая страница: серверы, аккаунты беты, переезд)
+//   окно → пульт   { id, type: 'perimeter:ui.get', ok: true, ui, switchable, toast? }   ui — только когда переключать есть чем (бета с
+//                                                                              «новым»; у v2 пульт и есть интерфейс); toast — подсказка
+//                                                                              первого включения (один раз, её забирает этот ответ)
+//                   { id, type: 'perimeter:ui.set', ok: true, ui } | { ok: false, reason: 'error', message }
+//                   { id, type: 'perimeter:app.settings', ok: true } | { ok: false, reason: 'error', message }
 
 import { parseBridge, type BridgeInfo } from './url';
 
 export type { BridgeInfo };
-export type BridgeType = 'perimeter:forward' | 'perimeter:unforward' | 'perimeter:forwards' | 'perimeter:notify';
-export interface BridgeRequest { id: number; type: BridgeType; port?: number; title?: string; body?: string }
+export type BridgeType = 'perimeter:forward' | 'perimeter:unforward' | 'perimeter:forwards' | 'perimeter:notify' | 'perimeter:ui.get' | 'perimeter:ui.set' | 'perimeter:app.settings';
+export interface BridgeRequest { id: number; type: BridgeType; port?: number; title?: string; body?: string; ui?: UiPref; tab?: string }
 export interface BridgeForward { connId: string; remotePort: number; localPort: number; url: string }
+/** Интерфейс приложения: «старый» (клиент беты) | «новый» (пульт в окне). */
+export type UiPref = 'old' | 'new';
 export interface BridgeReply {
   id: number | null;
   type: BridgeType;
@@ -32,6 +44,11 @@ export interface BridgeReply {
   forwards?: BridgeForward[];
   reason?: 'local' | 'error' | 'timeout' | 'no-bridge' | 'closed';
   message?: string;
+  ui?: UiPref;
+  /** окно умеет switchать интерфейс этой среды (бета с «новым»); у v2 — нет */
+  switchable?: boolean;
+  /** подсказка первого включения нового интерфейса — показать тостом внутри пульта (один раз) */
+  toast?: string;
 }
 /** Порт со стороны пульта (MessagePort или подставка в тестах). */
 export interface PortLike {
@@ -48,9 +65,10 @@ export const HANDSHAKE_WAIT_MS = 3000;
 /** Заголовок и текст уведомления — не длиннее (то же ограничение в окне: lib/pultBridge.ts). */
 export const NOTIFY_MAX = 200;
 
-const TYPES: readonly BridgeType[] = ['perimeter:forward', 'perimeter:unforward', 'perimeter:forwards', 'perimeter:notify'];
+const TYPES: readonly BridgeType[] = ['perimeter:forward', 'perimeter:unforward', 'perimeter:forwards', 'perimeter:notify', 'perimeter:ui.get', 'perimeter:ui.set', 'perimeter:app.settings'];
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
 const portOk = (p: unknown): p is number => typeof p === 'number' && Number.isInteger(p) && p >= 1 && p <= 65535;
+const uiOk = (u: unknown): u is UiPref => u === 'old' || u === 'new';
 
 /** Ответ/событие от окна: объект с id (число или null), известным типом и логическим ok; forwards — только целые записи. */
 export function parseReply(data: unknown): BridgeReply | null {
@@ -63,6 +81,9 @@ export function parseReply(data: unknown): BridgeReply | null {
   if (Array.isArray(data['forwards'])) out.forwards = data['forwards'].filter((f): f is BridgeForward => obj(f) && typeof f['connId'] === 'string' && portOk(f['remotePort']) && portOk(f['localPort']) && typeof f['url'] === 'string');
   if (typeof data['reason'] === 'string') out.reason = data['reason'] as BridgeReply['reason'];
   if (typeof data['message'] === 'string') out.message = data['message'];
+  if (uiOk(data['ui'])) out.ui = data['ui'];
+  if (typeof data['switchable'] === 'boolean') out.switchable = data['switchable'];
+  if (typeof data['toast'] === 'string' && data['toast'] !== '') out.toast = data['toast'];
   return out;
 }
 
@@ -79,7 +100,7 @@ export function isHandshake(e: { source: unknown; data: unknown; ports?: unknown
 
 export interface BridgeClient {
   /** Запрос окну; ответ (в том числе отказ словами) — по id. timeoutMs — иначе { ok: false, reason: 'timeout' }. */
-  call(type: BridgeType, payload?: { port?: number; title?: string; body?: string }, timeoutMs?: number): Promise<BridgeReply>;
+  call(type: BridgeType, payload?: { port?: number; title?: string; body?: string; ui?: UiPref; tab?: string }, timeoutMs?: number): Promise<BridgeReply>;
   /** Последний известный список пробросов (ответ forwards, событие, результат forward не меняет — ждём событие). */
   readonly forwards: readonly BridgeForward[];
   /** Список пробросов изменился; отписка. */
@@ -125,7 +146,13 @@ export function createBridgeClient(port: PortLike, o: { timeoutMs?: number; conn
     call(type, payload = {}, ms = timeoutMs) {
       if (closed) return Promise.resolve({ id: null, type, ok: false, reason: 'closed', message: 'Мост к окну закрыт — перезагрузите пульт.' });
       const id = nextId++;
-      const req: BridgeRequest = { id, type, ...(payload.port !== undefined ? { port: payload.port } : {}), ...(payload.title !== undefined ? { title: payload.title, body: payload.body ?? '' } : {}) };
+      const req: BridgeRequest = {
+        id, type,
+        ...(payload.port !== undefined ? { port: payload.port } : {}),
+        ...(payload.title !== undefined ? { title: payload.title, body: payload.body ?? '' } : {}),
+        ...(payload.ui !== undefined ? { ui: payload.ui } : {}),
+        ...(payload.tab !== undefined ? { tab: payload.tab } : {}),
+      };
       return new Promise((resolve) => {
         const timer = setTimeout(() => { pending.delete(id); resolve({ id, type, ok: false, reason: 'timeout', message: 'Окно приложения не ответило — попробуйте ещё раз.' }); }, ms);
         pending.set(id, { resolve, timer, type });
@@ -187,6 +214,50 @@ export async function bridgeCall(type: BridgeType, payload: { port?: number } = 
 const clipNotify = (s: string): string => (s.length > NOTIFY_MAX ? s.slice(0, NOTIFY_MAX - 1) + '…' : s);
 
 /**
+ * Запрос окну про само приложение (интерфейс, настройки приложения): работает при любом мосте — `bridge=1&conn=…` и
+ * `bridge=local` («этот компьютер» тоже переключает интерфейс). null — моста не обещали (телефон, стенд).
+ */
+export async function appCall(type: 'perimeter:ui.get' | 'perimeter:ui.set' | 'perimeter:app.settings', payload: { ui?: UiPref; tab?: string } = {}, timeoutMs?: number, waitMs = HANDSHAKE_WAIT_MS): Promise<BridgeReply | null> {
+  const info = bridgeInfo();
+  if (!info) return null;
+  const c = client ?? (await waitForBridge(waitMs));
+  if (!c) return { id: null, type, ok: false, reason: 'no-bridge', message: 'Окно приложения не подключилось — перезагрузите пульт.' };
+  return c.call(type, payload, timeoutMs);
+}
+
+// ─── интерфейс приложения и подсказка первого включения: страница спросила окно после handshake ───
+
+/** Текущий выбор интерфейса приложения для этой среды (null — окно не ответило или переключать нечего: v2, телефон). */
+let uiPref: UiPref | null = null;
+const uiListeners = new Set<() => void>();
+const toastListeners = new Set<(text: string) => void>();
+/** Подсказка, пришедшая раньше подписчика (Render идёт после handshake): отдать первому подписавшемуся. */
+let pendingToast: string | null = null;
+
+export const appUi = (): UiPref | null => uiPref;
+/** Подписка на выбор интерфейса; отписка. */
+export function subscribeAppUi(cb: () => void): () => void {
+  uiListeners.add(cb);
+  return () => { uiListeners.delete(cb); };
+}
+/** Подсказка от окна — тостом внутри пульта (ConsoleProvider): подписка, пришедшая раньше — догоняется. */
+export function subscribeAppToast(cb: (text: string) => void): () => void {
+  toastListeners.add(cb);
+  if (pendingToast !== null) { const t = pendingToast; pendingToast = null; queueMicrotask(() => cb(t)); }
+  return () => { toastListeners.delete(cb); };
+}
+/** Ответ окна на ui.get / ui.set в стор: выбор — подписчикам, подсказка — тостом (или в ожидание). Тесты — тоже им. */
+export function applyAppUi(r: Pick<BridgeReply, 'ui' | 'toast'>): void {
+  if (r.ui !== undefined && r.ui !== uiPref) { uiPref = r.ui; for (const cb of [...uiListeners]) cb(); }
+  if (r.toast !== undefined) {
+    if (toastListeners.size === 0) pendingToast = r.toast;
+    else for (const cb of [...toastListeners]) cb(r.toast);
+  }
+}
+/** Сброс(store) между тестами. */
+export function resetAppUi(): void { uiPref = null; pendingToast = null; toastListeners.clear(); uiListeners.clear(); }
+
+/**
  * Уведомление ОС через окно приложения (Э3-7c): мост обещан адресом — `bridge=1&conn=…` или `bridge=local` (уведомление
  * про окно, не про среду, поэтому «этот компьютер» не отказывает). Заголовок и текст — до NOTIFY_MAX знаков.
  * null — моста нет (телефон, стенд): пусть показывает браузер.
@@ -209,6 +280,9 @@ export const inAppWindow = (): boolean => bridgeInfo() !== null;
 export function installBridge(w: { addEventListener(type: 'message', listener: (e: { source: unknown; data: unknown; ports?: unknown }) => void): void } = window as never, self: unknown = typeof window === 'undefined' ? null : window): void {
   w.addEventListener('message', (e) => {
     const port = isHandshake(e, self);
-    if (port) setBridgePort(port, (bridgeInfo() as { conn?: string } | null)?.conn ?? null);
+    if (!port) return;
+    setBridgePort(port, (bridgeInfo() as { conn?: string } | null)?.conn ?? null);
+    // интерфейс приложения: спросить окно сразу — ответ даст выбор для «Общих» и, один раз, подсказку тостом
+    void client?.call('perimeter:ui.get').then(applyAppUi, () => undefined);
   });
 }

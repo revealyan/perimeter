@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react';
 import type { ClientSet, EnvId } from '../../supervisor';
 import { envLabel } from '../../supervisor';
-import { connections, localEntry } from '../../connections';
+import { connections, localEntry, type BetaUi } from '../../connections';
 import { Icon, type IconName } from '../Icon';
 import { ServersSettings } from './ServersSettings';
 import { GeneralSettings } from './GeneralSettings';
@@ -27,9 +27,11 @@ const TABS: Array<{ id: Tab; label: string; icon: IconName }> = [
   { id: 'general', label: 'Общие', icon: 'settings' },
 ];
 
-export function SettingsPage({ clients, initial, composerStyle, onComposerStyle, onClose, onOpenConsole }: {
+export function SettingsPage({ clients, initial, composerStyle, onComposerStyle, onClose, onOpenConsole, onUiPicked }: {
   /** сервер v2: закрыть настройки и показать пульт v2 этого сервера в рабочей области */
   onOpenConsole?: (id: EnvId) => void;
+  /** «Общие → Интерфейс» переключили: окно закрывает настройки и (на «новый») открывает пульт в рабочей области */
+  onUiPicked?: (ui: BetaUi) => void;
   clients: ClientSet;
   /** открыть сразу: вкладка настроек, сервер или «Новый сервер» */
   initial?: EnvId | 'add' | SettingsTab;
@@ -119,7 +121,7 @@ export function SettingsPage({ clients, initial, composerStyle, onComposerStyle,
           </div>
         )}
         {tab === 'migrate' && selConn && <MigrateTab clients={clients} conns={list} here={selConn.id} onServers={() => setTab('servers')} />}
-        {tab === 'general' && <GeneralSettings composerStyle={composerStyle} onComposerStyle={onComposerStyle} />}
+        {tab === 'general' && <GeneralSettings composerStyle={composerStyle} onComposerStyle={onComposerStyle} {...(onUiPicked ? { onUiPicked } : {})} />}
       </div>
     </section>
   );

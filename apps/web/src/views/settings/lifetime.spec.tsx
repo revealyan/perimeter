@@ -66,14 +66,14 @@ describe('сколько живут сессии: строки', () => {
     // числовые поля — значения хоста с первой отрисовки
     expect(html).toContain('data-live="lifetime-min-free" style="width:140px" value="300"');
     expect(html).toContain('data-live="lifetime-heavy" style="width:140px" value="0"');
-    // пока не прочитано — селекты выключены, «читаю настройки…»
+    // пока не прочитано — селект простоя выключен, «читаю настройки…»; тепло по памяти — только когда настройки его несут
     const loading = txt(renderToString(<LifetimeRows s={null} readOnly={false} onChange={() => undefined} />));
     expect(loading).toContain('читаю настройки…');
-    expect((loading.match(/aria-disabled="true"/g) ?? []).length).toBe(2);
+    expect((loading.match(/aria-disabled="true"/g) ?? []).length).toBe(1);
     expect(loading).not.toContain('data-idle=');
   });
 
-  it('только чтение (телефон, устройство без admin): селекты и поля выключены (aria-disabled — 2 селекта, disabled — всё), подсказка; ошибка — словами; хост без warm-полей — N выключен', () => {
+  it('только чтение (телефон, устройство без admin): селекты и поля выключены (aria-disabled — 2 селекта, disabled — всё), подсказка; ошибка — словами; хост без warm-полей — строк тепла нет', () => {
     const html = txt(renderToString(<LifetimeRows s={full} readOnly onChange={() => undefined} err="у этого устройства нет права администратора" />));
     expect(html).toContain('data-readonly="true"');
     expect(html).toContain('data-live="lifetime-ro"');
@@ -81,9 +81,12 @@ describe('сколько живут сессии: строки', () => {
     expect(html).toContain('data-live="lifetime-err"');
     expect((html.match(/aria-disabled="true"/g) ?? []).length).toBe(2);
     expect((html.match(/ disabled=""/g) ?? []).length).toBe(4);
+    // хост без warm-полей (бета за адаптером) — строк тепла нет вовсе (24.12: пустые поля беты сбивали)
     const noWarm = txt(renderToString(<LifetimeRows s={{ idleTimeoutMs: 0 }} readOnly={false} onChange={() => undefined} />));
-    expect(noWarm).toContain('хост не сообщает');
-    expect((noWarm.match(/aria-disabled="true"/g) ?? []).length).toBe(1);
+    expect(noWarm).not.toContain('При нехватке памяти');
+    expect(noWarm).not.toContain('Свободной памяти меньше');
+    expect(noWarm).not.toContain('Не трогать тяжелее');
+    expect(noWarm).toContain('data-idle="0"');
   });
 });
 

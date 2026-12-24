@@ -55,6 +55,17 @@ describe('кадр от пульта (parsePultFrame)', () => {
     expect(parsePultFrame({ id: 6, type: 'perimeter:unforward' })?.reply?.ok).toBe(false);
     expect(parsePultFrame({ id: 7, type: 'perimeter:forward', port: 3000.5 })?.reply?.ok).toBe(false);
   });
+  it('интерфейс приложения (24.12): ui.get — без полей; ui.set — ui «old» | «new» (иначе отказ с id); app.settings — tab необязателен, строка до TAB_MAX', () => {
+    expect(parsePultFrame({ id: 1, type: 'perimeter:ui.get' })).toEqual({ frame: { id: 1, type: 'perimeter:ui.get' } });
+    expect(parsePultFrame({ id: 2, type: 'perimeter:ui.set', ui: 'old' })).toEqual({ frame: { id: 2, type: 'perimeter:ui.set', ui: 'old' } });
+    expect(parsePultFrame({ id: 3, type: 'perimeter:ui.set', ui: 'new' })).toEqual({ frame: { id: 3, type: 'perimeter:ui.set', ui: 'new' } });
+    expect(parsePultFrame({ id: 4, type: 'perimeter:ui.set', ui: 'glass' })).toEqual({ frame: null, reply: { id: 4, type: 'perimeter:ui.set', ok: false, reason: 'error', message: 'интерфейс — строка «old» или «new»' } });
+    expect(parsePultFrame({ id: 5, type: 'perimeter:ui.set' })?.reply?.ok).toBe(false);
+    expect(parsePultFrame({ id: 6, type: 'perimeter:app.settings' })).toEqual({ frame: { id: 6, type: 'perimeter:app.settings', tab: undefined } });
+    expect(parsePultFrame({ id: 7, type: 'perimeter:app.settings', tab: 'servers' })).toEqual({ frame: { id: 7, type: 'perimeter:app.settings', tab: 'servers' } });
+    expect(parsePultFrame({ id: 8, type: 'perimeter:app.settings', tab: 5 })).toMatchObject({ reply: { id: 8, ok: false } });
+    expect(parsePultFrame({ id: 9, type: 'perimeter:app.settings', tab: 'x'.repeat(41) })?.reply?.message).toBe('раздел настроек — строка до 40 знаков');
+  });
 });
 
 describe('ответы моста над IPC (createPultBridge)', () => {
@@ -108,6 +119,34 @@ describe('ответы моста над IPC (createPultBridge)', () => {
     expect(await b.handle({ id: 2, type: 'perimeter:unforward', port: 4000 })).toEqual({ id: 2, type: 'perimeter:unforward', ok: true, removed: false });
     expect(await b.handle({ id: 3, type: 'perimeter:forwards' })).toEqual({ id: 3, type: 'perimeter:forwards', ok: true, forwards: [fwd('c-v2', 3000, 3000)] });
     expect(forwardsOf(undefined, 'c-v2')).toEqual([]);
+  });
+
+  it('интерфейс приложения (24.12): ui.get → switchable + ui (или без ui у v2) и подсказка первого включения один раз; ui.set → host.setUi; app.settings → host.openSettings(tab); без host — «только в приложении»; обе стороны (local тоже)', async () => {
+    const calls: string[] = [];
+    let ui: 'old' | 'new' | null = 'new';
+    let pending: string | null = 'Новый интерфейс включён';
+    const host = { setUi: vi.fn(async (u: 'old' | 'new') => { calls.push(`set:${u}`); ui = u; }), ui: () => ui, openSettings: vi.fn((tab?: string) => { calls.push(`open:${tab ?? 'general'}`); }) };
+    // «этот компьютер» с новым интерфейсом: bridge=local — интерфейс всё равно спрашивают окно, не среду
+    const local = createPultBridge({ connId: 'local', local: true, ipc: {}, host, toast: () => { const t = pending; pending = null; return t; } });
+    expect(await local.handle({ id: 1, type: 'perimeter:ui.get' })).toEqual({ id: 1, type: 'perimeter:ui.get', ok: true, switchable: true, ui: 'new', toast: 'Новый интерфейс включён' });
+    // подсказка — один раз: второй ui.get без неё
+    expect(await local.handle({ id: 2, type: 'perimeter:ui.get' })).toEqual({ id: 2, type: 'perimeter:ui.get', ok: true, switchable: true, ui: 'new' });
+    expect(await local.handle({ id: 3, type: 'perimeter:ui.set', ui: 'old' })).toEqual({ id: 3, type: 'perimeter:ui.set', ok: true, ui: 'old' });
+    expect(host.setUi).toHaveBeenCalledWith('old');
+    // на «старом» подсказки не бывает
+    expect(await local.handle({ id: 4, type: 'perimeter:ui.get' })).toEqual({ id: 4, type: 'perimeter:ui.get', ok: true, switchable: true, ui: 'old' });
+    await local.handle({ id: 5, type: 'perimeter:app.settings', tab: 'servers' });
+    await local.handle({ id: 6, type: 'perimeter:app.settings' });
+    expect(calls).toEqual(['set:old', 'open:servers', 'open:general']);
+    // Perimeter v2: переключать нечего — switchable:false без ui; ui.set — отказ словами
+    const v2 = createPultBridge({ connId: 'c-v2', local: false, ipc: { forwardPort: vi.fn() }, host: { ...host, ui: () => null } });
+    expect(await v2.handle({ id: 7, type: 'perimeter:ui.get' })).toEqual({ id: 7, type: 'perimeter:ui.get', ok: true, switchable: false });
+    expect(await v2.handle({ id: 8, type: 'perimeter:ui.set', ui: 'old' })).toMatchObject({ id: 8, ok: false, message: 'у этой среды нечего переключать — пульт и есть интерфейс' });
+    // без host (мост только для проброса — старый вызов) — отказ словами; host бросил — тоже словами
+    const noHost = createPultBridge({ connId: 'local', local: true, ipc: {} });
+    for (const f of [{ id: 9, type: 'perimeter:ui.get' as const }, { id: 10, type: 'perimeter:ui.set' as const, ui: 'new' as const }, { id: 11, type: 'perimeter:app.settings' as const }]) expect(await noHost.handle(f)).toMatchObject({ id: f.id, ok: false, message: 'настройки приложения — только в приложении' });
+    const broken = createPultBridge({ connId: 'local', local: true, ipc: {}, host: { ...host, setUi: () => { throw new Error("Error invoking remote method 'x': Error: хаб не поднялся"); } } });
+    expect(await broken.handle({ id: 12, type: 'perimeter:ui.set', ui: 'old' })).toEqual({ id: 12, type: 'perimeter:ui.set', ok: false, reason: 'error', message: 'хаб не поднялся' });
   });
 });
 

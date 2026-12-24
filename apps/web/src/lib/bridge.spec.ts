@@ -1,7 +1,9 @@
 // Мост к окну приложения (Э3-4): разбор ответов, handshake-кадр (источник — не сам пульт, порт обязателен), клиент
 // над портом — запрос-ответ по id, таймаут, чужой id, события списка пробросов, закрытие; bridgeCall — вне моста null.
+// Интерфейс приложения (24.12): ui.get / ui.set / app.settings — обе стороны моста (appCall), ответ ui.get несёт выбор и
+// подсказку первого включения — стор + тост (раньше подписчика — догоняется), пульт спрашивает окно сам после handshake.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRIDGE_TIMEOUT_MS, HANDSHAKE, HANDSHAKE_WAIT_MS, NOTIFY_MAX, bridgeCall, bridgeInfo, createBridgeClient, inAppWindow, installBridge, isHandshake, notifyBridge, parseReply, setBridgePort, waitForBridge } from './bridge';
+import { BRIDGE_TIMEOUT_MS, HANDSHAKE, HANDSHAKE_WAIT_MS, NOTIFY_MAX, appCall, appUi, applyAppUi, bridgeCall, bridgeInfo, createBridgeClient, inAppWindow, installBridge, isHandshake, notifyBridge, parseReply, resetAppUi, setBridgePort, subscribeAppToast, subscribeAppUi, waitForBridge } from './bridge';
 import type { PortLike } from './bridge';
 
 /** Порт-подставка: postMessage пишет в sent, ответ окно шлёт через deliver(). */
@@ -11,8 +13,8 @@ function fakePort(): PortLike & { sent: unknown[]; deliver: (data: unknown) => v
 }
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
-beforeEach(() => { setBridgePort(null); });
-afterEach(() => { setBridgePort(null); vi.useRealTimers(); vi.unstubAllGlobals(); });
+beforeEach(() => { setBridgePort(null); resetAppUi(); });
+afterEach(() => { setBridgePort(null); resetAppUi(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('разбор кадров моста', () => {
   it('parseReply: id (число или null) + известный тип + логический ok; forwards — только целые записи; чужое — null', () => {
@@ -29,6 +31,12 @@ describe('разбор кадров моста', () => {
     // уведомление (Э3-7c): ответ окна того же типа
     expect(parseReply({ id: 5, type: 'perimeter:notify', ok: true })).toEqual({ id: 5, type: 'perimeter:notify', ok: true });
     expect(parseReply({ id: 6, type: 'perimeter:notify', ok: false, reason: 'error', message: 'заголовок уведомления — строка до 200 знаков' })).toMatchObject({ type: 'perimeter:notify', ok: false });
+    // интерфейс приложения (24.12): ui — только old | new, switchable — логический, toast — непустая строка
+    expect(parseReply({ id: 7, type: 'perimeter:ui.get', ok: true, switchable: true, ui: 'new', toast: 'подсказка' })).toEqual({ id: 7, type: 'perimeter:ui.get', ok: true, switchable: true, ui: 'new', toast: 'подсказка' });
+    expect(parseReply({ id: 8, type: 'perimeter:ui.get', ok: true, switchable: false, ui: 'glass', toast: '' })).toEqual({ id: 8, type: 'perimeter:ui.get', ok: true, switchable: false });
+    expect(parseReply({ id: 9, type: 'perimeter:ui.set', ok: true, ui: 'old' })).toEqual({ id: 9, type: 'perimeter:ui.set', ok: true, ui: 'old' });
+    expect(parseReply({ id: 10, type: 'perimeter:app.settings', ok: true })).toEqual({ id: 10, type: 'perimeter:app.settings', ok: true });
+    expect(parseReply({ id: 11, type: 'perimeter:ui.set', ok: false, reason: 'error', message: 'хаб не поднялся' })).toMatchObject({ ok: false, message: 'хаб не поднялся' });
   });
 
   it('isHandshake: кадр { type: perimeter:bridge:port } с портом и не от самого себя; собственный postMessage, без порта, чужой тип — null', () => {
@@ -196,5 +204,78 @@ describe('bridgeCall страницы', () => {
     const p2 = c2.call('perimeter:forwards');
     port2.deliver({ id: 1, type: 'perimeter:forwards', ok: true, forwards: [{ connId: 'other', remotePort: 1, localPort: 1, url: 'u' }, { connId: 'c-v2', remotePort: 2, localPort: 2, url: 'u' }] });
     expect((await p2).forwards).toEqual([{ connId: 'c-v2', remotePort: 2, localPort: 2, url: 'u' }]);
+  });
+});
+
+describe('интерфейс приложения через мост (24.12: переключалка в «Общих» пульта)', () => {
+  const stubLocation = (search: string): void => { vi.stubGlobal('location', { search, host: '127.0.0.1:5174', origin: 'http://127.0.0.1:5174', href: `http://127.0.0.1:5174/${search}`, protocol: 'http:', pathname: '/' }); };
+
+  it('installBridge: после handshake пульт сам спрашивает окно (ui.get); ответ — выбор в стор (подписчики), подсказка — тостом; ответ раньше подписчика — догоняется', async () => {
+    stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8793&bridge=local&conn=local');
+    const listeners: Array<(e: { source: unknown; data: unknown; ports?: unknown }) => void> = [];
+    installBridge({ addEventListener: (t, l) => { if (t === 'message') listeners.push(l); } }, { name: 'self' });
+    const port = fakePort();
+    listeners[0]!({ source: {}, data: { type: HANDSHAKE, conn: 'local', local: true }, ports: [port] });
+    await tick();
+    // пульт спросил окно о интерфейсе сам — без подписчиков и страницы «Общие»
+    expect(port.sent).toEqual([{ id: 1, type: 'perimeter:ui.get' }]);
+    expect(appUi()).toBeNull();
+    // окно ответило: выбор «новый» и подсказка первого включения; подписчика тоста ещё нет — ждёт его
+    port.deliver({ id: 1, type: 'perimeter:ui.get', ok: true, switchable: true, ui: 'new', toast: 'Новый интерфейс включён' });
+    await tick();
+    expect(appUi()).toBe('new');
+    const toasts: string[] = [];
+    const off = subscribeAppToast((t) => toasts.push(t));
+    await tick();
+    expect(toasts).toEqual(['Новый интерфейс включён']); // догнал
+    // дальше — сразу; отписка — больше не зовёт
+    applyAppUi({ toast: 'ещё' });
+    expect(toasts).toEqual(['Новый интерфейс включён', 'ещё']);
+    off();
+    applyAppUi({ toast: 'третье' });
+    expect(toasts).toHaveLength(2);
+    // подписка на выбор интерфейса
+    const seen: Array<string | null> = [];
+    const offUi = subscribeAppUi(() => seen.push(appUi()));
+    applyAppUi({ ui: 'old' });
+    applyAppUi({ ui: 'old' }); // то же — без события
+    expect(seen).toEqual(['old']);
+    expect(appUi()).toBe('old');
+    offUi();
+    applyAppUi({ ui: 'new' });
+    expect(seen).toEqual(['old']);
+    // без ui (v2: switchable false) — стор не меняется
+    resetAppUi();
+    applyAppUi({ toast: 'x' });
+    expect(appUi()).toBeNull();
+  });
+
+  it('appCall: обе стороны моста (bridge=1 и bridge=local) — ui.set с ui, app.settings с tab и без; ответ по id; вне окна — null; без порта — no-bridge', async () => {
+    stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8793&bridge=local&conn=local');
+    const port = fakePort();
+    setBridgePort(port, 'local');
+    const p = appCall('perimeter:ui.set', { ui: 'old' });
+    expect(port.sent).toEqual([{ id: 1, type: 'perimeter:ui.set', ui: 'old' }]);
+    port.deliver({ id: 1, type: 'perimeter:ui.set', ok: true, ui: 'old' });
+    await expect(p).resolves.toEqual({ id: 1, type: 'perimeter:ui.set', ok: true, ui: 'old' });
+    const s = appCall('perimeter:app.settings', { tab: 'servers' });
+    expect(port.sent[1]).toEqual({ id: 2, type: 'perimeter:app.settings', tab: 'servers' });
+    port.deliver({ id: 2, type: 'perimeter:app.settings', ok: false, reason: 'error', message: 'настройки приложения — только в приложении' });
+    await expect(s).resolves.toMatchObject({ ok: false, message: 'настройки приложения — только в приложении' });
+    const g = appCall('perimeter:ui.get', {});
+    expect(port.sent[2]).toEqual({ id: 3, type: 'perimeter:ui.get' });
+    port.deliver({ id: 3, type: 'perimeter:ui.get', ok: true, switchable: false });
+    await expect(g).resolves.toEqual({ id: 3, type: 'perimeter:ui.get', ok: true, switchable: false });
+    // bridgeCall (пробросы) для bridge=local по-прежнему null, appCall — работает
+    setBridgePort(null);
+    expect(await bridgeCall('perimeter:ui.set', { port: 1 })).toBeNull();
+    // сервер (bridge=1): то же
+    stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8801&bridge=1&conn=c-v2');
+    const none = appCall('perimeter:ui.set', { ui: 'new' }, 1000, 20);
+    await expect(none).resolves.toMatchObject({ type: 'perimeter:ui.set', ok: false, reason: 'no-bridge' });
+    // телефон, стенд — моста не обещали: null
+    stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8792');
+    expect(await appCall('perimeter:ui.set', { ui: 'old' })).toBeNull();
+    expect(inAppWindow()).toBe(false);
   });
 });

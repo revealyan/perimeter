@@ -9,6 +9,7 @@ import { DEFAULT_NOTIFY_PREFS, type NotifyPrefs } from '../lib/notify';
 import { parseTargets, parseView, viewParams, type TransferTarget, type View } from '../lib/url';
 import { useNotifier, type NotifierHost } from './useNotifier';
 import { usePrefs, type Prefs } from '../lib/theme';
+import { subscribeAppToast } from '../lib/bridge';
 import { liveUrlParams, parsePick, serverLabel } from '../lib/liveUi';
 import { dirName } from '../lib/panels';
 import { permissionTurn, turn, youItem, type Beat } from '../lib/scripted';
@@ -415,6 +416,8 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
   }, [state.view, patchFeed, runTurn, live, patch]);
 
   const showToast = useCallback((text: string, undoLabel?: string, extra?: Pick<Toast, 'open' | 'icon'>) => patch(() => ({ toast: { id: Date.now(), text, undoLabel, ...extra } })), [patch]);
+  // подсказка от окна приложения (первое включение нового интерфейса, 24.12) — тостом внутри пульта, а не уведомлением старого
+  useEffect(() => subscribeAppToast((text) => patch(() => ({ toast: { id: Date.now(), text } }))), [patch]);
 
   // уведомления (Э3-7c): сигналы источника → тост (всегда) и уведомление ОС (окно по мосту или браузер) — правила
   // lib/notify.ts; хук читает настройки, открытую сессию и фокус на момент сигнала через ref

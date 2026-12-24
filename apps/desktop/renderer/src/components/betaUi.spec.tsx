@@ -1,10 +1,12 @@
 // Общий переключатель «Интерфейс: старый | новый» (владелец 24.12: «а почему интерфейс выбирается исходя из сервера,
 // че-т не понимаю») — один на всё приложение в «Настройки → Общие»; сервер беты и «этот компьютер» с «новым» (Н2, 22.12):
-// пульт v2 в рабочей области на хабе-адаптере (адрес — из вида BetaHub, статус хаба в шапке, «Запустить» — хаб-адаптеру, а
-// «этому компьютеру» без supervisor'а — он и хаб). Настройки: «Этот компьютер: бета | Perimeter v2» (пикера интерфейса на
-// странице сервера больше нет), транспорт локальной беты под новым интерфейсом — только «порт», сервер «без портов» под
-// общим «новым» — остаётся в старом (пометка на странице, строка в сайдбаре с кнопкой в настройки). Подсказка при первом
-// включении — уведомлением один раз. Рендер в строку (эффекты не выполняются — webview без is-ready, как в первый кадр).
+// пульт v2 в рабочей области на хабе-адаптере (адрес — из вида BetaHub; шапка тихая — пока всё хорошо, ни адреса, ни статуса;
+// «запускается / упал / не запущен» — уведомление под шапкой с «Запустить»; «этому компьютеру» без supervisor'а — он и хаб).
+// Настройки: «Этот компьютер: бета | Perimeter v2» (пикера интерфейса на странице сервера больше нет), транспорт локальной
+// беты под новым интерфейсом — только «порт», сервер «без портов» под общим «новым» — остаётся в старом (пометка на странице,
+// строка в сайдбаре с кнопкой в настройки). Переключение на «новый» сразу открывает пульт, подсказка первого включения —
+// тостом внутри пульта (очередь в connections, забирает мост). Рендер в строку (эффекты не выполняются — webview без is-ready,
+// меню «…» закрыто — как в первый кадр).
 import { renderToString } from 'react-dom/server';
 import type { ReactNode } from 'react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -29,8 +31,8 @@ const noop = { onSelectEnv: () => undefined, onSettings: () => undefined, onGene
 const resetUi = (): void => { mem.delete('perimeter:beta-ui'); mem.delete('perimeter:beta-ui-hint'); mem.delete('perimeter:local-transport'); mem.delete('perimeter:local-transport-saved'); };
 
 describe('пульт v2 для сервера беты с «новым интерфейсом»', () => {
-  it('хаб запущен: webview на хабе-адаптере (live — хаб, не туннель; server — хост; мост — bridge=1&conn=<id>), шапка «Новый интерфейс · запущен», вариант селектора «· новый UI»', async () => {
-    const { V2Console, betaNewUi, consoleWsUrl } = await import('./V2Console');
+  it('хаб запущен: webview на хабе-адаптере (live — хаб, не туннель; server — хост; мост — bridge=1&conn=<id>), шапка тихая: селектор без «· новый UI», ни адреса, ни состояния, ни уведомления; меню «…» — в источнике', async () => {
+    const { V2Console, betaNewUi, consoleWsUrl, optionLabel } = await import('./V2Console');
     const conn = { ...xxl, ui: 'new' as const, hub: hubUp };
     expect(betaNewUi(conn)).toBe(true);
     expect(consoleWsUrl(conn)).toBe('ws://127.0.0.1:8793');
@@ -39,9 +41,23 @@ describe('пульт v2 для сервера беты с «новым инте�
     expect(out).toContain(`src="${src.replace(/&/g, '&amp;')}"`);
     expect(out).toContain('partition="persist:v2-c-xxl"');
     expect(out).toContain('allowpopups=""');
-    expect(out).toContain('Новый интерфейс · <!-- -->запущен · ws://127.0.0.1:8793');
+    // шапка продуктовой (владелец 24.12: «сверху залупа дебажная какая-то»): пока всё хорошо — ни адреса хаба, ни статуса, ни уведомления
+    expect(out).toContain('<header class="v2bar">');
+    expect(out).toContain('<select class="v2bar-env"');
+    expect(out).not.toContain('v2notice');
+    expect(out).not.toContain('ws://127.0.0.1:8793');
+    expect(out).not.toContain('Новый интерфейс ·');
     expect(out).not.toContain('ssh');
-    expect(out).toContain('<option value="c-xxl" selected="">xxl · новый UI</option>');
+    expect(out).toContain('<option value="c-xxl" selected="">xxl</option>');
+    expect(optionLabel({ ...xxl, ui: 'old', uiBlocked: true } as never)).toBe('xxl · старый интерфейс');
+    expect(optionLabel({ ...xxl, ui: 'new' } as never)).toBe('xxl');
+    // меню «…»: кнопка в разметке, пункты — по клику (в строку рендерятся закрытыми — сверяем источник)
+    expect(out).toContain('aria-label="Меню пульта" aria-haspopup="menu" aria-expanded="false"');
+    expect(out).not.toContain('role="menuitem"');
+    const srcText = readText(new URL('./V2Console.tsx', import.meta.url));
+    for (const item of ['Настройки приложения…', 'Старый интерфейс', 'Открыть в браузере', 'Перезагрузить пульт', 'Настройки сервера…']) expect(srcText).toContain(item);
+    expect(srcText).toContain("{betaNew && <button type=\"button\" role=\"menuitem\" onClick={() => { pop.setOpen(false); oldUi(); }}>");
+    expect(srcText).toContain("try { connections.setBetaUi('old'); } catch");
     expect(out).toContain('Открываю пульт');
     expect(out).not.toContain('Запустить');
     // старый интерфейс — та же запись без ui: адрес туннеля, клиент беты (V2Console её не показывает)
@@ -49,74 +65,100 @@ describe('пульт v2 для сервера беты с «новым инте�
     expect(consoleWsUrl(xxl)).toBe('ws://127.0.0.1:8801');
   });
 
-  it('хаб не запущен / запускается / упал / отказ словами: без webview — статус хаба-адаптера, «Запустить» — ему; адрес показываем, когда известен', async () => {
+  it('хаб не запущен / запускается / упал / отказ словами: без webview — компактное уведомление под шапкой с кнопкой («Запустить» — ему), сырой статус — подсказкой, без «хаб-адаптера» и адреса', async () => {
     const { V2Console } = await import('./V2Console');
     const base = { ...xxl, ui: 'new' as const };
     const down = withIpc(bridge, () => html(<V2Console conn={{ ...base, hub: { ...hubUp, status: 'не запущен', wsUrl: null } } as never} envs={[xxl as never]} {...noop} />));
     expect(down).not.toContain('<webview');
-    expect(down).toContain('Новый интерфейс · <!-- -->не запущен');
-    expect(down).toContain('Хаб-адаптер для «xxl» не запущен — пульт откроется здесь, когда запустится.');
-    expect(down).toMatch(/<button class="btn primary">Запустить<\/button>/);
+    expect(down).toContain('<div class="v2notice warn" role="status" data-tip="не запущен">');
+    expect(down).toContain('Пульт не запущен.');
+    expect(down).toContain('<h2>Пульт не запущен</h2>');
+    expect(down).toMatch(/<button type="button" class="btn sm primary">Запустить<\/button>/); // уведомление
+    expect(down).toMatch(/<button class="btn primary">Запустить<\/button>/); // заглушка
+    expect(down).not.toContain('Хаб-адаптер');
+    expect(down).not.toContain('<p class="dim mono">');
     const refused = withIpc(bridge, () => html(<V2Console conn={{ ...base, hub: { ...hubUp, status: 'не запущен: нет свободного порта для хаба беты в 8793–8799', wsUrl: null } } as never} envs={[xxl as never]} {...noop} />));
-    expect(refused).toContain('Новый интерфейс · <!-- -->не запущен: нет свободного порта для хаба беты в 8793–8799');
+    expect(refused).toContain('data-tip="не запущен: нет свободного порта для хаба беты в 8793–8799"');
+    expect(refused).toContain('Пульт не запущен.');
     expect(refused).toMatch(/<button class="btn primary">Запустить<\/button>/);
     const starting = withIpc(bridge, () => html(<V2Console conn={{ ...base, hub: { ...hubUp, status: 'запускается…' } } as never} envs={[xxl as never]} {...noop} />));
-    expect(starting).not.toContain('<webview');
-    expect(starting).toContain('Хаб-адаптер для «xxl» запускается — пульт откроется здесь сам.');
-    expect(starting).toContain('<p class="dim mono">ws://127.0.0.1:8793</p>');
+    expect(starting).not.toContain('<webview'); // пульт открывается только при «запущен» — иначе его первая попытка соединения пропадёт
+    expect(starting).toContain('<div class="v2notice info" role="status" data-tip="запускается…">');
+    expect(starting).toContain('Пульт запускается — откроется здесь сам.');
+    expect(starting).toContain('<h2>Пульт запускается…</h2>');
+    expect(starting).not.toContain('ws://127.0.0.1:8793');
     expect(starting).not.toContain('Запустить'); // серверу supervisor не нужен — ждём хаб
     const crashed = withIpc(bridge, () => html(<V2Console conn={{ ...base, hub: { ...hubUp, status: 'упал (код 1): Error: boom' } } as never} envs={[xxl as never]} {...noop} />));
-    expect(crashed).toContain('Новый интерфейс · <!-- -->упал (код 1): Error: boom');
-    expect(crashed).toContain('Хаб-адаптер упал — перезапускаю сам');
+    expect(crashed).toContain('data-tip="упал (код 1): Error: boom"');
+    expect(crashed).toContain('Пульт упал — перезапускаю сам');
+    expect(crashed).toContain('<h2>Пульт перезапускается…</h2>');
     expect(crashed).toMatch(/<button class="btn primary">Запустить<\/button>/);
     // без моста (стенд): заглушка
     const noIpc = html(<V2Console conn={{ ...base, hub: hubUp } as never} envs={[xxl as never]} {...noop} />);
     expect(noIpc).toContain('<h2>Новый интерфейс</h2>');
     expect(noIpc).not.toContain('<webview');
-    // без моста к хабу «Запустить» нет (старый preload): статус есть, кнопки нет
+    expect(noIpc).not.toContain('v2notice');
+    // без моста к хабу «Запустить» нет (старый preload): уведомление есть, кнопки нет
     const oldBridge = withIpc({ startV2Local: async () => hubUp }, () => html(<V2Console conn={{ ...base, hub: { ...hubUp, status: 'не запущен', wsUrl: null } } as never} envs={[xxl as never]} {...noop} />));
-    expect(oldBridge).toContain('Новый интерфейс · <!-- -->не запущен');
+    expect(oldBridge).toContain('data-tip="не запущен"');
     expect(oldBridge).not.toContain('Запустить');
   });
 
-  it('«этот компьютер» с новым интерфейсом: live — хаб-адаптер, bridge=local&conn=local, server — имя записи; не запущен — «Запустить»', async () => {
+  it('«этот компьютер» с новым интерфейсом: live — хаб-адаптер, bridge=local&conn=local, server — имя записи, селектор без суффикса; не запущен — «Запустить»', async () => {
     const { V2Console } = await import('./V2Console');
     const conn = { ...local, ui: 'new' as const, hub: hubUp };
     const out = withIpc(bridge, () => html(<V2Console conn={conn as never} envs={[xxl as never, conn as never]} {...noop} />));
     const src = `app://perimeter/index.html?live=${encodeURIComponent('ws://127.0.0.1:8793')}&server=${encodeURIComponent('Этот компьютер')}&bridge=local&conn=local&env=${encodeURIComponent('Этот компьютер')}`;
     expect(out).toContain(`src="${src.replace(/&/g, '&amp;')}"`);
     expect(out).toContain('partition="persist:v2-local"');
-    expect(out).toContain('Новый интерфейс · <!-- -->запущен · ws://127.0.0.1:8793');
-    expect(out).toContain('<option value="local" selected="">Этот компьютер · новый UI</option>');
-    expect(out).toContain('Настройки этого компьютера: бета / v2');
+    expect(out).not.toContain('v2notice');
+    expect(out).not.toContain('ws://127.0.0.1:8793');
+    expect(out).toContain('<option value="local" selected="">Этот компьютер</option>');
+    // меню: сервер «в шапке» — пункт «Настройки этого компьютера…» (страница локальной среды старого окна)
+    expect(readText(new URL('./V2Console.tsx', import.meta.url))).toContain("{local ? 'Настройки этого компьютера…' : 'Настройки сервера…'}");
     expect(out).not.toContain('Запустить'); // supervisor запущен — кнопке нечего делать
     const down = withIpc(bridge, () => html(<V2Console conn={{ ...conn, hub: { ...hubUp, status: 'не запущен: локальной бете с новым интерфейсом нужен транспорт «порт»', wsUrl: null } } as never} envs={[conn as never]} {...noop} />));
     expect(down).not.toContain('<webview');
-    expect(down).toContain('Новый интерфейс · <!-- -->не запущен: локальной бете с новым интерфейсом нужен транспорт «порт»');
+    expect(down).toContain('data-tip="не запущен: локальной бете с новым интерфейсом нужен транспорт «порт»"');
+    expect(down).toContain('Пульт не запущен.');
     expect(down).toMatch(/<button class="btn primary">Запустить<\/button>/);
   });
 
-  it('«этот компьютер» с новым интерфейсом без запущенного supervisor (первое впечатление, 24.12): шапка «запускается…» и «Запустить» — поднимет supervisor («порт») и хаб; кнопка и в шапке, и в заглушке; хаб уже запущен, а supervisor нет — пульт открыт и кнопка в шапке', async () => {
+  it('«этот компьютер» с новым интерфейсом без запущенного supervisor (первое впечатление, 24.12): уведомление под шапкой и «Запустить» — поднимет supervisor («порт») и хаб; кнопка и в уведомлении, и в заглушке; хаб уже запущен, а supervisor нет — пульт открыт и кнопка в уведомлении', async () => {
     const { V2Console } = await import('./V2Console');
     const base = { ...local, ui: 'new' as const };
-    // supervisor не запущен, хаб «запускается…»: без webview, слова про supervisor, кнопка дважды (шапка + заглушка)
+    // supervisor не запущен, хаб «запускается…»: без webview, слова про supervisor (он важнее статуса хаба), кнопка дважды (уведомление + заглушка)
     const noSup = withIpc(bridge, () => html(<V2Console conn={{ ...base, status: 'не запущен', hub: { ...hubUp, status: 'запускается…' } } as never} envs={[base as never]} {...noop} />));
     expect(noSup).not.toContain('<webview');
-    expect(noSup).toContain('Новый интерфейс · <!-- -->запускается…');
-    expect(noSup).toContain('Supervisor беты на этом компьютере не запущен — новому интерфейсу нужен он и транспорт «порт». «Запустить» поднимет его и хаб-адаптер.');
-    expect(noSup.match(/<button[^>]*>Запустить<\/button>/g)?.length).toBe(2); // шапка + заглушка
-    expect(noSup).toContain('<button class="btn sm primary">Запустить</button>');
-    // упал — статус supervisor'а в скобках
+    expect(noSup).toContain('<div class="v2notice warn" role="status" data-tip="не запущен">');
+    expect(noSup).toContain('Supervisor на этом компьютере не запущен — «Запустить» поднимет его и пульт.');
+    expect(noSup.match(/<button[^>]*>Запустить<\/button>/g)?.length).toBe(2); // уведомление + заглушка
+    expect(noSup).toContain('<button type="button" class="btn sm primary">Запустить</button>');
+    expect(noSup).toContain('<h2>Пульт не запущен</h2>');
+    expect(noSup).toContain('Новому интерфейсу нужен supervisor этого компьютера');
+    // упал — статус supervisor'а подсказкой на уведомлении
     const crashed = withIpc(bridge, () => html(<V2Console conn={{ ...base, status: 'упал (код 1): boom', hub: { ...hubUp, status: 'не запущен', wsUrl: null } } as never} envs={[base as never]} {...noop} />));
-    expect(crashed).toContain('Supervisor беты на этом компьютере не запущен (упал (код 1): boom)');
-    // хаб запущен, supervisor нет: пульт открывается (ждёт бету), кнопка — в шапке
+    expect(crashed).toContain('data-tip="упал (код 1): boom"');
+    expect(crashed).toContain('Supervisor на этом компьютере не запущен — «Запустить» поднимет его и пульт.');
+    // хаб запущен, supervisor нет: пульт открывается (ждёт бету), кнопка — в уведомлении под шапкой
     const hubOnly = withIpc(bridge, () => html(<V2Console conn={{ ...base, status: 'не запущен', hub: hubUp } as never} envs={[base as never]} {...noop} />));
     expect(hubOnly).toContain('<webview');
-    expect(hubOnly).toContain('<button class="btn sm primary">Запустить</button>');
+    expect(hubOnly).toContain('<div class="v2notice warn" role="status" data-tip="не запущен">');
+    expect(hubOnly).toContain('<button type="button" class="btn sm primary">Запустить</button>');
     expect(hubOnly.match(/<button[^>]*>Запустить<\/button>/g)?.length).toBe(1);
-    // supervisor ставится/стартует — не «не запущен»: кнопки нет, ждём
+    // supervisor ставится/стартует — не «не запущен»: уведомления и кнопки нет, ждём
     const busy = withIpc(bridge, () => html(<V2Console conn={{ ...base, status: 'запускается…', hub: { ...hubUp, status: 'запускается…' } } as never} envs={[base as never]} {...noop} />));
     expect(busy).not.toContain('Запустить');
+    expect(busy).not.toContain('v2notice warn');
+    // сервер v2 без связи (туннель не подключён) — уведомление с «Повторить» (transportOpen); без transportOpen в мосте — без кнопки
+    const { V2Console: VC } = await import('./V2Console');
+    const off = withIpc({ openExternal: async () => true, transportOpen: async () => ({ ok: true }) }, () => html(<VC conn={{ ...xxl, product: 'v2', ui: undefined, status: 'нет связи: ssh: timeout' } as never} envs={[xxl as never]} {...noop} />));
+    expect(off).toContain('<div class="v2notice warn" role="status">');
+    expect(off).toContain('Нет связи с сервером — нет связи: ssh: timeout.');
+    expect(off).toContain('<button type="button" class="btn sm primary">Повторить</button>');
+    const offNoIpc = withIpc({ openExternal: async () => true }, () => html(<VC conn={{ ...xxl, product: 'v2', status: 'подключаюсь…' } as never} envs={[xxl as never]} {...noop} />));
+    expect(offNoIpc).toContain('Нет связи с сервером — подключаюсь…');
+    expect(offNoIpc).not.toContain('Повторить');
     // клик «Запустить»: supervisor с «порт», затем хаб — как в источнике
     const src = readText(new URL('./V2Console.tsx', import.meta.url));
     expect(src).toContain("if (supDown) await ipcM?.startLocalSupervisor?.('tcp').catch(() => undefined);");
@@ -160,26 +202,41 @@ describe('общий переключатель «Интерфейс: стары
     mem.delete('perimeter:beta-ui');
     const src = readText(new URL('./settings/GeneralSettings.tsx', import.meta.url));
     expect(src).toContain('connections.setBetaUi(ui);');
-    expect(src).toContain('<BetaUiSwitch />');
+    expect(src).toContain('<BetaUiSwitch {...(onUiPicked ? { onUiPicked } : {})} />');
   });
 
-  it('подсказка при первом включении нового — уведомление один раз (perimeter:beta-ui-hint): takeBetaUiHint на клике, заголовок — «пульт открывается в рабочей области»; повторно — ничего', async () => {
+  it('подсказка при первом включении нового — тостом внутри пульта (владелец 24.12: «подсказка — тостом внутри нового интерфейса, не уведомлением старого»): очередь в connections (queuePultToast → takePultToast один раз), уведомлений старого окна — нет; переключение сразу открывает пульт (onUiPicked → App.showConsole)', async () => {
     const { BETA_UI_FIRST } = await import('./settings/GeneralSettings');
-    const { takeBetaUiHint } = await import('../connections');
+    const { takeBetaUiHint, queuePultToast, takePultToast } = await import('../connections');
     const { notifications } = await import('../notifications');
     mem.delete('perimeter:beta-ui-hint');
     mem.delete('perimeter:notifications');
-    // обработчик клика (SSR клики не выполняет — тот же путь вручную): первый «новый» — подсказка в журнал
+    notifications.list = [];
+    // обработчик клика (SSR клики не выполняет — тот же путь вручную): первый «новый» — строка в очередь пульту, не в журнал
+    expect(BETA_UI_FIRST).toBe('Новый интерфейс включён — это пульт. Вернуть прежний: Настройки → Общие → Интерфейс');
     expect(takeBetaUiHint()).toBe(true);
-    notifications.push({ level: 'info', kind: 'other', key: 'beta-ui-hint', title: BETA_UI_FIRST, text: 'подсказка' });
-    const saved = JSON.parse(mem.get('perimeter:notifications') ?? '[]') as Array<{ key?: string; title?: string }>;
-    expect(saved.find((x) => x.key === 'beta-ui-hint')?.title).toBe('Пульт — в рабочей области; «открыть пульт →» в сайдбаре');
+    queuePultToast(BETA_UI_FIRST);
+    expect(JSON.parse(mem.get('perimeter:notifications') ?? '[]')).toEqual([]);
+    expect(notifications.list).toEqual([]);
+    // пульт забирает строку один раз
+    expect(takePultToast()).toBe(BETA_UI_FIRST);
+    expect(takePultToast()).toBeNull();
     // второй раз — не показывать
     expect(takeBetaUiHint()).toBe(false);
     expect(mem.get('perimeter:beta-ui-hint')).toBe('on');
     const src = readText(new URL('./settings/GeneralSettings.tsx', import.meta.url));
-    expect(src).toContain("if (ui === 'new' && takeBetaUiHint()) {");
-    expect(src).toContain("notifications.push({ level: 'info', kind: 'other', key: 'beta-ui-hint', title: BETA_UI_FIRST");
+    expect(src).toContain("if (ui === 'new' && takeBetaUiHint()) queuePultToast(BETA_UI_FIRST);");
+    expect(src).toContain('onUiPicked?.(ui);');
+    expect(src).not.toContain("key: 'beta-ui-hint'");
+    expect(src).not.toContain('notifications.push');
+    // окно: «новый» закрывает настройки и открывает среду с новым интерфейсом; «старый» — только настройку
+    const app = readText(new URL('../App.tsx', import.meta.url));
+    expect(app).toContain("onUiPicked={(ui) => { if (ui === 'new') showConsole(); }}");
+    expect(app).toContain('const showConsole = (): void => {\n    closePages();');
+    expect(app).toContain("const first = connections.list.find((c) => c.id === LOCAL && c.enabled && betaNewUi(c)) ?? connections.list.find((c) => c.enabled && betaNewUi(c));");
+    const page = readText(new URL('./settings/SettingsPage.tsx', import.meta.url));
+    expect(page).toContain('onUiPicked?: (ui: BetaUi) => void;');
+    expect(page).toContain('<GeneralSettings composerStyle={composerStyle} onComposerStyle={onComposerStyle} {...(onUiPicked ? { onUiPicked } : {})} />');
     notifications.list = [];
     mem.delete('perimeter:notifications');
     mem.delete('perimeter:beta-ui-hint');

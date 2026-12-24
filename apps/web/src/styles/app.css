@@ -23,6 +23,13 @@ textarea{resize:none}
 @keyframes caret-blink{50%{opacity:0}}
 .feed{overflow-y:auto;overscroll-behavior:contain}
 .srow{width:100%}
+/* список сессий прокручивается (владелец 24.12: «списки сессий не скролятся»): у макета список обрезан с затуханием
+   внизу — в живом приложении с 30 сессиями низ был не виден и колесо ничего не делало. Теперь — тонкая полоса прокрутки,
+   «Настройки» остаётся закреплённой внизу (сайдбар — колонка, список — flex:1) */
+.plist{overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-mask-image:none;mask-image:none;scrollbar-width:thin;scrollbar-color:var(--lineS) transparent;padding-bottom:6px}
+.plist::-webkit-scrollbar{width:6px}
+.plist::-webkit-scrollbar-thumb{background:var(--lineS);border-radius:3px}
+.plist::-webkit-scrollbar-track{background:transparent}
 
 /* --- отправка: пока нечего отправлять — серая, как в макете; с текстом — акцент --- */
 .send.on{background:linear-gradient(180deg,var(--accent-2),var(--btn));box-shadow:0 0 14px var(--glow,rgba(70,170,255,.45));color:var(--accent-ink)}
@@ -298,8 +305,8 @@ html[data-wall="flat"] .win{background:var(--wall)}
 .pproject select{width:min(440px,100%);padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--fg);font-size:13.5px}
 .pproject-path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pproject .lnk{font-size:13px;text-align:left}
-/* живой режим, сессий нет: подсказка в списке переносится, а не обрезается */
-.srow[data-live="no-sessions"]{white-space:normal;height:auto;line-height:1.35;padding-top:8px;padding-bottom:8px}
+/* живой режим, сессий нет (загружаются / нет связи / пусто): подсказка в списке переносится, а не обрезается */
+.srow[data-live^="no-sessions"]{white-space:normal;height:auto;line-height:1.35;padding-top:8px;padding-bottom:8px}
 /* перенос сессий (Э2-7): архивная строка внизу списка — тусклая, «→ куда» вместо модели; строка ленты «переехала из …» — как handoff (.hl) */
 .srow.archived .nm{color:var(--dim)}
 .srow.archived .evm,.prow.archived .evm{color:var(--faint)}

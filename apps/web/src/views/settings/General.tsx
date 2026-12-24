@@ -7,7 +7,11 @@
 // раз в 10 с, пока страница открыта (слоты забираются и греются заново). Пула нет (PERIMETER_POOL_SIZE=0) — строки нет;
 // страницы статуса (ЭП-10) пока нет — здесь.
 // «Сколько живут сессии» (22.12): блок Lifetime (settings/Lifetime.tsx) — простой, N, порог памяти, M; правит admin, телефон — чтение.
-import { useEffect, useState } from 'react';
+// «Приложение» (24.12, владелец: «в настройках нового интерфейса отсутствует в принципе переключалка между интерфейсами»): в окне
+// приложения для беты с «новым» — «Интерфейс: старый | новый» через мост (lib/bridge.ts appCall: perimeter:ui.set → окно зовёт
+// connections.setBetaUi), «Тема и палитра» — ссылкой в «Внешний вид», «Настройки приложения…» — старая страница окна (серверы,
+// аккаунты беты, переезд, обновления) по perimeter:app.settings. Телефон, стенд и v2 (пульт и есть интерфейс) — блока нет.
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Settings } from '../../data/types';
 import type { LiveSource } from '../../data/live';
 import type { PoolStats } from '../../lib/client';
@@ -15,7 +19,7 @@ import type { SysStats } from '../../lib/panels';
 import { serverLabel } from '../../lib/liveUi';
 import { accessLabel, rightsLabel } from '../../lib/access';
 import { browserPermission, permissionText } from '../../lib/notify';
-import { inAppWindow } from '../../lib/bridge';
+import { appCall, appUi, inAppWindow, subscribeAppUi, type UiPref } from '../../lib/bridge';
 import { useConsole } from '../../app/Console';
 import { Icon } from '../../components/Icon';
 import { PageHead, SecHead, Seg, Select, SetRow, Switch } from '../../components/primitives';
@@ -76,6 +80,47 @@ export function NotifyRows() {
   );
 }
 
+/** Интерфейс приложения из моста: null — окно не ответило, телефон/стенд или переключать нечего (v2: пульт и есть интерфейс). */
+export function useAppUi(): UiPref | null {
+  return useSyncExternalStore(subscribeAppUi, appUi, appUi);
+}
+
+/** Подсказка под строкой «Интерфейс»: что меняется и где ещё переключатель. */
+export const APP_UI_HINT = 'новый — этот пульт в окне приложения; старый — прежний вид. Переключатель — и в настройках приложения, «Общие»';
+
+/** «Общие → Приложение»: интерфейс старый | новый через мост; тема и палитра — в «Внешнем виде»; «Настройки приложения…» — страница окна. */
+export function AppRows() {
+  const c = useConsole();
+  const ui = useAppUi();
+  const [err, setErr] = useState('');
+  const fail = (r: { ok: boolean; message?: string } | null): void => setErr(r?.message ?? 'Окно приложения не ответило — попробуйте ещё раз.');
+  const setUi = (v: UiPref): void => {
+    setErr('');
+    void appCall('perimeter:ui.set', { ui: v }).then((r) => { if (!r || !r.ok) fail(r); }, () => fail(null));
+  };
+  const openApp = (): void => {
+    setErr('');
+    void appCall('perimeter:app.settings', {}).then((r) => { if (!r || !r.ok) fail(r); }, () => fail(null));
+  };
+  // только в окне приложения (мост обещан адресом) и когда окно ответило, что этой среде есть что переключать
+  if (ui === null || !inAppWindow()) return null;
+  return (
+    <>
+      <SecHead style={{ marginTop: 4 }}>Приложение</SecHead>
+      <SetRow title="Интерфейс" sub={APP_UI_HINT} data-live="app-ui" data-ui={ui}>
+        <Seg ariaLabel="Интерфейс" options={[['old', 'старый'], ['new', 'новый']]} value={ui} onChange={setUi} />
+      </SetRow>
+      <SetRow title="Тема и палитра" sub="тёмная или светлая, стекло, обои и палитра — в «Внешний вид»">
+        <button type="button" className="btn sm" onClick={() => c.go({ kind: 'settings', section: 'appearance' })}>Внешний вид</button>
+      </SetRow>
+      <SetRow title="Настройки приложения…" sub="серверы и подключения, аккаунты беты, переезд, обновления — страница окна приложения">
+        <button type="button" className="btn sm" onClick={openApp}>Открыть</button>
+      </SetRow>
+      {err && <div role="alert" style={{ padding: '6px 2px 0', fontSize: 13, color: 'var(--err)' }}>{err}</div>}
+    </>
+  );
+}
+
 export function General({ readOnly = false }: { readOnly?: boolean }) {
   const c = useConsole();
   const s = c.settings;
@@ -88,8 +133,10 @@ export function General({ readOnly = false }: { readOnly?: boolean }) {
     return (
       <section className="page" style={{ paddingBottom: 14 }} data-live="general">
         <PageHead title="Общие" sub="Сервер, это устройство и уведомления" />
+        {/* в окне приложения — сначала про само приложение: интерфейс, тема, настройки окна */}
+        <AppRows />
         <SecHead style={{ marginTop: 4 }}>Сервер</SecHead>
-        <SetRow title="Perimeter v2" sub={srv ? `${srv.version} · в работе ${uptimeText(srv.uptimeMs + Math.max(0, Date.now() - srv.at))}` : 'нет данных — соединение устанавливается'}>
+        <SetRow title={srv && !/^(2\.|v2)/.test(srv.version) ? 'Perimeter' : 'Perimeter v2'} sub={srv ? `${srv.version} · в работе ${uptimeText(srv.uptimeMs + Math.max(0, Date.now() - srv.at))}` : 'нет данных — соединение устанавливается'}>
           <span className="st" style={{ color: a.ok ? 'var(--ok)' : undefined }} data-access={live.access}>{a.ok && <Icon n="check" s />}{a.text}</span>
         </SetRow>
         {pool && (
