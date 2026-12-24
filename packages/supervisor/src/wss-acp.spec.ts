@@ -61,6 +61,15 @@ async function connect(port: number): Promise<Client> {
 }
 
 /** Ждать, пока у сессии не накопится n кадров типа. */
+/** Дождаться кадра сессии по условию (например, открытого вызова инструмента). */
+async function untilFrame(c: Client, sid: string, test: (f: Event) => boolean, what: string, ms = 15_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!c.frames.some((f) => isEvent(f) && f.sessionId === sid && test(f))) {
+    if (Date.now() > end) throw new Error(`не дождались: ${what}`);
+    await sleep(15);
+  }
+}
+
 async function until<T extends Event['type']>(c: Client, type: T, sid: string, n = 1, ms = 10_000): Promise<Array<Extract<Event, { type: T }>>> {
   const end = Date.now() + ms;
   while (c.of(type, sid).length < n) {
@@ -228,6 +237,9 @@ describe('первая сессия Gemini через сокет (H2.2)', () => 
     await c.req({ type: 'cmd:message.send', sessionId: sid, text: 'Долго что-то делай' });
     await until(c, 'event:stream.delta', sid, 3);
     expect(s.manager.get(sid)?.state).toBe('working');
+    // вызов инструмента должен быть открыт к моменту прерывания — иначе закрывать нечего и «прервано» не придёт;
+    // под нагрузкой (windows-latest, релизы 0.3.35/0.3.40) interrupt обгонял tool_call
+    await untilFrame(c, sid, (f) => f.type === 'event:message.assistant' && f.block?.type === 'tool_use', 'открытый вызов инструмента');
     const stop = await c.req({ type: 'cmd:interrupt', sessionId: sid });
     expect(stop.ok).toBe(true);
     const result = (await until(c, 'event:turn.result', sid))[0];
