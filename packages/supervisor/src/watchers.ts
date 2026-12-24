@@ -224,7 +224,10 @@ export class ReleaseWatchers {
     const next = { ...w, ...patch, updatedAt: this.now() };
     this.watches.set(w.tag, next);
     if (patch.runId !== undefined && patch.runId !== w.runId) this.persist();
-    this.changed(next);
+    // тот же опрос с тем же результатом («прогона ещё нет») — не событие: иначе каждый опрос шлёт лишний event:watch
+    // (в релизе 0.3.39 под windows-latest тест ждал [queued, success], а пришло [queued, queued, success])
+    const same = next.state === w.state && next.detail === w.detail && next.conclusion === w.conclusion && next.retryAt === w.retryAt && next.runId === w.runId;
+    if (!same) this.changed(next);
   }
 
   private changed(w: Watch): void {
