@@ -1,4 +1,5 @@
-// Сайдбар: разделы, фильтр по средам, сессии по проектам, внизу — настройки. В настройках список сессий
+// Сайдбар: вверху — среда приложения («Этот компьютер ▾»: список сред окна, 25.12 — шапки окна нет, выбор здесь),
+// разделы, фильтр по средам, сессии по проектам, внизу — настройки. В настройках список сессий
 // сменяется разделами настроек (кадры 5, 6, 10–13). Живой режим: группы — по projectId сводок хаба, имена — из
 // списка проектов хаба (cmd:project.list / event:projects); «Без проекта» — последней. Делегирование (ЭП-2):
 // воркер — вложенной строкой под родителем с бейджем аккаунта, в счётчике группы не считается; воркер, ждущий
@@ -7,16 +8,19 @@
 // когда активна дочерняя или активный родитель с немногими детьми; выбор шевроном помнится по id родителя; новые
 // воркеры при свёрнутом растят счётчик, строка помечается «⟳ N»; строка воркера — компактный бейдж «◆ аккаунт» (ромб +
 // акцент; полная формулировка «субагент · аккаунт» — в подсказке, карточке «Ждут тебя» и шапке воркера).
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useRef, useState, type ReactNode } from 'react';
 import type { Nav, SessionRow } from '../data/types';
 import { PROJECTS, timeLabel } from '../data/sessions';
 import { sidebarProjects } from '../lib/projects';
 import { harnessLabel, visibleSections } from '../lib/liveUi';
+import { bridgeInfo } from '../lib/bridge';
+import type { PultEnv } from '../lib/url';
 import { cx } from '../lib/cx';
 import { navOf } from '../lib/url';
 import { archivedSessions, envCounts, loadParentsOpen, parentName, parentOpen, saveParentsOpen, sidebarGroups, subagentBadge, subagentLabel, urgentSessions, withParentOpen, workingCount } from '../lib/sessions';
 import { useConsole } from '../app/Console';
 import { Icon, type IconName } from './Icon';
+import { AnchoredMenu, MenuHead, MenuItem } from './Menu';
 
 const NAV: Array<{ id: Nav; icon: IconName; label: string; badge?: number }> = [
   { id: 'new', icon: 'edit', label: 'Новая сессия' },
@@ -24,6 +28,49 @@ const NAV: Array<{ id: Nav; icon: IconName; label: string; badge?: number }> = [
   { id: 'kb', icon: 'kb', label: 'База знаний' },
   { id: 'search', icon: 'search', label: 'Поиск' },
 ];
+
+/** Подпись среды в списке: только то, что объясняет разницу, — «· v2» у сервера v2; «без портов — старый интерфейс» — у заблокированной (серым). */
+export function envNote(e: PultEnv): string | null {
+  if (e.blocked) return 'без портов — старый интерфейс';
+  if (e.product === 'v2' && !e.local) return 'v2';
+  return null;
+}
+
+/** Иконка среды: «этот компьютер» — ноутбук, сервер — сервер. */
+export const envIcon = (e: PultEnv): IconName => (e.local ? 'laptop' : 'server');
+
+/**
+ * Среда приложения — вверху сайдбара (на месте ветки/сервера кадров «Стекла»): «Этот компьютер ▾» открывает список сред
+ * окна; выбор — мостом perimeter:env.switch, окно меняет активную среду (пульт той среды открывается вместо этого).
+ * Сервер «без портов» (остался в старом интерфейсе) — серым с подсказкой, не выбирается. Список — от окна (адрес страницы
+ * и событие моста); пуст (телефон, стенд) — строки нет.
+ */
+export function EnvPick({ envs, current }: { envs: readonly PultEnv[]; current: string | null }) {
+  const c = useConsole();
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
+  if (envs.length === 0) return null;
+  const cur = envs.find((e) => e.id === current) ?? envs.find((e) => e.name === c.env) ?? null;
+  return (
+    <div className="senv" data-live="env-pick" data-env={cur?.id ?? ''}>
+      <button ref={ref} type="button" className={cx('senv-btn', open && 'on')} aria-haspopup="menu" aria-expanded={open} aria-label={`Среда: ${cur?.name ?? 'неизвестна'}`} title="Среда приложения — какой компьютер или сервер открыт" onClick={() => setOpen((v) => !v)}>
+        <Icon n={cur ? envIcon(cur) : 'server'} /><span className="pick-nm">{cur?.name ?? 'Среда'}</span> <Icon n="d" s />
+      </button>
+      {open && ref.current && (
+        <AnchoredMenu anchor={ref.current} placement="bottom" width={300} onClose={() => setOpen(false)} aria-label="Среда приложения">
+          <MenuHead>Компьютер или сервер, который открыт в окне</MenuHead>
+          {envs.map((e) => {
+            const note = envNote(e);
+            // «без портов» — второй строкой (длинно для правого поля), «v2» — меткой справа
+            const blocked = e.blocked === true;
+            return <MenuItem key={e.id} icon={envIcon(e)} hot={e.id === cur?.id} right={blocked ? undefined : (note ?? undefined)} disabled={blocked} title={blocked ? 'Транспорт «без портов» — новый интерфейс ему недоступен; включите «порт» в настройках сервера' : undefined}
+              onSelect={() => { setOpen(false); if (e.id !== cur?.id) c.switchEnv(e.id); }}>{e.name}{blocked && note && <span className="menu-hint">{note}</span>}</MenuItem>;
+          })}
+        </AnchoredMenu>
+      )}
+    </div>
+  );
+}
 
 /** Бейдж аккаунта воркера (ЭП-2): имя профиля → displayName профиля хаба; профилей хаб не отдал — имя как есть; профиля нет — нечего показывать. */
 export function workerAccount(s: Pick<SessionRow, 'profileId'>, profiles: ReadonlyArray<{ name: string; displayName?: string }>): string | null {
@@ -89,10 +136,14 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
       {dot && <i className="dot"></i>}{label}
     </button>
   );
+  // какая среда открыта: id из адреса страницы (bridge=1&conn=<id> | bridge=local&conn=local); списка нет — строки нет
+  const envs = c.envs;
+  const currentEnv = envs.length > 0 ? (bridgeInfo() as { conn?: string } | null)?.conn ?? null : null;
 
   return (
-    <aside className="side">
+    <aside className={cx('side', envs.length > 0 && 'has-env')}>
       <button type="button" className="stg" aria-label="Скрыть сайдбар" title="Скрыть сайдбар (Ctrl+B)" onClick={onHide}><Icon n="panel" /></button>
+      <EnvPick envs={envs} current={currentEnv} />
       <nav className="snav" aria-label="Разделы">
         {NAV.map(({ id, icon, label, badge }) => (
           <button key={id} type="button" className={cx('sni', nav === id && 'on')} aria-current={nav === id ? 'page' : undefined} onClick={() => c.go({ kind: id })}>
@@ -102,7 +153,7 @@ export function Sidebar({ onHide }: { onHide: () => void }) {
       </nav>
       <div className="sdiv"></div>
       {settings ? (
-        <nav className="snav" style={{ paddingTop: 2 }} aria-label="Разделы настроек">
+        <nav className="snav snav-sections" style={{ paddingTop: 2 }} aria-label="Разделы настроек">
           {sections.map((s) => (
             <button key={s.id} type="button" className={cx('sni', section === s.id && 'on')} aria-current={section === s.id ? 'page' : undefined} onClick={() => c.go({ kind: 'settings', section: s.id })}>
               <Icon n={s.icon as IconName} />{s.name}

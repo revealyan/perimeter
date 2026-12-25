@@ -1,13 +1,17 @@
 // Композер-«стекло»: слева плюс и три пикера (модель, усилие, доступ), справа — среда, кольцо контекста, круглая
-// отправка. В сессии клик по среде — «Продолжить здесь»; в новой сессии — где она заведётся.
+// отправка. В сессии клик по среде — «Продолжить здесь»; в новой сессии — где она заведётся. Живой режим (25.12): в сессии —
+// пикеры «аккаунт · модель», усилие, режим разрешений (SessionPickers.tsx, всё через cmd:session.settings), в новой —
+// модель·аккаунт, харнес, усилие и режим.
 import { useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import type { Access, Effort, Env, Model } from '../data/types';
 import { byEnv } from '../lib/sessions';
-import { harnessChoices, HARNESS_FEATURE, modelChoices } from '../lib/liveUi';
+import { harnessChoices, HARNESS_FEATURE, modelChoices, parsePick } from '../lib/liveUi';
+import { DEFAULT_PERMISSION_MODE, effortsFor } from '../lib/sessionSettings';
 import { cx } from '../lib/cx';
 import { useConsole } from '../app/Console';
 import { Icon } from './Icon';
 import { AnchoredMenu, MenuHead, MenuItem, MenuSep, useDismiss } from './Menu';
+import { EffortPick, ModePick, SessionPickers } from './SessionPickers';
 
 const MODELS: Array<[Model, string]> = [['sonnet', 'Sonnet'], ['opus', 'Opus'], ['haiku', 'Haiku']];
 const EFFORTS: Array<[Effort, string]> = [['low', 'Малое'], ['mid', 'Среднее'], ['high', 'Высокое']];
@@ -90,30 +94,39 @@ export function Composer({ mode }: { mode: 'session' | 'draft' }) {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
   };
   const close = () => c.setPopover(null);
-  const toggle = (id: 'env' | 'ctx' | 'model' | 'effort' | 'access' | 'harness') => c.setPopover(c.popover === id ? null : id);
+  const toggle = (id: 'env' | 'ctx' | 'model' | 'effort' | 'access' | 'mode' | 'harness') => c.setPopover(c.popover === id ? null : id);
 
-  // живой режим: усилие, доступ, среду и вложения хаб не выбирает, контекста не отдаёт — подставные пикеры не показываем;
-  // модель — настоящая, из аккаунта сервера (файл моделей: выбор для новой сессии), в сессии слева — её «аккаунт · модель».
+  // живой режим: среду, вложения и контекст хаб не выбирает — подставных пикеров не показываем. Сессия (25.12, владелец:
+  // «не доработан выбор аккаунта, модели, эффорта в инпуте сессии») — как в старом окне: «аккаунт · модель», усилие (если
+  // модель его знает), режим разрешений — всё через cmd:session.settings, меняет открытую сессию. Новая сессия — модель и
+  // аккаунт (из аккаунтов сервера), харнес, усилие и режим — уходят в cmd:session.new.
   // Идёт ход — Esc в поле (как в бете) и кнопка «Остановить» на месте отправки, пока поле пустое
   if (c.live) {
     const choices = modelChoices({ models: c.source?.models ?? [], defaultModel: c.source?.defaultModel, profiles: c.source?.profiles ?? [] });
     const labelOf = (key: string): string => choices.find((x) => x.key === key)?.label ?? key;
+    const profiles = c.source?.profiles ?? [];
     const working = mode === 'session' && c.active?.state === 'run';
     const stop = (): void => { if (c.active) c.interrupt(c.active.id); };
     const keyLive = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
       if (e.key === 'Escape' && working) { e.preventDefault(); stop(); return; }
       key(e);
     };
+    // новая сессия: усилие выбранной модели (ключ «профиль::модель»), режим — по умолчанию аккаунта
+    const draftPick = mode === 'draft' && c.livePick ? parsePick(c.livePick) : {};
+    const draftProfile = profiles.find((p) => p.name === (draftPick.profile ?? ''));
+    const draftEfforts = draftProfile || draftPick.model ? effortsFor(draftProfile, draftPick.model) : [];
     return (
-      <div className="comp" data-live="composer" data-working={working ? '1' : undefined}>
+      <div className="comp" data-live="composer" data-working={working ? '1' : undefined} data-mode={mode}>
         <div className="cbox">
           <textarea ref={ta} className="ctext" rows={1} value={value} placeholder={placeholder} aria-label="Сообщение агенту"
             onChange={(e) => { setValue(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${e.target.scrollHeight}px`; }} onKeyDown={keyLive} />
           <div className="cbar">
-            {mode === 'session' && c.active && <span className="dim" style={{ fontSize: 13, padding: '0 4px' }}>{c.active.model}</span>}
+            {mode === 'session' && c.active && c.source && (
+              <SessionPickers row={c.active} profiles={profiles} popover={(c.popover === 'model' || c.popover === 'effort' || c.popover === 'mode') ? c.popover : null} setPopover={(p) => c.setPopover(p)} onPatch={c.setSessionSettings} />
+            )}
             {mode === 'draft' && choices.length > 0 && (
               <Picker id="model" icon="spark" label={c.livePick ? labelOf(c.livePick) : 'По умолчанию'} head="Модель и аккаунт новой сессии — из аккаунтов сервера" options={[['', 'По умолчанию'] as [string, string], ...choices.map((x): [string, string] => [x.key, x.label])]} current={c.livePick ?? ''}
-                open={c.popover === 'model'} toggle={() => toggle('model')} anchor={modelRef} onPick={(k) => { c.setLivePick(k || null); close(); }} />
+                open={c.popover === 'model'} toggle={() => toggle('model')} anchor={modelRef} onPick={(k) => { c.setLivePick(k || null); c.setLiveEffort(null); close(); }} />
             )}
             {/* харнес (Э3-6): Claude · codex · свои ACP-агенты — из harnesses сервера; есть только Claude — пикера нет */}
             {mode === 'draft' && c.source !== null && c.source.features.includes(HARNESS_FEATURE) && harnessChoices(c.source.harnesses).some((h) => h.id !== 'claude') && (
@@ -128,6 +141,13 @@ export function Composer({ mode }: { mode: 'session' | 'draft' }) {
                   <MenuItem key={h.id} icon="bot" hot={h.id === (c.liveHarness ?? 'claude')} right={h.installed ? (h.version ?? undefined) : 'не установлен'} onSelect={() => { if (h.installed) { c.setLiveHarness(h.id === 'claude' ? null : h.id); close(); } }}>{h.label}{h.installed ? '' : ' — не установлен'}</MenuItem>
                 ))}
               </AnchoredMenu>
+            )}
+            {/* новая сессия (25.12): усилие выбранной модели и режим разрешений — те же пикеры, что в сессии */}
+            {mode === 'draft' && c.source !== null && draftEfforts.length > 0 && (
+              <EffortPick profiles={profiles} levels={draftEfforts} current={c.liveEffort} open={c.popover === 'effort'} toggle={() => toggle('effort')} anchor={effortRef} onPatch={(p) => { c.setLiveEffort(p.effort ?? null); close(); }} />
+            )}
+            {mode === 'draft' && c.source !== null && (
+              <ModePick current={c.liveMode ?? DEFAULT_PERMISSION_MODE} open={c.popover === 'mode'} toggle={() => toggle('mode')} anchor={accessRef} onPatch={(p) => { c.setLiveMode(p.permissionMode ?? null); close(); }} />
             )}
             <span className="sp"></span>
             {working && !value.trim()

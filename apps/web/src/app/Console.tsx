@@ -6,10 +6,11 @@ import { ACTIVE_SESSION_ID, CARDS, FEED_AFTER_MOVE, SESSIONS, dataFor, freshSess
 import { TASK_COLUMNS } from '../data/mock';
 import { loadSettings, saveSettings } from '../lib/settings';
 import { DEFAULT_NOTIFY_PREFS, type NotifyPrefs } from '../lib/notify';
-import { parseTargets, parseView, viewParams, type TransferTarget, type View } from '../lib/url';
+import { parseEnvs, parseTargets, parseView, viewParams, type PultEnv, type TransferTarget, type View } from '../lib/url';
 import { useNotifier, type NotifierHost } from './useNotifier';
 import { usePrefs, type Prefs } from '../lib/theme';
-import { subscribeAppToast } from '../lib/bridge';
+import { appEnvs, applyAppEnvs, subscribeAppEnvs, subscribeAppToast, switchEnv as switchEnvBridge } from '../lib/bridge';
+import { settingsErrorText, type SettingsPatch } from '../lib/sessionSettings';
 import { liveUrlParams, parsePick, serverLabel } from '../lib/liveUi';
 import { dirName } from '../lib/panels';
 import { permissionTurn, turn, youItem, type Beat } from '../lib/scripted';
@@ -69,6 +70,10 @@ export interface State {
   liveProject: string | null;
   /** живой режим (Э3-6): харнес новой сессии — id из harnesses сервера (codex, gemini, acp:<id>); null — Claude */
   liveHarness: string | null;
+  /** живой режим (25.12): усилие новой сессии — уровень модели или null (по умолчанию) */
+  liveEffort: string | null;
+  /** живой режим (25.12): режим разрешений новой сессии — id (default / acceptEdits / plan / auto / bypassPermissions); null — аккаунта */
+  liveMode: string | null;
   /** доска задач */
   tasks: TaskColumn[];
   /** предложение агента — черновик раздела базы знаний */
@@ -79,6 +84,8 @@ export interface State {
   targets: TransferTarget[];
   /** метка этой среды (параметр env от приложения, иначе — адрес сервера): подпись «переехала из …» на цели */
   env: string;
+  /** среды приложения для селектора сайдбара (25.12): из адреса страницы (envs) и события моста; пусто — телефон, стенд */
+  envs: PultEnv[];
   /** живой режим, карточка «Файлы» (Э3-1): по сессии — открытая папка (относительно cwd) и файл для просмотра */
   files: Record<string, FilesView>;
   /** живой режим (Э3-7a): к какому элементу ленты встать, открыв сессию из поиска; null — открыть как обычно */
@@ -166,6 +173,14 @@ export interface Console extends State, Picks {
   setLiveProject: (projectId: string | null) => void;
   /** живой режим (Э3-6): харнес новой сессии (id из harnesses сервера); null — Claude */
   setLiveHarness: (harness: string | null) => void;
+  /** живой режим (25.12): усилие новой сессии (уровень модели | null — по умолчанию) */
+  setLiveEffort: (effort: string | null) => void;
+  /** живой режим (25.12): режим разрешений новой сессии (id | null — аккаунта) */
+  setLiveMode: (mode: string | null) => void;
+  /** живой режим (25.12): настройки открытой сессии на лету — cmd:session.settings (модель, усилие, режим — сразу; аккаунт — между ходами); отказ — тостом */
+  setSessionSettings: (patch: SettingsPatch) => void;
+  /** сменить активную среду окна приложения (селектор сред в сайдбаре; мост perimeter:env.switch); отказ — тостом */
+  switchEnv: (id: string) => void;
   /** задача ушла агенту: завелась сессия с вводной, агент в ней начинает ход */
   assignTask: (taskId: string, agent: string, color: 'a' | 'b' | 'c', intro: string) => void;
   resolveKbDraft: (r: 'accepted' | 'declined') => void;
@@ -231,6 +246,13 @@ function parseFilter(v: string | null): EnvFilter {
   return v === 'vps' || v === 'here' ? v : 'all';
 }
 
+/** Список сред из адреса страницы — в стор моста (подписчики селектора) и в состояние; пусто (телефон, стенд) — только в состояние, стор не трогаем. */
+function seedEnvs(q: URLSearchParams): PultEnv[] {
+  const envs = parseEnvs(q);
+  if (envs.length > 0) applyAppEnvs(envs);
+  return envs;
+}
+
 function initialState(live: LiveSource | null): State {
   const q = new URLSearchParams(location.search);
   const view = parseView(q, ACTIVE_SESSION_ID);
@@ -260,9 +282,13 @@ function initialState(live: LiveSource | null): State {
     livePick: null,
     liveProject: null,
     liveHarness: null,
+    liveEffort: null,
+    liveMode: null,
     // цели переноса и метка этой среды — от приложения (адрес страницы); в подставном режиме целей нет
     targets: live ? parseTargets(q).targets : [],
     env: parseTargets(q).env ?? serverLabel(),
+    // среды приложения (селектор сайдбара): стартовый список — из адреса, дальше — событием моста (стор bridge)
+    envs: seedEnvs(q),
     files: {},
     jump: null,
   };
@@ -376,9 +402,11 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
       if (state.view.kind === 'new') {
         const pick = state.livePick ? parsePick(state.livePick) : {};
         const where = state.liveProject ? { projectId: state.liveProject } : state.draftCwd.trim() ? { cwd: state.draftCwd.trim() } : {};
-        // харнес (Э3-6): Claude — без поля; иначе — выбранный (отказ хоста словами — тостом: «Codex не найден…»)
+        // харнес (Э3-6): Claude — без поля; иначе — выбранный (отказ хоста словами — тостом: «Codex не найден…»);
+        // усилие и режим (25.12) — пикерами композера новой сессии
         const harness = state.liveHarness !== null && state.liveHarness !== 'claude' ? { harness: state.liveHarness } : {};
-        void live.create(text, { name: titleFrom(text), ...where, ...pick, ...harness }).then((r) => go({ kind: 'session', id: r.sessionId }), (e: unknown) => fail(harnessErrorText(e, state.liveHarness)));
+        const extra = { ...(state.liveEffort !== null ? { effort: state.liveEffort } : {}), ...(state.liveMode !== null ? { permissionMode: state.liveMode } : {}) };
+        void live.create(text, { name: titleFrom(text), ...where, ...pick, ...harness, ...extra }).then((r) => go({ kind: 'session', id: r.sessionId }), (e: unknown) => fail(harnessErrorText(e, state.liveHarness)));
         return;
       }
       if (state.view.kind === 'session') void live.send(state.view.id, text).catch(fail);
@@ -390,7 +418,14 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
       patchFeed(state.view.id, (feed) => [...feed, youItem(text)]);
       runTurn(state.view.id, turn(text));
     }
-  }, [state.view, state.liveProject, state.draftCwd, state.livePick, state.liveHarness, patchFeed, runTurn, startSession, live, patch, go]);
+  }, [state.view, state.liveProject, state.draftCwd, state.livePick, state.liveHarness, state.liveEffort, state.liveMode, patchFeed, runTurn, startSession, live, patch, go]);
+
+  // настройки открытой сессии на лету (25.12): пикеры композера → cmd:session.settings; отказ хоста (аккаунт между ходами —
+  // BUSY, модель без усилия — EFFORT_UNSUPPORTED…) — словами тостом
+  const setSessionSettings = useCallback((next: SettingsPatch) => {
+    if (!live || state.view.kind !== 'session') return;
+    void live.sessionSettings(state.view.id, next).catch((e: unknown) => patch(() => ({ toast: { id: Date.now(), text: settingsErrorText(e, next), icon: 'warn' } })));
+  }, [live, state.view, patch]);
 
   const deleteSession = useCallback((sessionId: string) => {
     if (!live) return;
@@ -418,6 +453,12 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
   const showToast = useCallback((text: string, undoLabel?: string, extra?: Pick<Toast, 'open' | 'icon'>) => patch(() => ({ toast: { id: Date.now(), text, undoLabel, ...extra } })), [patch]);
   // подсказка от окна приложения (первое включение нового интерфейса, 24.12) — тостом внутри пульта, а не уведомлением старого
   useEffect(() => subscribeAppToast((text) => patch(() => ({ toast: { id: Date.now(), text } }))), [patch]);
+  // среды приложения (25.12): окно шлёт список событием моста после handshake и при изменении — селектор сайдбара в курсе
+  useEffect(() => subscribeAppEnvs(() => patch((s) => { const envs = appEnvs(); return envs === s.envs ? s : { envs }; })), [patch]);
+  // сменить среду окна: мост perimeter:env.switch (окно меняет активную среду — пульт той среды откроется); отказ — тостом
+  const switchEnv = useCallback((id: string) => {
+    void switchEnvBridge(id).then((r) => { if (r !== null && !r.ok) patch(() => ({ toast: { id: Date.now(), text: `Среда не переключилась: ${r.message ?? 'окно не ответило'}`, icon: 'warn' } })); }, () => patch(() => ({ toast: { id: Date.now(), text: 'Среда не переключилась — окно приложения не ответило.', icon: 'warn' } })));
+  }, [patch]);
 
   // уведомления (Э3-7c): сигналы источника → тост (всегда) и уведомление ОС (окно по мосту или браузер) — правила
   // lib/notify.ts; хук читает настройки, открытую сессию и фокус на момент сигнала через ref
@@ -492,6 +533,10 @@ export function ConsoleProvider({ children, live }: { children: ReactNode; live?
     setLivePick: (pick) => patch(() => ({ livePick: pick })),
     setLiveProject: (projectId) => patch(() => ({ liveProject: projectId })),
     setLiveHarness: (harness) => patch(() => ({ liveHarness: harness })),
+    setLiveEffort: (effort) => patch(() => ({ liveEffort: effort })),
+    setLiveMode: (mode) => patch(() => ({ liveMode: mode })),
+    setSessionSettings,
+    switchEnv,
   };
   // выбранная сессия и её данные — производные
   const openId = state.view.kind === 'session' ? state.view.id : null;

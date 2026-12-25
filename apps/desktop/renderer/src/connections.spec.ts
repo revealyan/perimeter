@@ -162,9 +162,10 @@ describe('адрес пульта с целями переноса (Э2-7)', () 
     expect(v2ConsoleUrl(poly as never)).toBe(polyBase());
   });
 
-  it('среда одна (envs = [conn]): env — имя записи, целей нет — параметра targets нет', async () => {
+  it('среда одна (envs = [conn]): env — имя записи, целей нет — параметра targets нет; envs — список сред пульту (селектор сайдбара, 25.12)', async () => {
     const { v2ConsoleUrl } = await import('./components/V2Console');
-    expect(v2ConsoleUrl(poly as never, [poly] as never)).toBe(`${polyBase()}&env=${encodeURIComponent('Полигон')}`);
+    const envs = encodeURIComponent(JSON.stringify([{ id: 'c-v2', name: 'Полигон', ui: 'new', product: 'v2' }]));
+    expect(v2ConsoleUrl(poly as never, [poly] as never)).toBe(`${polyBase()}&env=${encodeURIComponent('Полигон')}&envs=${envs}`);
   });
 
   it('цели — остальные включённые среды v2 с адресом (сервер v2 — туннель, локальная v2 — запущена); бета, выключенные, без адреса и текущая — нет; порядок как в списке', async () => {
@@ -173,7 +174,9 @@ describe('адрес пульта с целями переноса (Э2-7)', () 
     const targets = v2TransferTargets(localV2 as never, envs as never);
     expect(targets).toEqual([{ id: 'c-v2', name: 'Полигон', wsUrl: 'ws://127.0.0.1:8801' }]);
     const url = v2ConsoleUrl(localV2 as never, envs as never)!;
-    expect(url).toBe(`${base('ws://127.0.0.1:8792', 'Этот компьютер · v2', 'local', 'local-v2')}&env=${encodeURIComponent('Этот компьютер · v2')}&targets=${encodeURIComponent(JSON.stringify(targets))}`);
+    // envs (25.12): v2-среды — обе локальные и сервер («этот компьютер» первым, затем серверы в порядке окна); бета под «старым» и выключенный — вне списка
+    const envsP = encodeURIComponent(JSON.stringify([{ id: 'local-v2', name: 'Этот компьютер · v2', ui: 'new', local: true, product: 'v2' }, { id: 'local-v2-2', name: 'Этот компьютер · v2', ui: 'new', local: true, product: 'v2' }, { id: 'c-v2', name: 'Полигон', ui: 'new', product: 'v2' }]));
+    expect(url).toBe(`${base('ws://127.0.0.1:8792', 'Этот компьютер · v2', 'local', 'local-v2')}&env=${encodeURIComponent('Этот компьютер · v2')}&targets=${encodeURIComponent(JSON.stringify(targets))}&envs=${envsP}`);
     // сервер v2: цель — запущенный «этот компьютер» на v2; publicDomain — в server, имя записи — в env
     const fromPoly = v2ConsoleUrl({ ...poly, publicDomain: 'p.example.org' } as never, [poly, xxl, localV2] as never)!;
     const parsed = new URL(fromPoly.replace('app://perimeter/index.html', 'http://x/')).searchParams;
@@ -181,7 +184,8 @@ describe('адрес пульта с целями переноса (Э2-7)', () 
     expect(JSON.parse(parsed.get('targets') ?? 'null')).toEqual([{ id: 'local-v2', name: 'Этот компьютер · v2', wsUrl: 'ws://127.0.0.1:8792' }]);
     // локальная v2 остановлена (адреса нет) — у сервера целей нет, но env остаётся
     const stoppedU = v2ConsoleUrl(poly as never, [poly, { ...localV2, wsUrl: null, status: 'остановлен' }] as never)!;
-    expect(stoppedU).toBe(`${polyBase()}&env=${encodeURIComponent('Полигон')}`);
+    const envsP2 = encodeURIComponent(JSON.stringify([{ id: 'local-v2', name: 'Этот компьютер · v2', ui: 'new', local: true, product: 'v2' }, { id: 'c-v2', name: 'Полигон', ui: 'new', product: 'v2' }]));
+    expect(stoppedU).toBe(`${polyBase()}&env=${encodeURIComponent('Полигон')}&envs=${envsP2}`);
     expect(stoppedU).not.toContain('targets=');
   });
 });

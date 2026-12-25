@@ -2,7 +2,7 @@
 // transfer), фейковый канал и фейковый IPC. Фильтр кадров пульта, ответы, «этот компьютер» — отказ без единого IPC,
 // onForwards — событие пульту, detach. Настоящий Electron — стенд scripts/ports-shot.mts.
 import { describe, expect, it, vi } from 'vitest';
-import { attachPultBridge, createPultBridge, fakeChannel, forwardsOf, ipcErrorText, NOTIFY_MAX, notifyArgs, parsePultFrame, PULT_HANDSHAKE, PULT_ORIGIN } from './pultBridge';
+import { attachPultBridge, createPultBridge, ENV_LIST_MAX, envsForPult, fakeChannel, forwardsOf, ipcErrorText, NOTIFY_MAX, notifyArgs, parsePultEnvs, parsePultFrame, PULT_HANDSHAKE, PULT_ORIGIN } from './pultBridge';
 import type { Forward } from '../connections';
 
 type Listener = () => void;
@@ -68,6 +68,33 @@ describe('кадр от пульта (parsePultFrame)', () => {
   });
 });
 
+  it('среды приложения (25.12): env.switch — env непустая строка до 120 знаков (иначе отказ с id); pult.reload — без полей', () => {
+    expect(parsePultFrame({ id: 1, type: 'perimeter:env.switch', env: 'local' })).toEqual({ frame: { id: 1, type: 'perimeter:env.switch', env: 'local' } });
+    expect(parsePultFrame({ id: 2, type: 'perimeter:env.switch' })).toEqual({ frame: null, reply: { id: 2, type: 'perimeter:env.switch', ok: false, reason: 'error', message: 'среда — id (строка до 120 знаков)' } });
+    expect(parsePultFrame({ id: 3, type: 'perimeter:env.switch', env: '' })?.reply?.ok).toBe(false);
+    expect(parsePultFrame({ id: 4, type: 'perimeter:env.switch', env: 'x'.repeat(121) })?.reply?.ok).toBe(false);
+    expect(parsePultFrame({ id: 5, type: 'perimeter:env.switch', env: 7 })?.reply?.ok).toBe(false);
+    expect(parsePultFrame({ id: 6, type: 'perimeter:pult.reload' })).toEqual({ frame: { id: 6, type: 'perimeter:pult.reload' } });
+    expect(parsePultFrame({ id: 7, type: 'perimeter:envs' })).toEqual({ frame: null }); // событие — только окно → пульт
+  });
+  it('envsForPult: включённые, что открываются новым интерфейсом (v2, бета с «новым»), и «без портов» (ui old + uiBlocked); бета под общим «старым» без пометки и выключенные — вне списка; parsePultEnvs — та же форма', () => {
+    const list = [
+      { id: 'local', name: 'Этот компьютер', enabled: true, kind: 'local' as const, product: 'beta' as const, ui: 'new' as const },
+      { id: 'c-old', name: 'старый', enabled: true, kind: 'vps' as const, product: 'beta' as const, ui: 'old' as const },
+      { id: 'c-blk', name: 'без портов', enabled: true, kind: 'vps' as const, product: 'beta' as const, ui: 'old' as const, uiBlocked: true },
+      { id: 'c-v2', name: 'Полигон', enabled: true, kind: 'vps' as const, product: 'v2' as const },
+      { id: 'c-off', name: 'выключен', enabled: false, kind: 'vps' as const, product: 'v2' as const },
+      { id: 'local', name: 'дубль', enabled: true, kind: 'local' as const, product: 'beta' as const, ui: 'new' as const },
+    ];
+    expect(envsForPult(list)).toEqual([
+      { id: 'local', name: 'Этот компьютер', ui: 'new', local: true, product: 'beta' },
+      { id: 'c-blk', name: 'без портов', ui: 'old', blocked: true, product: 'beta' },
+      { id: 'c-v2', name: 'Полигон', ui: 'new', product: 'v2' },
+    ]);
+    expect(parsePultEnvs([{ id: 'a', name: 'a', ui: 'new', local: true, product: 'v2' }, { id: 'a', name: 'b', ui: 'old' }, { id: '', name: 'x', ui: 'new' }, 'junk'])).toEqual([{ id: 'a', name: 'a', ui: 'new', local: true, product: 'v2' }]);
+    expect(parsePultEnvs(Array.from({ length: ENV_LIST_MAX + 3 }, (_, i) => ({ id: `e${i}`, name: `e${i}`, ui: 'new' })))).toHaveLength(ENV_LIST_MAX);
+    expect(envsForPult([])).toEqual([]);
+  });
 describe('ответы моста над IPC (createPultBridge)', () => {
   it('«этот компьютер»: forward/unforward — отказ local словами, forwards — пуст; IPC не зовётся вообще', async () => {
     const ipc = { forwardPort: vi.fn(), unforwardPort: vi.fn(), forwards: vi.fn() };
@@ -147,6 +174,19 @@ describe('ответы моста над IPC (createPultBridge)', () => {
     for (const f of [{ id: 9, type: 'perimeter:ui.get' as const }, { id: 10, type: 'perimeter:ui.set' as const, ui: 'new' as const }, { id: 11, type: 'perimeter:app.settings' as const }]) expect(await noHost.handle(f)).toMatchObject({ id: f.id, ok: false, message: 'настройки приложения — только в приложении' });
     const broken = createPultBridge({ connId: 'local', local: true, ipc: {}, host: { ...host, setUi: () => { throw new Error("Error invoking remote method 'x': Error: хаб не поднялся"); } } });
     expect(await broken.handle({ id: 12, type: 'perimeter:ui.set', ui: 'old' })).toEqual({ id: 12, type: 'perimeter:ui.set', ok: false, reason: 'error', message: 'хаб не поднялся' });
+  });
+  it('среды приложения (25.12): env.switch → host.switchEnv(env) → ok с env; вне списка — отказ словами (host бросил); без switchEnv/reload — «только в приложении»; pult.reload → host.reload()', async () => {
+    const calls: string[] = [];
+    const host = { setUi: () => undefined, ui: () => null, openSettings: () => undefined, switchEnv: vi.fn(async (id: string) => { calls.push(`env:${id}`); if (id === 'nope') throw new Error("Error invoking remote method 'x': Error: среды «nope» нет в списке окна"); }), reload: vi.fn(() => { calls.push('reload'); }) };
+    const b = createPultBridge({ connId: 'local', local: true, ipc: {}, host });
+    expect(await b.handle({ id: 1, type: 'perimeter:env.switch', env: 'local' })).toEqual({ id: 1, type: 'perimeter:env.switch', ok: true, env: 'local' });
+    expect(await b.handle({ id: 2, type: 'perimeter:env.switch', env: 'nope' })).toEqual({ id: 2, type: 'perimeter:env.switch', ok: false, reason: 'error', message: 'среды «nope» нет в списке окна' });
+    expect(await b.handle({ id: 3, type: 'perimeter:pult.reload' })).toEqual({ id: 3, type: 'perimeter:pult.reload', ok: true });
+    expect(calls).toEqual(['env:local', 'env:nope', 'reload']);
+    const old = createPultBridge({ connId: 'local', local: true, ipc: {}, host: { setUi: () => undefined, ui: () => null, openSettings: () => undefined } });
+    expect(await old.handle({ id: 4, type: 'perimeter:env.switch', env: 'local' })).toMatchObject({ id: 4, ok: false, message: 'смена среды — только в приложении' });
+    expect(await old.handle({ id: 5, type: 'perimeter:pult.reload' })).toMatchObject({ id: 5, ok: false, message: 'перезагрузка пульта — только в приложении' });
+    expect(await createPultBridge({ connId: 'local', local: true, ipc: {} }).handle({ id: 6, type: 'perimeter:env.switch', env: 'local' })).toMatchObject({ id: 6, ok: false, message: 'настройки приложения — только в приложении' });
   });
 });
 
@@ -243,6 +283,37 @@ describe('мост на webview (attachPultBridge)', () => {
     expect(i.forwardPort).toHaveBeenCalledTimes(1);
   });
 
+  it('среды приложения (25.12): после handshake окно шлёт событие envs (id null) с текущим списком; detach.envs() — снова (список изменился); без envs — события нет', async () => {
+    let list = [{ id: 'local', name: 'Этот компьютер', ui: 'new' as const, local: true }, { id: 'c-blk', name: 'без портов', ui: 'old' as const, blocked: true }];
+    const w = fakeWebview();
+    const detach = attachPultBridge(w, { connId: 'local', local: true, ipc: ipc(), channel: fakeChannel, envs: () => list });
+    w.domReady();
+    const pult = w.posts[0]!.transfer[0] as { onmessage: ((ev: { data: unknown }) => void) | null; postMessage: (d: unknown) => void };
+    const got: unknown[] = [];
+    pult.onmessage = (ev) => { got.push(ev.data); };
+    // событие ставится в очередь микротаской fakeChannel — ждём
+    await vi.waitFor(() => expect(got).toHaveLength(1));
+    expect(got[0]).toEqual({ id: null, type: 'perimeter:envs', ok: true, envs: list });
+    // список изменился (сервер переименовали) — окно зовёт detach.envs()
+    list = [{ id: 'local', name: 'Этот компьютер', ui: 'new', local: true }];
+    detach.envs();
+    await vi.waitFor(() => expect(got).toHaveLength(2));
+    expect(got[1]).toEqual({ id: null, type: 'perimeter:envs', ok: true, envs: list });
+    // выбор среды пультом → host.switchEnv; ответ с env
+    const host = { setUi: () => undefined, ui: () => null, openSettings: () => undefined, switchEnv: vi.fn(async () => undefined) };
+    const w2 = fakeWebview();
+    const d2 = attachPultBridge(w2, { connId: 'local', local: true, ipc: ipc(), channel: fakeChannel, host });
+    w2.domReady();
+    const p2 = w2.posts[0]!.transfer[0] as { onmessage: ((ev: { data: unknown }) => void) | null; postMessage: (d: unknown) => void };
+    const got2: unknown[] = [];
+    p2.onmessage = (ev) => { got2.push(ev.data); };
+    p2.postMessage({ id: 1, type: 'perimeter:env.switch', env: 'local' });
+    await vi.waitFor(() => expect(got2.some((g) => (g as { id: number | null }).id === 1)).toBe(true));
+    expect(got2.find((g) => (g as { id: number | null }).id === 1)).toEqual({ id: 1, type: 'perimeter:env.switch', ok: true, env: 'local' });
+    expect(host.switchEnv).toHaveBeenCalledWith('local');
+    expect(got2.some((g) => (g as { type: string }).type === 'perimeter:envs')).toBe(false); // envs не передан — события нет
+    d2(); detach();
+  });
   it('текст ошибки IPC без обёртки Electron', () => {
     expect(ipcErrorText(new Error("Error invoking remote method 'perimeter:forward-port': Error: порт занят"))).toBe('порт занят');
     expect(ipcErrorText(new Error('порт занят'))).toBe('порт занят');

@@ -1400,8 +1400,8 @@ export class LiveSource {
   deleteSession(sessionId: string): Promise<ClientFrame> { return this.client.cmd({ type: 'cmd:session.delete', sessionId }); }
   stop(sessionId: string): Promise<ClientFrame> { return this.client.cmd({ type: 'cmd:session.stop', sessionId }); }
 
-  /** Новая сессия: завести, открыть, первая реплика уходит ей. projectId — в проекте (хаб подставит папку и дефолты проекта). */
-  async create(text: string, o: { cwd?: string; model?: string; profile?: string; name?: string; permissionMode?: string; projectId?: string; harness?: string } = {}): Promise<{ sessionId: string }> {
+  /** Новая сессия: завести, открыть, первая реплика уходит ей. projectId — в проекте (хаб подставит папку и дефолты проекта); effort — усилие модели (null — по умолчанию). */
+  async create(text: string, o: { cwd?: string; model?: string; profile?: string; name?: string; permissionMode?: string; projectId?: string; harness?: string; effort?: string | null } = {}): Promise<{ sessionId: string }> {
     const r = await this.client.cmd({
       type: 'cmd:session.new',
       ...(o.projectId !== undefined ? { projectId: o.projectId } : {}),
@@ -1410,6 +1410,7 @@ export class LiveSource {
       ...(o.model !== undefined ? { model: o.model } : {}),
       ...(o.profile !== undefined ? { profile: o.profile } : {}),
       ...(o.permissionMode !== undefined ? { permissionMode: o.permissionMode } : {}),
+      ...(o.effort !== undefined && o.effort !== null ? { effort: o.effort } : {}),
       ...(o.name !== undefined ? { name: o.name } : {}),
     });
     const sessionId = String((r['data'] as { sessionId?: unknown } | undefined)?.sessionId ?? '');
@@ -1417,6 +1418,32 @@ export class LiveSource {
     await this.open(sessionId);
     await this.send(sessionId, text);
     return { sessionId };
+  }
+
+  /**
+   * Настройки живой сессии (25.12, пикеры композера): cmd:session.settings — модель, усилие (null — по умолчанию), режим
+   * разрешений — на лету; аккаунт — только между ходами (занятой хаб ответит BUSY словами — источник бросит). Ответ несёт
+   * сводку сессии — её поля уходят в строку списка сразу (не ждя event:session.updated, который хаб шлёт следом).
+   */
+  async sessionSettings(sessionId: string, patch: { profile?: string; model?: string; effort?: string | null; permissionMode?: string }): Promise<void> {
+    const r = await this.client.cmd({ type: 'cmd:session.settings', sessionId, ...patch });
+    const s = (r['data'] as { session?: SessionSummaryV2 } | undefined)?.session;
+    const row = this.rows.get(sessionId);
+    if (s && row) {
+      const next: SessionRow = { ...row };
+      if (s.profile !== undefined || s.model !== undefined) {
+        next.profileId = s.profile ?? row.profileId;
+        next.modelId = s.model ?? row.modelId;
+        next.model = [s.profile ?? row.profileId, s.model ?? row.modelId].filter((x): x is string => typeof x === 'string' && x !== '').join(' · ') || 'по умолчанию';
+      }
+      if (s.permissionMode !== undefined) next.permissionMode = s.permissionMode;
+      // усилие: сводка без него — «по умолчанию» (наши null/undefined); меняли усилие — верим ответу целиком
+      if (patch.effort !== undefined || s.effort !== undefined) { if (s.effort) next.effort = s.effort; else delete next.effort; }
+      this.rows.set(sessionId, this.withStopped(row, next));
+      this.rowsCache = null;
+      this.touched.rows = true;
+      this.notify();
+    }
   }
 
   /** Подписка на изменения: слушатель узнаёт, что изменилось — строки списка или ленты каких сессий (пачка кадров — одно уведомление). */

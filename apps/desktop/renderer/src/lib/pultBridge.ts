@@ -26,7 +26,16 @@
 //                                                               первого включения (takePultToast, один раз)
 //                   { id, type: 'perimeter:ui.set', ok: true, ui } | { id, type, ok: false, reason: 'error', message }
 //                   { id, type: 'perimeter:app.settings', ok: true } | { id, type, ok: false, reason: 'error', message }
-import type { Forward } from '../connections';
+// Среды приложения (владелец 25.12: «выбор сервера почему-то всё ещё сверху, будто часть старого запускается») — шапки окна
+// нет, селектор сред живёт в сайдбаре пульта; список окно передаёт адресом (envs=<json>) и событием по мосту:
+//   пульт → окно   { id, type: 'perimeter:env.switch', env }         сменить активную среду окна (host.switchEnv → App.setActiveEnv)
+//                   { id, type: 'perimeter:pult.reload' }            перезагрузить пульт (reloadIgnoringCache) — кнопка в «Настройки → Приложение»
+//   окно → пульт   { id, type: 'perimeter:env.switch', ok: true, env } | { id, type, ok: false, reason: 'error', message }
+//                   { id, type: 'perimeter:pult.reload', ok: true }
+//                   { id: null, type: 'perimeter:envs', ok: true, envs }   список сред [{ id, name, ui: 'new' | 'old', blocked }] — после
+//                                                               handshake и при изменении; blocked — сервер «без портов» под новым
+//                                                               интерфейсом (остался в старом): в списке серым, не выбирается
+import type { Conn, Forward } from '../connections';
 
 type Ipc = NonNullable<Window['perimeterIPC']>;
 /** Что мосту нужно от IPC окна (методы необязательные — старый preload мог их не иметь). */
@@ -34,7 +43,9 @@ export type PultIpc = Partial<Pick<Ipc, 'forwardPort' | 'unforwardPort' | 'forwa
 
 /** Интерфейс приложения: «старый» (клиент беты) | «новый» (пульт в окне); тот же тип, что connections.BetaUi. */
 export type PultUi = 'old' | 'new';
-/** Что окно умеет по просьбе пульта про само приложение (V2Console: connections.setBetaUi, настройки окна). */
+/** Среда приложения в списке пульта (сайдбар, вверху): ui 'new' — открывается пультом; blocked — под «новым» осталась в старом («без портов»); local — «этот компьютер»; product — v2 | бета. */
+export interface PultEnv { id: string; name: string; ui: PultUi; blocked?: boolean; local?: boolean; product?: 'beta' | 'v2' }
+/** Что окно умеет по просьбе пульта про само приложение (V2Console: connections.setBetaUi, настройки окна, активная среда, перезагрузка). */
 export interface PultHost {
   /** переключить интерфейс приложения; может бросить (старый preload, хаб не поднялся) — пульт получит отказ словами */
   setUi(ui: PultUi): void | Promise<void>;
@@ -42,6 +53,10 @@ export interface PultHost {
   ui(): PultUi | null;
   /** открыть настройки приложения (старую страницу окна); tab — раздел ('general' | 'servers' | …) или общие */
   openSettings(tab?: string): void;
+  /** сменить активную среду окна (селектор сред в сайдбаре пульта): среда вне списка / выключена — бросает словами */
+  switchEnv?(id: string): void | Promise<void>;
+  /** перезагрузить пульт (reloadIgnoringCache webview) */
+  reload?(): void;
 }
 
 export const PULT_ORIGIN = 'app://perimeter';
@@ -54,13 +69,20 @@ export const NO_HOST = 'настройки приложения — только
 export const UI_ERROR = 'интерфейс — строка «old» или «new»';
 /** Раздел настроек приложения в кадре пульта — короткая строка (общие, серверы…), не произвольный текст. */
 export const TAB_MAX = 40;
+/** id среды в кадре env.switch и имя среды в списке — не длиннее. */
+export const ENV_ID_MAX = 120;
+export const ENV_NAME_MAX = 120;
+/** Сред в списке — не больше (пульт режет так же: apps/web/src/lib/url.ts parseEnvs). */
+export const ENV_LIST_MAX = 32;
+export const ENV_ERROR = 'среда — id (строка до 120 знаков)';
+export const RELOAD_ERROR = 'перезагрузка пульта — только в приложении';
 /** Заголовок и текст уведомления — не длиннее (пульт режет так же: apps/web/src/lib/bridge.ts NOTIFY_MAX). */
 export const NOTIFY_MAX = 200;
 export const NOTIFY_TITLE_ERROR = 'заголовок уведомления — непустая строка до 200 знаков';
 export const NOTIFY_BODY_ERROR = 'текст уведомления — строка до 200 знаков';
 
-export type PultType = 'perimeter:forward' | 'perimeter:unforward' | 'perimeter:forwards' | 'perimeter:notify' | 'perimeter:ui.get' | 'perimeter:ui.set' | 'perimeter:app.settings';
-export interface PultFrame { id: number; type: PultType; port?: number; title?: string; body?: string; ui?: PultUi; tab?: string }
+export type PultType = 'perimeter:forward' | 'perimeter:unforward' | 'perimeter:forwards' | 'perimeter:notify' | 'perimeter:ui.get' | 'perimeter:ui.set' | 'perimeter:app.settings' | 'perimeter:env.switch' | 'perimeter:pult.reload' | 'perimeter:envs';
+export interface PultFrame { id: number; type: PultType; port?: number; title?: string; body?: string; ui?: PultUi; tab?: string; env?: string }
 export interface PultReply {
   id: number | null;
   type: PultType;
@@ -75,6 +97,10 @@ export interface PultReply {
   switchable?: boolean;
   /** подсказка первого включения нового интерфейса — тостом в пульте (один раз) */
   toast?: string;
+  /** env.switch — среда, что стала активной */
+  env?: string;
+  /** envs — список сред приложения для селектора пульта */
+  envs?: PultEnv[];
 }
 
 /** Заголовок и текст уведомления от пульта: строки в лимите — { title, body }, иначе { error } словами. */
@@ -87,18 +113,18 @@ export function notifyArgs(title: unknown, body: unknown): { title: string; body
 /**
  * Кадр от пульта: объект с числовым id и известным типом; у портовых — целый порт 1…65535 (иначе ответ-отказ, не тишина);
  * у уведомления — строки в лимите (иначе тоже отказ с тем же id); у ui.set — ui «old» | «new»; у app.settings —
- * необязательный tab (строка до TAB_MAX знаков).
+ * необязательный tab (строка до TAB_MAX знаков); у env.switch — env (непустая строка до ENV_ID_MAX).
  */
 export function parsePultFrame(data: unknown): { frame: PultFrame | null; reply?: PultReply } {
   if (!data || typeof data !== 'object') return { frame: null };
-  const { id, type, port, title, body, ui, tab } = data as Record<string, unknown>;
-  if (type !== 'perimeter:forward' && type !== 'perimeter:unforward' && type !== 'perimeter:forwards' && type !== 'perimeter:notify' && type !== 'perimeter:ui.get' && type !== 'perimeter:ui.set' && type !== 'perimeter:app.settings') return { frame: null };
+  const { id, type, port, title, body, ui, tab, env } = data as Record<string, unknown>;
+  if (type !== 'perimeter:forward' && type !== 'perimeter:unforward' && type !== 'perimeter:forwards' && type !== 'perimeter:notify' && type !== 'perimeter:ui.get' && type !== 'perimeter:ui.set' && type !== 'perimeter:app.settings' && type !== 'perimeter:env.switch' && type !== 'perimeter:pult.reload') return { frame: null };
   if (typeof id !== 'number' || !Number.isFinite(id)) return { frame: null };
   if (type === 'perimeter:notify') {
     const args = notifyArgs(title, body);
     return 'error' in args ? { frame: null, reply: { id, type, ok: false, reason: 'error', message: args.error } } : { frame: { id, type, title: args.title, body: args.body } };
   }
-  if (type === 'perimeter:forwards' || type === 'perimeter:ui.get') return { frame: { id, type } };
+  if (type === 'perimeter:forwards' || type === 'perimeter:ui.get' || type === 'perimeter:pult.reload') return { frame: { id, type } };
   if (type === 'perimeter:ui.set') {
     if (!uiIs(ui)) return { frame: null, reply: { id, type, ok: false, reason: 'error', message: UI_ERROR } };
     return { frame: { id, type, ui } };
@@ -106,6 +132,10 @@ export function parsePultFrame(data: unknown): { frame: PultFrame | null; reply?
   if (type === 'perimeter:app.settings') {
     if (tab !== undefined && (typeof tab !== 'string' || tab.length > TAB_MAX)) return { frame: null, reply: { id, type, ok: false, reason: 'error', message: `раздел настроек — строка до ${TAB_MAX} знаков` } };
     return { frame: { id, type, tab } };
+  }
+  if (type === 'perimeter:env.switch') {
+    if (typeof env !== 'string' || env === '' || env.length > ENV_ID_MAX) return { frame: null, reply: { id, type, ok: false, reason: 'error', message: ENV_ERROR } };
+    return { frame: { id, type, env } };
   }
   const p = Number(port);
   if (!portIs(p)) return { frame: null, reply: { id, type, ok: false, reason: 'error', message: 'неверный номер порта' } };
@@ -124,6 +154,43 @@ const uiIs = (u: unknown): u is PultUi => u === 'old' || u === 'new';
 export const forwardsOf = (list: readonly Forward[] | undefined, connId: string): Forward[] =>
   (list ?? []).filter((f): f is Forward => !!f && f.connId === connId && portIs(f.remotePort) && portIs(f.localPort) && typeof f.url === 'string');
 
+/**
+ * Среды приложения для селектора пульта: включённые, что открываются новым интерфейсом (Perimeter v2, бета с «новым»),
+ * и «без портов» (uiBlocked — под общим «новым» остались в старом: серым с подсказкой); бета под общим «старым» в списке
+ * нет — её окно показывает старым интерфейсом. Порядок — как в окне.
+ */
+export function envsForPult(list: ReadonlyArray<Pick<Conn, 'id' | 'name' | 'enabled' | 'product' | 'ui' | 'uiBlocked' | 'kind'>>): PultEnv[] {
+  const out: PultEnv[] = [];
+  for (const c of list) {
+    if (c.enabled === false || typeof c.id !== 'string' || c.id === '') continue;
+    const isNew = c.product === 'v2' || c.ui === 'new';
+    if (!isNew && !c.uiBlocked) continue;
+    if (out.some((e) => e.id === c.id)) continue;
+    out.push({
+      id: c.id.slice(0, ENV_ID_MAX), name: String(c.name ?? c.id).slice(0, ENV_NAME_MAX), ui: isNew ? 'new' : 'old',
+      ...(c.uiBlocked ? { blocked: true } : {}), ...(c.kind === 'local' ? { local: true } : {}), ...(c.product === 'v2' || c.product === 'beta' ? { product: c.product } : {}),
+    });
+  }
+  // «Этот компьютер» первым, затем серверы в порядке окна (как в списке старого окна)
+  out.sort((a, b) => Number(b.local === true) - Number(a.local === true));
+  return out.length > ENV_LIST_MAX ? out.slice(0, ENV_LIST_MAX) : out;
+}
+
+/** Список сред от окна (адрес страницы или событие моста): целые записи, уникальные по id, не больше ENV_LIST_MAX; ui — 'new' | 'old'. */
+export function parsePultEnvs(data: unknown): PultEnv[] {
+  if (!Array.isArray(data)) return [];
+  const out: PultEnv[] = [];
+  for (const e of data) {
+    if (!e || typeof e !== 'object') continue;
+    const { id, name, ui, blocked, local, product } = e as Record<string, unknown>;
+    if (typeof id !== 'string' || id === '' || id.length > ENV_ID_MAX || typeof name !== 'string' || name === '' || name.length > ENV_NAME_MAX || !uiIs(ui)) continue;
+    if (out.some((x) => x.id === id)) continue;
+    out.push({ id, name, ui, ...(blocked === true ? { blocked: true } : {}), ...(local === true ? { local: true } : {}), ...(product === 'v2' || product === 'beta' ? { product } : {}) });
+    if (out.length >= ENV_LIST_MAX) break;
+  }
+  return out;
+}
+
 /** Ответы моста на кадры пульта — без DOM, над IPC: «этот компьютер» отказывает без единого вызова IPC. */
 export function createPultBridge(o: { connId: string; local: boolean; ipc: PultIpc; host?: PultHost; toast?: () => string | null }): { handle(frame: PultFrame): Promise<PultReply>; forwardsEvent(list: readonly Forward[] | undefined): PultReply } {
   return {
@@ -136,7 +203,7 @@ export function createPultBridge(o: { connId: string; local: boolean; ipc: PultI
         try { o.ipc.notify(frame.title!, frame.body ?? ''); return { ...base, ok: true }; } catch (e) { return fail(ipcErrorText(e)); }
       }
       // про само приложение — тоже про окно, не про среду: обе стороны (bridge=1 и bridge=local) спрашивают окно
-      if (frame.type === 'perimeter:ui.get' || frame.type === 'perimeter:ui.set' || frame.type === 'perimeter:app.settings') {
+      if (frame.type === 'perimeter:ui.get' || frame.type === 'perimeter:ui.set' || frame.type === 'perimeter:app.settings' || frame.type === 'perimeter:env.switch' || frame.type === 'perimeter:pult.reload') {
         const host = o.host;
         if (!host) return fail(NO_HOST);
         try {
@@ -151,7 +218,14 @@ export function createPultBridge(o: { connId: string; local: boolean; ipc: PultI
             await host.setUi(frame.ui!);
             return { ...base, ok: true, ui: frame.ui };
           }
-          host.openSettings(frame.tab);
+          if (frame.type === 'perimeter:app.settings') { host.openSettings(frame.tab); return { ...base, ok: true }; }
+          if (frame.type === 'perimeter:env.switch') {
+            if (!host.switchEnv) return fail('смена среды — только в приложении');
+            await host.switchEnv(frame.env!);
+            return { ...base, ok: true, env: frame.env };
+          }
+          if (!host.reload) return fail(RELOAD_ERROR);
+          host.reload();
           return { ...base, ok: true };
         } catch (e) { return fail(ipcErrorText(e)); }
       }
@@ -203,17 +277,23 @@ export function fakeChannel(): ChannelLike {
   return { port1, port2 };
 }
 
+/** Отцепить мост: снять dom-ready, закрыть порт, отписаться от onForwards; pushEnvs — событие списка сред пульту (detach.envs()). */
+export interface PultDetach { (): void; envs(): void }
+
 /**
  * Мост на webview открытой среды: dom-ready → новый MessageChannel, порт2 — гостю с targetOrigin app://perimeter;
  * по порту1 — кадры пульта → ответы, а изменения списка пробросов (onForwards, если есть) — событием пульту.
- * Возвращает detach (снять dom-ready, закрыть порт, отписаться от onForwards — если preload это умеет).
+ * o.envs — текущий список сред для селектора пульта: событием сразу после handshake (адрес страницы мог устареть) и
+ * по detach.envs() при изменении списка. Возвращает detach (снять dom-ready, закрыть порт, отписаться от onForwards —
+ * если preload это умеет).
  */
-export function attachPultBridge(w: PultWebview, o: { connId: string; local: boolean; ipc: PultIpc; host?: PultHost; toast?: () => string | null; channel?: () => ChannelLike }): () => void {
+export function attachPultBridge(w: PultWebview, o: { connId: string; local: boolean; ipc: PultIpc; host?: PultHost; toast?: () => string | null; channel?: () => ChannelLike; envs?: () => PultEnv[] }): PultDetach {
   const bridge = createPultBridge(o);
   const newChannel = o.channel ?? (() => new MessageChannel() as unknown as ChannelLike);
   let port: PortLike | null = null;
   const drop = (): void => { try { port?.close?.(); } catch { /* уже закрыт */ } port = null; };
   const send = (reply: PultReply): void => { try { port?.postMessage(reply); } catch { /* гость ушёл */ } };
+  const pushEnvs = (): void => { if (o.envs) send({ id: null, type: 'perimeter:envs', ok: true, envs: o.envs() }); };
   const handshake = (): void => {
     drop();
     const target = w.contentWindow;
@@ -230,14 +310,18 @@ export function attachPultBridge(w: PultWebview, o: { connId: string; local: boo
       target.postMessage({ type: PULT_HANDSHAKE, conn: o.connId, local: o.local }, PULT_ORIGIN, [ch.port2 as MessagePort]);
     } catch {
       drop(); // targetOrigin не совпал или contentWindow умер — порт не ушёл
+      return;
     }
+    pushEnvs();
   };
   w.addEventListener('dom-ready', handshake);
   const sub = o.ipc.onForwards?.((list) => send(bridge.forwardsEvent(list)));
-  return () => {
+  const detach = (): void => {
     w.removeEventListener('dom-ready', handshake);
     drop();
     // старый preload возвращал промис без отписки — тогда слушатель остаётся, но порт закрыт и send молчит
     (sub as { dispose?: () => void } | undefined)?.dispose?.();
   };
+  detach.envs = pushEnvs;
+  return detach;
 }

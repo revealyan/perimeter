@@ -24,11 +24,13 @@ const withIpc = <T,>(ipc: unknown, fn: () => T): T => { w.perimeterIPC = ipc; tr
 const html = (node: ReactNode): string => renderToString(node);
 
 describe('пульт v2 для «этого компьютера»', () => {
-  it('запущен: webview на локальном хабе (server — имя записи), раздел persist:v2-local-v2, шапка тихая — ни статуса V2Local, ни адреса, пока всё хорошо', async () => {
+  it('запущен: webview на локальном хабе (server — имя записи), раздел persist:v2-local-v2, шапки нет — ни статуса V2Local, ни адреса, пока всё хорошо; envs в адресе', async () => {
     const { V2Console } = await import('./V2Console');
     const out = withIpc({ startV2Local: async () => running }, () => html(<V2Console conn={localV2 as never} envs={[vps as never, localV2 as never]} onSelectEnv={() => undefined} onSettings={() => undefined} onGeneral={() => undefined} />));
-    // envs: сервер v2 «Полигон» — цель переноса (Э2-7): env — метка этой среды, targets — остальные среды v2 с адресом
-    const src = `app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8792&server=${encodeURIComponent('Этот компьютер · v2')}&bridge=local&conn=local-v2&env=${encodeURIComponent('Этот компьютер · v2')}&targets=${encodeURIComponent(JSON.stringify([{ id: 'c-v2', name: 'Полигон', wsUrl: 'ws://127.0.0.1:8801' }]))}`;
+    // envs: сервер v2 «Полигон» — цель переноса (Э2-7): env — метка этой среды, targets — остальные среды v2 с адресом;
+    // список сред пульту (25.12, селектор в его сайдбаре): обе v2 с product v2, «этот компьютер» первым и с local:true
+    const envs = encodeURIComponent(JSON.stringify([{ id: 'local-v2', name: 'Этот компьютер · v2', ui: 'new', local: true, product: 'v2' }, { id: 'c-v2', name: 'Полигон', ui: 'new', product: 'v2' }]));
+    const src = `app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8792&server=${encodeURIComponent('Этот компьютер · v2')}&bridge=local&conn=local-v2&env=${encodeURIComponent('Этот компьютер · v2')}&targets=${encodeURIComponent(JSON.stringify([{ id: 'c-v2', name: 'Полигон', wsUrl: 'ws://127.0.0.1:8801' }]))}&envs=${envs}`;
     expect(out).toContain(`src="${src.replace(/&/g, '&amp;')}"`);
     expect(out).toContain('partition="persist:v2-local-v2"');
     // allowpopups: window.open / target=_blank из пульта (адрес порта, Э3-4) — во внешний браузер через main
@@ -37,19 +39,18 @@ describe('пульт v2 для «этого компьютера»', () => {
     expect(out).not.toContain('v2notice');
     expect(out).not.toContain('ws://127.0.0.1:8792');
     expect(out).not.toContain('ssh');
-    // селектор сред: у «этого компьютера» имя уже с «· v2» — без второго суффикса; у сервера v2 — «· v2»
-    expect(out).toContain('<option value="local-v2" selected="">Этот компьютер · v2</option>');
-    expect(out).toContain('<option value="c-v2">Полигон · v2</option>');
-    expect(out).not.toContain('v2 · v2');
+    // шапки нет (25.12): селектора сред в окне нет — список в адресе пульта, выбор — мостом env.switch; данных об интерфейсе у v2 нет (пульт и есть интерфейс)
+    expect(out).not.toContain('<header');
+    expect(out).not.toContain('<select');
+    expect(out).toContain('data-env="local-v2"');
     expect(out).not.toContain('Запустить');
     expect(out).toContain('Открываю пульт');
-    // у локального v2 нет «Старый интерфейс» в меню (пульт и есть интерфейс); страница локальной среды — пунктом меню
+    // страница локальной среды — из «Настройки → Приложение» пульта (мост app.settings)
     const srcText = readText(new URL('./V2Console.tsx', import.meta.url));
-    expect(srcText).toContain("{local ? 'Настройки этого компьютера…' : 'Настройки сервера…'}");
-    expect(srcText).toContain('{betaNew && <button type="button" role="menuitem"');
-    // «Открыть в браузере» — только у сервера с публичным адресом (в меню, не в шапке)
+    expect(srcText).toContain("openSettings: (tab) => (tab === 'servers' ? onSettings() : onGeneral()),");
+    // меню «…» нет вовсе (25.12): ни «Старого интерфейса» (у v2 и не было), ни «Открыть в браузере»
     expect(out).not.toContain('В браузере');
-    expect(srcText).toContain('{url && <button type="button" role="menuitem"');
+    expect(srcText).not.toContain('role="menuitem"');
   });
 
   it('не запущен: без webview — уведомление под шапкой со статусом (подсказкой) и «Запустить»; запускается — «откроется сам» без адреса, webview и кнопки; упал — то же с кнопкой', async () => {

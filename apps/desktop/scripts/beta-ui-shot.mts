@@ -177,6 +177,12 @@ class Guest {
       await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch, ...(code !== undefined ? { windowsVirtualKeyCode: code, nativeVirtualKeyCode: code } : {}) });
     }
   }
+  /** Клавиша (Escape, Enter) в пульт. */
+  async key(name: 'Escape' | 'Enter' | 'ArrowDown' | 'ArrowUp'): Promise<void> {
+    const code = name === 'Escape' ? 27 : name === 'Enter' ? 13 : name === 'ArrowDown' ? 40 : 38;
+    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: name, code: name, windowsVirtualKeyCode: code });
+    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: name, windowsVirtualKeyCode: code });
+  }
   text(sel: string): Promise<string> { return this.ev(`(document.querySelector(${JSON.stringify(sel)})?.textContent ?? '')`); }
   screen(): Promise<string> { return this.ev(`[...document.querySelectorAll('.term-live .xterm-rows > div')].map((r) => r.textContent ?? '').join('\\n')`); }
   close(): void { this.cdp.close(); }
@@ -367,18 +373,22 @@ try {
   const notices = new Set<string>();
   const titles = new Set<string>();
   let shotStarting = false;
+  let hubAlreadyUp = false;
   {
     const end = Date.now() + 90_000;
-    while (!(await hubStatus()).startsWith('запущен · ws://')) {
-      if (Date.now() > end) throw new Error('не дождался: хаб «запущен · ws://…»');
+    for (;;) {
+      // сначала смотрим окно, потом хаб: иначе при быстром старте хаба заглшку не застать (первая проверка условия уже true)
       const n = await str(`document.querySelector('.v2notice')?.textContent ?? ''`);
       const h = await str(`document.querySelector('.v2-local h2')?.textContent ?? ''`);
+      const up = (await hubStatus()).startsWith('запущен · ws://');
       if (n) { notices.add(n.replace(/\s+/g, ' ').trim()); titles.add(h); if (!shotStarting) { shotStarting = true; await shot('beta-ui-04-starting.png'); } }
+      if (up) { hubAlreadyUp = notices.size === 0; break; }
+      if (Date.now() > end) throw new Error('не дождался: хаб «запущен · ws://…»');
       await sleep(120);
     }
   }
-  check('пока хаб поднимался: заглушка с уведомлением под шапкой — «Пульт запускается — откроется здесь сам» (или «не запущен» с «Запустить», если статус ещё не пришёл), затем само исчезло', [...notices].some((n) => /запускается|не запущен/.test(n)) && (await str(`!!document.querySelector('.v2notice')`)) === 'false', [...notices].join(' / ') || '(уведомления не было)');
-  check('заглушка до хаба — словами («Пульт запускается…» / «Пульт не запущен»), без адреса и слова «хаб-адаптер»', [...titles].length > 0 && [...titles].every((t) => /^Пульт (запускается|не запущен)/.test(t)), [...titles].join(' / '));
+  check('пока хаб поднимался: заглушка с уведомлением над пультом — «Пульт запускается — откроется здесь сам» (или «не запущен» с «Запустить», если статус ещё не пришёл), затем само исчезло', ([...notices].some((n) => /запускается|не запущен/.test(n)) || hubAlreadyUp) && (await str(`!!document.querySelector('.v2notice')`)) === 'false', [...notices].join(' / ') || (hubAlreadyUp ? '(хаб поднялся раньше первого опроса — заглушку не застали)' : '(уведомления не было)'));
+  check('заглушка до хаба — словами («Пульт запускается…» / «Пульт не запущен»), без адреса и слова «хаб-адаптер»', ([...titles].length > 0 && [...titles].every((t) => /^Пульт (запускается|не запущен)/.test(t))) || hubAlreadyUp, [...titles].join(' / ') || '(не застали)');
   const hubView = (await evalIn(cdp!, `window.perimeterIPC.betaHubStatus('local')`)) as { status: string; wsUrl: string; hubPort: number; upstream: string };
   check('betaHubStatus: «запущен · ws://…», бета — демо-сервер (PERIMETER_BETA_UPSTREAM)', hubView.status.startsWith('запущен · ws://') && hubView.upstream === `ws://127.0.0.1:${demoPort}`, JSON.stringify(hubView));
   check(`порт хаба ${hubView.hubPort} слушает (процесс hub-main)`, (await listenerOf(hubView.hubPort)).includes('node') || (await portOpen(hubView.hubPort!)), await listenerOf(hubView.hubPort!));
@@ -417,38 +427,54 @@ try {
     await shot('beta-ui-05-console-toast.png');
     await g.gone(`document.querySelector('.toast') === null`, 9000).then((v) => check('тост гаснет сам (6 с)', v));
     // ─── 3. пульт в webview на хабе-адаптере ───
-    console.log('\n3. пульт: тонкая шапка с меню «…», демо-сессии беты, карточка, терминал, поиск, проекты, аккаунты, 30 сессий и прокрутка');
+    console.log('\n3. пульт без шапки окна (25.12): среда — селектором в сайдбаре пульта, демо-сессии беты, карточка, терминал, поиск, проекты, аккаунты, 30 сессий и прокрутка');
     const src = await str(`document.querySelector('webview')?.getAttribute('src') || ''`);
-    check('адрес пульта: live — хаб-адаптер, server — имя записи, bridge=local&conn=local', src === `app://perimeter/index.html?live=${encodeURIComponent(hubView.wsUrl)}&server=${encodeURIComponent('Этот компьютер')}&bridge=local&conn=local&env=${encodeURIComponent('Этот компьютер')}`, src);
+    // envs — список сред пульту: «этот компьютер» (бета с «новым», local) и стендовый VPS «без портов» (ui old + blocked)
+    // у записи «этого компьютера» продукта нет (бета по умолчанию) — поле не пишем
+    const envsJson = encodeURIComponent(JSON.stringify([{ id: 'local', name: 'Этот компьютер', ui: 'new', local: true }, { id: await vpsId(), name: STAND_VPS, ui: 'old', blocked: true, product: 'beta' }]));
+    check('адрес пульта: live — хаб-адаптер, server — имя записи, bridge=local&conn=local, envs=<json> (локальная + VPS «без портов» серым)', src === `app://perimeter/index.html?live=${encodeURIComponent(hubView.wsUrl)}&server=${encodeURIComponent('Этот компьютер')}&bridge=local&conn=local&env=${encodeURIComponent('Этот компьютер')}&envs=${envsJson}`, src);
     check('раздел хранения persist:v2-local', (await str(`document.querySelector('webview')?.getAttribute('partition') || ''`)) === 'persist:v2-local');
     check('сайдбар беты в окне скрыт (пульт со своим сайдбаром занимает рабочую область)', (await str(`!!document.querySelector('.sidebar')`)) === 'false');
-    // тонкая шапка: переключатель сред («Этот компьютер ▾») и «…»; адрес и состояние хаба — только когда что-то не так
-    const bar = JSON.parse(await str(`(() => { const b = document.querySelector('.v2bar'); const s = document.querySelector('.v2bar-env'); return JSON.stringify({ h: b?.getBoundingClientRect().height, name: s?.selectedOptions[0]?.textContent, options: [...(s?.options ?? [])].map((o) => o.textContent), menu: !!document.querySelector('.v2menu-btn[aria-label="Меню пульта"]'), buttons: [...(b?.querySelectorAll('button') ?? [])].map((x) => x.getAttribute('aria-label') || x.textContent) }); })()`)) as { h: number; name: string; options: string[]; menu: boolean; buttons: string[] };
-    check('шапка — тонкая строка 32 px: селектор сред «Этот компьютер» (вариант VPS — «Полигон (стенд) · старый интерфейс») и одна кнопка «Меню пульта»', bar.h === 32 && bar.name === 'Этот компьютер' && [...bar.options].sort().join('|') === [ `Этот компьютер`, `${STAND_VPS} · старый интерфейс` ].sort().join('|') && bar.menu && bar.buttons.join('|') === 'Меню пульта', JSON.stringify(bar));
-    check('в шапке нет ни «Сервер», ни перезагрузки, ни «Запустить», ни «В браузере» — всё в меню «…»', (await str(`[...document.querySelectorAll('.v2bar button')].map((b) => b.textContent.trim()).join('|')`)) === '');
+    // шапки окна нет: ни селектора сред, ни меню «…»; webview занимает всю высоту рабочей области
+    const work = JSON.parse(await str(`(() => { const w = document.querySelector('.v2-work'); const v = document.querySelector('webview'); const r = w?.getBoundingClientRect(); const vr = v?.getBoundingClientRect(); return JSON.stringify({ header: !!document.querySelector('.v2-work > header, .v2bar, .v2menu'), sel: !!document.querySelector('.v2-work select'), env: w?.getAttribute('data-env'), wh: r?.height, vh: vr?.height, wy: r?.top, vy: vr?.top }); })()`)) as { header: boolean; sel: boolean; env: string; wh: number; vh: number; wy: number; vy: number };
+    check('шапки окна нет: ни <header>, ни селектора, ни меню «…»; webview от верха до низа рабочей области', !work.header && !work.sel && work.env === 'local' && Math.abs(work.vh - work.wh) < 2 && Math.abs(work.vy - work.wy) < 2, JSON.stringify(work));
     await g.wait(`document.querySelectorAll('.side .srow').length >= 5`, 'сайдбар пульта: сессии беты', 20_000);
     const rows = (await g.ev(`[...document.querySelectorAll('.side .srow')].map((e) => (e.textContent ?? '').slice(0, 40))`)) as string[];
     check('пульт: список демо-сессий беты через адаптер', rows.length >= 5 && rows.some((r) => /деплой/.test(r)), rows.join(' | ').slice(0, 200));
+    // среда — вверху сайдбара пульта: «Этот компьютер ▾» на месте ветки/сервера, кнопка скрытия — справа от неё
+    const env = JSON.parse(await g.ev(`(() => { const b = document.querySelector('.senv [data-live="env-pick"], [data-live="env-pick"] .senv-btn') ?? document.querySelector('.senv-btn'); const r = b?.getBoundingClientRect(); const stg = document.querySelector('.stg')?.getBoundingClientRect(); return JSON.stringify({ name: document.querySelector('.senv-btn .pick-nm')?.textContent ?? '', env: document.querySelector('[data-live="env-pick"]')?.getAttribute('data-env') ?? '', icon: document.querySelector('.senv-btn .ic')?.className ?? '', y: r?.top, x: r?.left, stgX: stg?.left, stgY: stg?.top, navY: document.querySelector('.snav')?.getBoundingClientRect().top, expanded: b?.getAttribute('aria-expanded') }); })()`)) as { name: string; env: string; icon: string; y: number; x: number; stgX: number; stgY: number; navY: number; expanded: string };
+    check('среда — вверху сайдбара пульта: «Этот компьютер ▾» с иконкой ноутбука (data-env local), строка в полосе кнопки скрытия, разделы — ниже', env.name === 'Этот компьютер' && env.env === 'local' && /ic-laptop/.test(env.icon) && env.y < 45 && env.x < 20 && env.stgX > env.x + 100 && Math.abs(env.stgY - env.y) < 20 && env.navY > env.y + 20, JSON.stringify(env));
     await sleep(700);
     await shot('beta-ui-06-console-list.png');
-    // меню «…»: настройки приложения, старый интерфейс, перезагрузить пульт, настройки этого компьютера
-    await evalIn(cdp!, `document.querySelector('.v2menu-btn').click(); 'ok'`);
-    await until('меню пульта открыто', async () => (await str(`!!document.querySelector('.v2menu-pop[role="menu"]')`)) === 'true', 5_000);
-    const items = (await str(`JSON.stringify([...document.querySelectorAll('.v2menu-pop [role="menuitem"]')].map((e) => e.textContent.trim()))`));
-    check('меню «…»: «Настройки приложения…», «Старый интерфейс», «Перезагрузить пульт», «Настройки этого компьютера…» (без «Открыть в браузере» — нет публичного адреса)', items === JSON.stringify(['Настройки приложения…', 'Старый интерфейс', 'Перезагрузить пульт', 'Настройки этого компьютера…']), items);
-    check('кнопка меню — aria-expanded', (await str(`document.querySelector('.v2menu-btn').getAttribute('aria-expanded')`)) === 'true');
+    // меню среды: «Этот компьютер» (выбран) и «Полигон (стенд)» — серым «без портов — старый интерфейс», не выбирается; Esc закрывает
+    await g.click('.senv-btn');
+    await g.wait(`document.querySelector('[role="menu"][aria-label="Среда приложения"]') !== null`, 'меню среды открыто', 5_000);
+    const envItems = JSON.parse(await g.ev(`(() => { const m = document.querySelector('[role="menu"][aria-label="Среда приложения"]'); return JSON.stringify({ items: [...m.querySelectorAll('[role="menuitem"]')].map((e) => ({ text: e.querySelector('b')?.firstChild?.textContent ?? '', dis: e.disabled || e.getAttribute('aria-disabled') === 'true', right: e.querySelector('.r')?.textContent ?? '', hint: e.querySelector('.menu-hint')?.textContent ?? '', hot: e.classList.contains('hot'), icon: e.querySelector('.ic')?.className ?? '', tip: e.getAttribute('title') ?? '' })), open: document.querySelector('.senv-btn')?.getAttribute('aria-expanded'), focused: document.activeElement?.getAttribute('role') }); })()`)) as { items: Array<{ text: string; dis: boolean; right: string; hint: string; hot: boolean; icon: string; tip: string }>; open: string; focused: string };
+    check('меню среды: «Этот компьютер» (выбран, ноутбук) и «Полигон (стенд)» — disabled, серым, справа «без портов — старый интерфейс», подсказка про транспорт «порт»; меню открылось с фокусом на пункте', envItems.items.length === 2 && envItems.items[0]!.text === 'Этот компьютер' && envItems.items[0]!.hot && !envItems.items[0]!.dis && /ic-laptop/.test(envItems.items[0]!.icon) && envItems.items[1]!.text === STAND_VPS && envItems.items[1]!.dis && envItems.items[1]!.hint === 'без портов — старый интерфейс' && /ic-server/.test(envItems.items[1]!.icon) && /порт/.test(envItems.items[1]!.tip) && envItems.open === 'true' && envItems.focused === 'menuitem', JSON.stringify(envItems));
     await sleep(400);
     await shot('beta-ui-07-menu.png');
-    await evalIn(cdp!, `document.querySelector('.v2menu-pop [role="menuitem"]:last-child').click(); 'ok'`);
-    await until('меню закрыто, страница сервера «этого компьютера»', async () => (await str(`!!document.querySelector('.spage') && !!document.querySelector('.conn-product')`)) === 'true' && (await str(`document.querySelector('.conn-product')?.getAttribute('data-local-product') ?? ''`)) !== '', 10_000);
+    // клик по серому — ничего: окно на пульте, тоста нет
+    await g.click('[role="menu"][aria-label="Среда приложения"] .mi.dis');
+    await sleep(400);
+    check('серый «Полигон (стенд)» не выбирается: меню открыто, окно на пульте', (await g.ev(`document.querySelector('[role="menu"][aria-label="Среда приложения"]') !== null && document.querySelector('.toast') === null`)) === true && (await consoleShown()));
+    await g.key('Escape');
+    await g.wait(`document.querySelector('[role="menu"][aria-label="Среда приложения"]') === null`, 'Esc закрыл меню среды', 5_000);
+    check('Esc закрывает меню среды и возвращает фокус кнопке', (await g.ev(`document.activeElement === document.querySelector('.senv-btn')`)) === true);
+    // «Настройки этого компьютера…» — теперь из пульта: Настройки → Общие → Приложение → Среда → «Настроить…» → страница сервера окна
+    await g.click('.spill');
+    await g.wait(`document.querySelector('[data-live="env-settings"]') !== null`, '«Общие» пульта: блок «Приложение» со строкой «Среда»', 20_000);
+    const appRows0 = (await g.ev(`(() => { const page = document.querySelector('[data-live="general"]'); return { heads: [...page.querySelectorAll('h2.sec')].map((h) => h.textContent).slice(0, 2), titles: [...page.querySelectorAll('.set b')].map((b) => b.textContent).slice(0, 5), env: page.querySelector('[data-live="env-settings"]')?.closest('.set')?.querySelector('.st')?.textContent ?? '' }; })()`)) as { heads: string[]; titles: string[]; env: string };
+    check('«Общие» пульта: блок «Приложение» — Интерфейс, Тема и палитра, Среда («Этот компьютер»), Настройки приложения…, Перезагрузить пульт', appRows0.heads[0] === 'Приложение' && appRows0.titles.join('|') === 'Интерфейс|Тема и палитра|Среда|Настройки приложения…|Перезагрузить пульт' && appRows0.env === 'Этот компьютер', JSON.stringify(appRows0));
+    await g.click('[data-live="env-settings"]');
+    g.close();
+    await until('страница сервера «этого компьютера»', async () => (await str(`!!document.querySelector('.spage') && !!document.querySelector('.conn-product')`)) === 'true' && (await str(`document.querySelector('.conn-product')?.getAttribute('data-local-product') ?? ''`)) !== '', 10_000);
     const newSettings = await str(`document.querySelector('.spage')?.textContent || ''`);
-    check('«Настройки этого компьютера…» → страница сервера окна: «бета | Perimeter v2» (два), data-beta-ui new, подсказка про пульт', (await str(`[...document.querySelectorAll('.conn-product [role="radio"]')].map((b) => b.textContent).join('|')`)) === 'бета|Perimeter v2' && (await str(`document.querySelector('.conn-product')?.getAttribute('data-beta-ui')`)) === 'new' && newSettings.includes('новый пульт в рабочей области'));
+    check('«Среда → Настроить…» → страница сервера окна: «бета | Perimeter v2» (два), data-beta-ui new, подсказка про пульт', (await str(`[...document.querySelectorAll('.conn-product [role="radio"]')].map((b) => b.textContent).join('|')`)) === 'бета|Perimeter v2' && (await str(`document.querySelector('.conn-product')?.getAttribute('data-beta-ui')`)) === 'new' && newSettings.includes('новый пульт в рабочей области'));
     check('транспорт «порт», «без портов» выключен с подсказкой', (await str(`document.querySelector('.conn-transport:not(.conn-product) [role="radio"][aria-checked="true"]')?.textContent`)) === 'порт' && (await str(`document.querySelector('.conn-transport:not(.conn-product) [role="radio"][aria-checked="false"][disabled]')?.textContent`)) === 'без портов', await str(`[...document.querySelectorAll('.conn-transport:not(.conn-product) [role="radio"]')].map((b) => b.textContent + (b.disabled ? '(выкл)' : '')).join('|')`));
     check('подсказка: адаптеру нужен порт (ws://127.0.0.1:8791), на старом интерфейсе транспорт вернётся', newSettings.includes('адаптер подключается к supervisor’у по ws://127.0.0.1:8791') && newSettings.includes('транспорт вернётся прежним'), newSettings.replace(/\s+/g, ' ').slice(300, 700));
     await shot('beta-ui-08-this-computer.png');
     // Escape в настройках окна — снова пульт: страница настроек подменяла рабочую область, webview пересоздан (новая цель CDP);
     // хаб при этом не перезапускался — тот же адрес
-    g.close();
     await evalIn(cdp!, `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 'ok'`);
     await until('настройки закрыты — снова пульт', async () => (await consoleShown()) && (await str(`!!document.querySelector('.spage')`)) === 'false', 10_000);
     g = await consoleUp();
@@ -470,6 +496,49 @@ try {
     await g.click('.perm button', 'Разрешить');
     await g.wait(`document.querySelector('.perm') === null`, 'карточка разрешения ушла после «Разрешить»', 15_000);
     check('«Разрешить» → карточка ушла (ответ ушёл бете)', true);
+
+    // лента открывается внизу и держится (25.12): 8 реплик с пульта — демо-агент отвечает, лента растёт вниз; колесо вверх —
+    // прилипание отпущено, кнопка «вниз»; клик — снова к последней записи
+    console.log('\n   длинная лента: открытия внизу, прилипание, кнопка «вниз»');
+    const feedPos = (): Promise<{ top: number; max: number; stuck: string; count: string; down: boolean }> => g.ev(`(() => { const f = document.querySelector('.feed'); return { top: Math.round(f.scrollTop), max: Math.round(f.scrollHeight - f.clientHeight), stuck: document.querySelector('.feedwrap')?.getAttribute('data-stuck') ?? '', count: f.getAttribute('data-feed-count') ?? '', down: document.querySelector('.feed-down') !== null }; })()`) as Promise<{ top: number; max: number; stuck: string; count: string; down: boolean }>;
+    const feedOpened = await feedPos();
+    check(`сессия открыта внизу: scrollTop = конец (${feedOpened.top}/${feedOpened.max}), прилипание держится`, feedOpened.stuck === '1' && feedOpened.top === feedOpened.max, JSON.stringify(feedOpened));
+    for (let i = 1; i <= 8; i++) {
+      await g.type('.ctext', `вопрос ${i}: проверь сборку и напиши отчёт`);
+      await g.click('button.send[aria-label="Отправить"]');
+      await sleep(900);
+    }
+    await g.wait(`Number(document.querySelector('.feed')?.getAttribute('data-feed-count') ?? '0') >= ${Number(feedOpened.count) + 8}`, 'реплики в ленте', 20_000);
+    await sleep(1200);
+    const feedGrown = await feedPos();
+    check(`8 реплик — лента выросла (${feedOpened.count} → ${feedGrown.count}) и всё ещё внизу (последнее сообщение над композером)`, Number(feedGrown.count) >= Number(feedOpened.count) + 8 && feedGrown.stuck === '1' && feedGrown.top === feedGrown.max && !feedGrown.down, JSON.stringify(feedGrown));
+    await g.wheel('.feed', -600);
+    await sleep(500);
+    const up = await feedPos();
+    check('колесо вверх — прилипание отпущено (data-stuck 0), кнопка «вниз» появилась', up.stuck === '0' && up.down && up.top < up.max, JSON.stringify(up));
+    await g.type('.ctext', 'вопрос 9: проверь сборку и напиши отчёт');
+    await g.click('button.send[aria-label="Отправить"]');
+    await sleep(1200);
+    const kept = await feedPos();
+    check('новая запись при прокрученной вверх ленте не дёргает прокрутку (top тот же)', kept.top === up.top && kept.stuck === '0' && kept.down, JSON.stringify(kept));
+    await sleep(400);
+    await shot('beta-ui-09a-feed-up.png');
+    await g.click('.feed-down');
+    await sleep(400);
+    const back = await feedPos();
+    check('кнопка «вниз» — снова к последней записи, прилипание вернулось', back.stuck === '1' && back.top === back.max && !back.down, JSON.stringify(back));
+    // смена сессии — снова вниз: уехали вверх, открыли другую и вернулись
+    await g.wheel('.feed', -900);
+    await sleep(300);
+    await g.click('.side .srow', 'редизайн');
+    await g.wait(`document.querySelector('.mhead .ttl')?.textContent?.includes('редизайн')`, 'другая сессия', 10_000);
+    await g.click('.side .srow', 'деплой');
+    await g.wait(`document.querySelector('.mhead .ttl')?.textContent?.includes('деплой')`, 'вернулись', 10_000);
+    await sleep(500);
+    const again = await feedPos();
+    check('вернулись в сессию, где уехали вверх, — открыта внизу', again.stuck === '1' && again.top === again.max, JSON.stringify(again));
+    await sleep(400);
+    await shot('beta-ui-09b-feed-bottom.png');
 
     // терминал: term.open → бета (демо-сервер), ввод с пульта → вывод обратно
     await g.click('button.cadd');
@@ -637,8 +706,8 @@ try {
   try {
     await g4.click('.spill');
     await g4.wait(`document.querySelector('[data-live="app-ui"]') !== null`, '«Общие» пульта: блок «Приложение» с «Интерфейс» через мост', 20_000);
-    const appRows = (await g4.ev(`(() => { const page = document.querySelector('[data-live="general"]'); const sets = [...page.querySelectorAll('.set')]; const seg = page.querySelector('[data-live="app-ui"] [role="radiogroup"][aria-label="Интерфейс"]'); return { first: sets[0]?.getAttribute('data-live') ?? '', n: sets.length, ui: page.querySelector('[data-live="app-ui"]')?.getAttribute('data-ui'), options: [...(seg?.querySelectorAll('[role="radio"]') ?? [])].map((b) => b.textContent + (b.getAttribute('aria-checked') === 'true' ? '*' : '')), heads: [...page.querySelectorAll('h2.sec')].map((h) => h.textContent), titles: sets.slice(0, 3).map((s) => s.querySelector('b')?.textContent), open: !!page.querySelector('[data-live="app-ui"] ~ .set button') }; })()`)) as { first: string; ui: string; options: string[]; heads: string[]; titles: string[] };
-    check('«Общие» пульта: первым блок «Приложение», первая строка «Интерфейс: старый | новый» (выбран новый), затем «Тема и палитра», «Настройки приложения…»', appRows.first === 'app-ui' && appRows.ui === 'new' && appRows.options.join('|') === 'старый|новый*' && appRows.heads[0] === 'Приложение' && appRows.titles.join('|') === 'Интерфейс|Тема и палитра|Настройки приложения…', JSON.stringify(appRows));
+    const appRows = (await g4.ev(`(() => { const page = document.querySelector('[data-live="general"]'); const sets = [...page.querySelectorAll('.set')]; const seg = page.querySelector('[data-live="app-ui"] [role="radiogroup"][aria-label="Интерфейс"]'); return { first: sets[0]?.getAttribute('data-live') ?? '', n: sets.length, ui: page.querySelector('[data-live="app-ui"]')?.getAttribute('data-ui'), options: [...(seg?.querySelectorAll('[role="radio"]') ?? [])].map((b) => b.textContent + (b.getAttribute('aria-checked') === 'true' ? '*' : '')), heads: [...page.querySelectorAll('h2.sec')].map((h) => h.textContent), titles: sets.slice(0, 5).map((s) => s.querySelector('b')?.textContent), open: !!page.querySelector('[data-live="app-ui"] ~ .set button') }; })()`)) as { first: string; ui: string; options: string[]; heads: string[]; titles: string[] };
+    check('«Общие» пульта: первым блок «Приложение», первая строка «Интерфейс: старый | новый» (выбран новый), затем «Тема и палитра», «Среда», «Настройки приложения…», «Перезагрузить пульт»', appRows.first === 'app-ui' && appRows.ui === 'new' && appRows.options.join('|') === 'старый|новый*' && appRows.heads[0] === 'Приложение' && appRows.titles.join('|') === 'Интерфейс|Тема и палитра|Среда|Настройки приложения…|Перезагрузить пульт', JSON.stringify(appRows));
     check('подсказка строки «Интерфейс»: новый — этот пульт; старый — прежний вид; переключатель — и в настройках приложения', (await g4.text('[data-live="app-ui"] small')).includes('новый — этот пульт в окне приложения; старый — прежний вид'));
     await sleep(500);
     await g4.shot('beta-ui-24-pult-general.png');
@@ -669,12 +738,30 @@ try {
     await shot('beta-ui-26-new-again.png');
   } finally { g4b.close(); }
 
-  // ─── 5. селектор сред в шапке → стендовый VPS «без портов»: старый интерфейс со строками ───
-  console.log('\n5. шапка → селектор сред → стендовый VPS «без портов»: старый интерфейс, строки «бета · новый UI · открыть пульт →» и «без портов»');
+  // ─── 5. среда «без портов» в меню пульта — серым; окно с ней как активной — старый интерфейс со строками ───
+  console.log('\n5. VPS «без портов»: в меню среды пульта — серым (не выбрать); окно с ним как активной средой — старый интерфейс, строки «бета · новый UI · открыть пульт →» и «без портов»');
   const vps = await vpsId();
-  const picked = await str(`(() => { const s = document.querySelector('.v2bar-env'); if (!s) return ''; const opts = [...s.options].map((o) => o.value); if (!opts.includes(${JSON.stringify(vps)})) return 'нет варианта: ' + opts.join(','); s.value = ${JSON.stringify(vps)}; s.dispatchEvent(new Event('change', { bubbles: true })); return 'ok'; })()`);
-  check('в селекторе сред шапки есть стендовый VPS («… · старый интерфейс»)', picked === 'ok', picked);
-  await until('старый интерфейс со строкой «без портов — старый интерфейс»', async () => (await offlineRows()).includes('без портов — старый интерфейс'), 15_000);
+  const g5a = await consoleUp();
+  try {
+    await g5a.click('.senv-btn');
+    await g5a.wait(`document.querySelector('[role="menu"][aria-label="Среда приложения"]') !== null`, 'меню среды открыто', 5_000);
+    const item = (await g5a.ev(`(() => { const e = [...document.querySelectorAll('[role="menu"][aria-label="Среда приложения"] [role="menuitem"]')].find((x) => (x.textContent ?? '').includes(${JSON.stringify(STAND_VPS)})); if (!e) return null; return { dis: e.disabled, aria: e.getAttribute('aria-disabled'), cls: e.className, hint: e.querySelector('.menu-hint')?.textContent ?? '', tip: e.getAttribute('title') ?? '', op: getComputedStyle(e).opacity }; })()`)) as null | { dis: boolean; aria: string; cls: string; hint: string; tip: string; op: string };
+    check('в меню среды пульта стендовый VPS — серым (disabled, opacity < 1), «без портов — старый интерфейс», подсказка про транспорт «порт»', item !== null && item.dis && item.aria === 'true' && /\bdis\b/.test(item.cls) && item.hint === 'без портов — старый интерфейс' && /порт/.test(item.tip) && Number(item.op) < 1, JSON.stringify(item));
+    // мост env.switch (25.12): пульт просит окно сменить среду на несуществующую — окно отказывает словами, среда та же
+    const bad = (await g5a.ev(`window.__pult.switchEnv('no-such-env')`)) as { ok: boolean; message?: string; env?: string };
+    check('мост env.switch: несуществующая среда → отказ словами («среды «no-such-env» нет в списке окна»), окно на пульте', bad?.ok === false && /нет в списке окна/.test(bad.message ?? '') && (await consoleShown()), JSON.stringify(bad));
+    // текущая — окно отвечает ok с env, ничего не меняется (V2Console key тот же — webview не пересоздан)
+    const same = (await g5a.ev(`window.__pult.switchEnv('local')`)) as { ok: boolean; env?: string };
+    check('мост env.switch: текущая среда → ok { env: local }, пульт не перезагружался', same?.ok === true && same.env === 'local' && (await consoleShown()), JSON.stringify(same));
+    const envsNow = (await g5a.ev(`JSON.stringify(window.__pult.appEnvs())`)) as string;
+    check('список сред пришёл событием моста после handshake (та же пара: local + VPS «без портов»)', envsNow === JSON.stringify([{ id: 'local', name: 'Этот компьютер', ui: 'new', local: true }, { id: vps, name: STAND_VPS, ui: 'old', blocked: true, product: 'beta' }]), envsNow);
+    await g5a.key('Escape');
+    await g5a.wait(`document.querySelector('[role="menu"][aria-label="Среда приложения"]') === null`, 'меню закрыто', 5_000);
+  } finally { g5a.close(); }
+  // окно с VPS как активной средой (выбор из старого сайдбара или сохранённый): под общим «новым» VPS «без портов» — старый интерфейс
+  await evalIn(cdp!, `localStorage.setItem('perimeter:env', ${JSON.stringify(vps)}); 'ok'`);
+  await cdp.send('Page.reload');
+  await until('старый интерфейс со строкой «без портов — старый интерфейс»', async () => (await offlineRows()).includes('без портов — старый интерфейс'), 20_000);
   const row = await offlineRows();
   check('сайдбар старого интерфейса: «Этот компьютер: бета · новый UI · открыть пульт →» и ««Полигон (стенд)»: без портов — старый интерфейс · настройки сервера →»', row.includes('бета · новый UI') && row.includes('открыть пульт →') && row.includes('без портов — старый интерфейс') && row.includes('настройки сервера →'), row);
   check('строке «без портов» — подсказка «переключите транспорт на «порт» в настройках сервера»', (await str(`document.querySelector('.env-stdio-old .env-off')?.getAttribute('data-tip') ?? ''`)).includes('переключите транспорт на «порт» в настройках сервера'));
@@ -698,8 +785,14 @@ try {
   await evalIn(cdp!, `(() => { const b = [...document.querySelectorAll('.env-offline')].find((e) => (e.textContent ?? '').includes('бета · новый UI'))?.querySelector('.link-btn'); if (!b) return ''; b.click(); return 'ok'; })()`);
   await until('пульт снова в рабочей области', consoleShown, 15_000);
   const g5 = await consoleUp();
-  g5.close();
-  check('«открыть пульт →» — снова пульт на том же хабе (адрес тот же)', (await hubStatus()).startsWith('запущен · ws://') && (await str(`document.querySelector('.v2bar-env')?.value ?? ''`)) === 'local');
+  try {
+    check('«открыть пульт →» — снова пульт на том же хабе (адрес тот же), среда в сайдбаре — «Этот компьютер»', (await hubStatus()).startsWith('запущен · ws://') && (await g5.ev(`document.querySelector('[data-live="env-pick"]')?.getAttribute('data-env')`)) === 'local');
+    await g5.ev(`(() => { const f = document.querySelector('.senv-btn'); f.click(); return 'ok'; })()`);
+    await g5.wait(`document.querySelector('[role="menu"][aria-label="Среда приложения"]') !== null`, 'меню среды', 5_000);
+    await g5.ev(`(() => { const items = [...document.querySelectorAll('[role="menu"][aria-label="Среда приложения"] [role="menuitem"]')]; const cur = items.find((e) => e.classList.contains('hot')); cur.click(); return 'ok'; })()`); // текущая — ничего не меняется
+    await sleep(300);
+    check('выбор текущей среды — без действий: окно на пульте, тоста нет', (await consoleShown()) && (await g5.ev(`document.querySelector('.toast') === null`)));
+  } finally { g5.close(); }
 
   // ─── 6. светлая тема пульта и узкое окно ───
   console.log('\n6. светлая тема пульта («Внешний вид → Тема: Светлая») и узкое окно (960×720 — минимум окна)');
@@ -730,8 +823,8 @@ try {
     await sleep(1200);
     const size1 = await windowSize();
     check(`окно сужено: ${size0.w}×${size0.h} → ${size1.w}×${size1.h}`, size1.w === 960 && size1.h === 720 && size1.w < size0.w, `${size0.w}×${size0.h} → ${size1.w}×${size1.h}`);
-    const narrow = JSON.parse(await str(`(() => { const b = document.querySelector('.v2bar'); const s = document.querySelector('.v2bar-env'); const w = document.querySelector('webview'); return JSON.stringify({ bar: b?.getBoundingClientRect().width, sel: s?.getBoundingClientRect().width, name: s?.selectedOptions[0]?.textContent, web: w?.getBoundingClientRect().width }); })()`)) as { bar: number; sel: number; name: string; web: number };
-    check('в узком окне шапка та же: селектор «Этот компьютер» и «…» на месте, пульт занимает ширину окна', narrow.name === 'Этот компьютер' && narrow.sel > 50 && Math.abs(narrow.web - narrow.bar) < 4, JSON.stringify(narrow));
+    const narrow = JSON.parse(await str(`(() => { const w = document.querySelector('.v2-work'); const v = document.querySelector('webview'); return JSON.stringify({ work: w?.getBoundingClientRect().width, header: !!document.querySelector('.v2-work > header'), web: v?.getBoundingClientRect().width, wh: w?.getBoundingClientRect().height, vh: v?.getBoundingClientRect().height }); })()`)) as { work: number; header: boolean; web: number; wh: number; vh: number };
+    check('в узком окне шапки по-прежнему нет: пульт занимает всю рабочую область (ширина и высота)', !narrow.header && Math.abs(narrow.web - narrow.work) < 4 && Math.abs(narrow.vh - narrow.wh) < 2, JSON.stringify(narrow));
     await sleep(600);
     await shot('beta-ui-32-narrow.png');
     const inner = (await g6.ev(`({ w: window.innerWidth, h: window.innerHeight, head: !!document.querySelector('.mhead'), rail: !!document.querySelector('.railbtn[aria-label="Показать сайдбар"]'), side: document.querySelector('.side')?.getBoundingClientRect().width ?? 0, feed: !!document.querySelector('.feed'), cards: !!document.querySelector('[data-live="cards"]') })`)) as { w: number; h: number; head: boolean; rail: boolean; side: number; feed: boolean; cards: boolean };
@@ -741,7 +834,24 @@ try {
     await g6.click('.railbtn[aria-label="Показать сайдбар"]');
     await g6.wait(`(document.querySelector('.side')?.getBoundingClientRect().width ?? 0) > 150`, 'сайдбар раскрылся в узком окне', 5_000);
     const sideN = (await g6.ev(`({ w: document.querySelector('.side').getBoundingClientRect().width, rows: document.querySelectorAll('.plist .srow').length, spill: !!document.querySelector('.spill') })`)) as { w: number; rows: number; spill: boolean };
-    check(`сайдбар в узком окне по кнопке: ${sideN.w} px, строк ${sideN.rows}, «Настройки» на месте`, sideN.w > 150 && sideN.rows >= 30 && sideN.spill, JSON.stringify(sideN));
+    const envN = (await g6.ev(`(() => { const b = document.querySelector('.senv-btn'); const r = b?.getBoundingClientRect(); return { name: document.querySelector('.senv-btn .pick-nm')?.textContent ?? '', w: r?.width ?? 0, inSide: !!b && !!b.closest('.side') }; })()`)) as { name: string; w: number; inSide: boolean };
+    check(`сайдбар в узком окне по кнопке: ${sideN.w} px, строк ${sideN.rows}, «Настройки» на месте, среда «Этот компьютер ▾» вверху целиком`, sideN.w > 150 && sideN.rows >= 30 && sideN.spill && envN.name === 'Этот компьютер' && envN.inSide && envN.w > 100, JSON.stringify({ ...sideN, ...envN }));
+    // настройки в узком окне (960×720): страница прокручивается (владелец 25.12: «настройки не прокручиваются»), разделы сайдбара — на месте
+    await g6.click('.spill');
+    await g6.wait(`document.querySelector('[data-live="general"]') !== null`, '«Общие» в узком окне', 10_000);
+    const pg = (await g6.ev(`(() => { const p = document.querySelector('.page'); const sn = document.querySelector('.snav-sections'); return { sh: p.scrollHeight, ch: p.clientHeight, oy: getComputedStyle(p).overflowY, notif: p.textContent.includes('Уведомлять о конце хода'), sectionsOy: sn ? getComputedStyle(sn).overflowY : '', sectionsSh: sn?.scrollHeight ?? 0, sectionsCh: sn?.clientHeight ?? 0 }; })()`)) as { sh: number; ch: number; oy: string; notif: boolean; sectionsOy: string; sectionsSh: number; sectionsCh: number };
+    check(`настройки в узком окне прокручиваются: страница ${pg.sh} > ${pg.ch} px, overflow-y ${pg.oy}; «Уведомления» — в странице`, pg.sh > pg.ch + 100 && /auto|scroll/.test(pg.oy) && pg.notif, JSON.stringify(pg));
+    await g6.wheel('.page', 6000);
+    await g6.wait(`document.querySelector('.page').scrollTop > 100`, 'колесо прокрутило страницу настроек', 5_000);
+    const pgEnd = (await g6.ev(`(() => { const p = document.querySelector('.page'); const last = [...p.querySelectorAll('.set')].pop(); const r = last?.getBoundingClientRect(); const e = p.getBoundingClientRect(); return { top: Math.round(p.scrollTop), max: Math.round(p.scrollHeight - p.clientHeight), lastWhole: r ? r.bottom <= e.bottom + 1 : false }; })()`)) as { top: number; max: number; lastWhole: boolean };
+    check(`в конце страницы настроек последняя строка видна целиком (${pgEnd.top}/${pgEnd.max})`, pgEnd.top === pgEnd.max && pgEnd.lastWhole, JSON.stringify(pgEnd));
+    await sleep(400);
+    await g6.shot('beta-ui-34a-narrow-settings-bottom.png');
+    await g6.ev(`document.querySelector('.page').scrollTop = 0; 'ok'`);
+    await sleep(300);
+    await g6.shot('beta-ui-34b-narrow-settings-top.png');
+    await g6.click('.spill');
+    await g6.wait(`document.querySelector('.spill.on') === null`, 'список снова', 10_000);
     await sleep(500);
     await g6.shot('beta-ui-34-narrow-side.png');
     await g6.click('.stg');

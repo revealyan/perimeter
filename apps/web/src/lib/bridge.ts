@@ -26,12 +26,19 @@
 //                                                                              первого включения (один раз, её забирает этот ответ)
 //                   { id, type: 'perimeter:ui.set', ok: true, ui } | { ok: false, reason: 'error', message }
 //                   { id, type: 'perimeter:app.settings', ok: true } | { ok: false, reason: 'error', message }
+// Среды приложения (владелец 25.12: «выбор сервера почему-то всё ещё сверху»): шапки окна нет, селектор сред — в сайдбаре пульта.
+// Список окно передаёт адресом (envs=<json>, lib/url.ts parseEnvs) и событием по мосту после handshake и при изменении:
+//   пульт → окно   { id, type: 'perimeter:env.switch', env }            сменить активную среду окна (App.setActiveEnv)
+//                   { id, type: 'perimeter:pult.reload' }               перезагрузить пульт (кнопка в «Настройки → Приложение»)
+//   окно → пульт   { id, type: 'perimeter:env.switch', ok: true, env } | { ok: false, reason: 'error', message }
+//                   { id, type: 'perimeter:pult.reload', ok: true } | { ok: false, reason: 'error', message }
+//                   { id: null, type: 'perimeter:envs', ok: true, envs: [{ id, name, ui, blocked }] }   список изменился (событие)
 
-import { parseBridge, type BridgeInfo } from './url';
+import { parseBridge, parseEnvList, type BridgeInfo, type PultEnv } from './url';
 
 export type { BridgeInfo };
-export type BridgeType = 'perimeter:forward' | 'perimeter:unforward' | 'perimeter:forwards' | 'perimeter:notify' | 'perimeter:ui.get' | 'perimeter:ui.set' | 'perimeter:app.settings';
-export interface BridgeRequest { id: number; type: BridgeType; port?: number; title?: string; body?: string; ui?: UiPref; tab?: string }
+export type BridgeType = 'perimeter:forward' | 'perimeter:unforward' | 'perimeter:forwards' | 'perimeter:notify' | 'perimeter:ui.get' | 'perimeter:ui.set' | 'perimeter:app.settings' | 'perimeter:env.switch' | 'perimeter:pult.reload' | 'perimeter:envs';
+export interface BridgeRequest { id: number; type: BridgeType; port?: number; title?: string; body?: string; ui?: UiPref; tab?: string; env?: string }
 export interface BridgeForward { connId: string; remotePort: number; localPort: number; url: string }
 /** Интерфейс приложения: «старый» (клиент беты) | «новый» (пульт в окне). */
 export type UiPref = 'old' | 'new';
@@ -49,6 +56,10 @@ export interface BridgeReply {
   switchable?: boolean;
   /** подсказка первого включения нового интерфейса — показать тостом внутри пульта (один раз) */
   toast?: string;
+  /** env.switch — среда, что стала активной в окне */
+  env?: string;
+  /** envs — список сред приложения (событие; селектор в сайдбаре) */
+  envs?: PultEnv[];
 }
 /** Порт со стороны пульта (MessagePort или подставка в тестах). */
 export interface PortLike {
@@ -65,7 +76,7 @@ export const HANDSHAKE_WAIT_MS = 3000;
 /** Заголовок и текст уведомления — не длиннее (то же ограничение в окне: lib/pultBridge.ts). */
 export const NOTIFY_MAX = 200;
 
-const TYPES: readonly BridgeType[] = ['perimeter:forward', 'perimeter:unforward', 'perimeter:forwards', 'perimeter:notify', 'perimeter:ui.get', 'perimeter:ui.set', 'perimeter:app.settings'];
+const TYPES: readonly BridgeType[] = ['perimeter:forward', 'perimeter:unforward', 'perimeter:forwards', 'perimeter:notify', 'perimeter:ui.get', 'perimeter:ui.set', 'perimeter:app.settings', 'perimeter:env.switch', 'perimeter:pult.reload', 'perimeter:envs'];
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
 const portOk = (p: unknown): p is number => typeof p === 'number' && Number.isInteger(p) && p >= 1 && p <= 65535;
 const uiOk = (u: unknown): u is UiPref => u === 'old' || u === 'new';
@@ -84,6 +95,8 @@ export function parseReply(data: unknown): BridgeReply | null {
   if (uiOk(data['ui'])) out.ui = data['ui'];
   if (typeof data['switchable'] === 'boolean') out.switchable = data['switchable'];
   if (typeof data['toast'] === 'string' && data['toast'] !== '') out.toast = data['toast'];
+  if (typeof data['env'] === 'string' && data['env'] !== '') out.env = data['env'];
+  if (Array.isArray(data['envs'])) out.envs = parseEnvList(data['envs']);
   return out;
 }
 
@@ -100,7 +113,7 @@ export function isHandshake(e: { source: unknown; data: unknown; ports?: unknown
 
 export interface BridgeClient {
   /** Запрос окну; ответ (в том числе отказ словами) — по id. timeoutMs — иначе { ok: false, reason: 'timeout' }. */
-  call(type: BridgeType, payload?: { port?: number; title?: string; body?: string; ui?: UiPref; tab?: string }, timeoutMs?: number): Promise<BridgeReply>;
+  call(type: BridgeType, payload?: { port?: number; title?: string; body?: string; ui?: UiPref; tab?: string; env?: string }, timeoutMs?: number): Promise<BridgeReply>;
   /** Последний известный список пробросов (ответ forwards, событие, результат forward не меняет — ждём событие). */
   readonly forwards: readonly BridgeForward[];
   /** Список пробросов изменился; отписка. */
@@ -108,7 +121,7 @@ export interface BridgeClient {
   close(): void;
 }
 
-/** Клиент над портом моста: запросы с id, ответы по id, события (id null) — подписчикам списка пробросов. */
+/** Клиент над портом моста: запросы с id, ответы по id, события (id null) — подписчикам списка пробросов; список сред — в стор envs. */
 export function createBridgeClient(port: PortLike, o: { timeoutMs?: number; conn?: string | null } = {}): BridgeClient {
   const timeoutMs = o.timeoutMs ?? BRIDGE_TIMEOUT_MS;
   let nextId = 1;
@@ -127,6 +140,8 @@ export function createBridgeClient(port: PortLike, o: { timeoutMs?: number; conn
     if (!reply) return;
     if (reply.id === null) {
       if (reply.type === 'perimeter:forwards' && reply.forwards) setList(reply.forwards);
+      // список сред приложения (селектор сайдбара): событие от окна — в стор
+      if (reply.type === 'perimeter:envs' && reply.envs) applyAppEnvs(reply.envs);
       return;
     }
     const p = pending.get(reply.id);
@@ -152,6 +167,7 @@ export function createBridgeClient(port: PortLike, o: { timeoutMs?: number; conn
         ...(payload.title !== undefined ? { title: payload.title, body: payload.body ?? '' } : {}),
         ...(payload.ui !== undefined ? { ui: payload.ui } : {}),
         ...(payload.tab !== undefined ? { tab: payload.tab } : {}),
+        ...(payload.env !== undefined ? { env: payload.env } : {}),
       };
       return new Promise((resolve) => {
         const timer = setTimeout(() => { pending.delete(id); resolve({ id, type, ok: false, reason: 'timeout', message: 'Окно приложения не ответило — попробуйте ещё раз.' }); }, ms);
@@ -217,7 +233,7 @@ const clipNotify = (s: string): string => (s.length > NOTIFY_MAX ? s.slice(0, NO
  * Запрос окну про само приложение (интерфейс, настройки приложения): работает при любом мосте — `bridge=1&conn=…` и
  * `bridge=local` («этот компьютер» тоже переключает интерфейс). null — моста не обещали (телефон, стенд).
  */
-export async function appCall(type: 'perimeter:ui.get' | 'perimeter:ui.set' | 'perimeter:app.settings', payload: { ui?: UiPref; tab?: string } = {}, timeoutMs?: number, waitMs = HANDSHAKE_WAIT_MS): Promise<BridgeReply | null> {
+export async function appCall(type: 'perimeter:ui.get' | 'perimeter:ui.set' | 'perimeter:app.settings' | 'perimeter:env.switch' | 'perimeter:pult.reload', payload: { ui?: UiPref; tab?: string; env?: string } = {}, timeoutMs?: number, waitMs = HANDSHAKE_WAIT_MS): Promise<BridgeReply | null> {
   const info = bridgeInfo();
   if (!info) return null;
   const c = client ?? (await waitForBridge(waitMs));
@@ -229,12 +245,16 @@ export async function appCall(type: 'perimeter:ui.get' | 'perimeter:ui.set' | 'p
 
 /** Текущий выбор интерфейса приложения для этой среды (null — окно не ответило или переключать нечего: v2, телефон). */
 let uiPref: UiPref | null = null;
+/** окно ответило на ui.get (мост жив): блок «Приложение» в «Общих» показывается и у v2 (перезагрузка, настройки окна) */
+let uiAnswered = false;
 const uiListeners = new Set<() => void>();
 const toastListeners = new Set<(text: string) => void>();
 /** Подсказка, пришедшая раньше подписчика (Render идёт после handshake): отдать первому подписавшемуся. */
 let pendingToast: string | null = null;
 
 export const appUi = (): UiPref | null => uiPref;
+/** Окно ответило на ui.get — мост работает (иначе блок «Приложение» не показываем: телефон, стенд). */
+export const appUiAnswered = (): boolean => uiAnswered;
 /** Подписка на выбор интерфейса; отписка. */
 export function subscribeAppUi(cb: () => void): () => void {
   uiListeners.add(cb);
@@ -247,15 +267,53 @@ export function subscribeAppToast(cb: (text: string) => void): () => void {
   return () => { toastListeners.delete(cb); };
 }
 /** Ответ окна на ui.get / ui.set в стор: выбор — подписчикам, подсказка — тостом (или в ожидание). Тесты — тоже им. */
-export function applyAppUi(r: Pick<BridgeReply, 'ui' | 'toast'>): void {
-  if (r.ui !== undefined && r.ui !== uiPref) { uiPref = r.ui; for (const cb of [...uiListeners]) cb(); }
+export function applyAppUi(r: Pick<BridgeReply, 'ui' | 'toast' | 'switchable'>): void {
+  const was = uiPref;
+  if (r.ui !== undefined && r.ui !== uiPref) uiPref = r.ui;
+  if (!uiAnswered || was !== uiPref) { uiAnswered = true; for (const cb of [...uiListeners]) cb(); }
   if (r.toast !== undefined) {
     if (toastListeners.size === 0) pendingToast = r.toast;
     else for (const cb of [...toastListeners]) cb(r.toast);
   }
 }
 /** Сброс(store) между тестами. */
-export function resetAppUi(): void { uiPref = null; pendingToast = null; toastListeners.clear(); uiListeners.clear(); }
+export function resetAppUi(): void { uiPref = null; uiAnswered = false; pendingToast = null; toastListeners.clear(); uiListeners.clear(); }
+
+// ─── среды приложения (селектор в сайдбаре пульта, 25.12): список — событием от окна, выбор — env.switch ───
+
+let envsList: PultEnv[] = [];
+let envsKnown = false;
+const envsListeners = new Set<() => void>();
+/** Список сред приложения (пусто — окно не передало: телефон, стенд, или ещё не пришло). */
+export const appEnvs = (): PultEnv[] => envsList;
+/** Список от окна уже приходил (событием или адресом страницы) — селектор показывается. */
+export const appEnvsKnown = (): boolean => envsKnown;
+/** Подписка на список сред; отписка. */
+export function subscribeAppEnvs(cb: () => void): () => void {
+  envsListeners.add(cb);
+  return () => { envsListeners.delete(cb); };
+}
+/** Событие списка сред от окна (или стартовый список из адреса): тот же список — без перерисовки. */
+export function applyAppEnvs(list: PultEnv[]): void {
+  const next = parseEnvList(list);
+  if (envsKnown && next.length === envsList.length && next.every((e, i) => e.id === envsList[i]!.id && e.name === envsList[i]!.name && e.ui === envsList[i]!.ui && e.blocked === envsList[i]!.blocked)) return;
+  envsList = next;
+  envsKnown = true;
+  for (const cb of [...envsListeners]) cb();
+}
+/** Сброс(store) между тестами. */
+export function resetAppEnvs(): void { envsList = []; envsKnown = false; envsListeners.clear(); }
+/**
+ * Сменить активную среду окна (селектор сайдбара): окно переключает рабочую область на пульт той среды (или старый
+ * интерфейс). null — моста не обещали; отказ — словами (среда вне списка, выключена).
+ */
+export function switchEnv(env: string, timeoutMs?: number): Promise<BridgeReply | null> {
+  return appCall('perimeter:env.switch', { env }, timeoutMs);
+}
+/** Перезагрузить пульт (кнопка в «Настройки → Приложение»): окно делает reloadIgnoringCache webview. */
+export function reloadPult(timeoutMs?: number): Promise<BridgeReply | null> {
+  return appCall('perimeter:pult.reload', {}, timeoutMs);
+}
 
 /**
  * Уведомление ОС через окно приложения (Э3-7c): мост обещан адресом — `bridge=1&conn=…` или `bridge=local` (уведомление

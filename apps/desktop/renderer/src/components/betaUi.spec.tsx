@@ -31,35 +31,49 @@ const noop = { onSelectEnv: () => undefined, onSettings: () => undefined, onGene
 const resetUi = (): void => { mem.delete('perimeter:beta-ui'); mem.delete('perimeter:beta-ui-hint'); mem.delete('perimeter:local-transport'); mem.delete('perimeter:local-transport-saved'); };
 
 describe('пульт v2 для сервера беты с «новым интерфейсом»', () => {
-  it('хаб запущен: webview на хабе-адаптере (live — хаб, не туннель; server — хост; мост — bridge=1&conn=<id>), шапка тихая: селектор без «· новый UI», ни адреса, ни состояния, ни уведомления; меню «…» — в источнике', async () => {
-    const { V2Console, betaNewUi, consoleWsUrl, optionLabel } = await import('./V2Console');
+  it('хаб запущен: webview на хабе-адаптере (live — хаб, не туннель; server — хост; мост — bridge=1&conn=<id>), шапки окна нет (25.12), список сред — адресом envs=<json>; ни адреса, ни состояния, ни уведомления, ни меню «…»', async () => {
+    const { V2Console, betaNewUi, consoleWsUrl, pultEnvs, envsParam } = await import('./V2Console');
+    const { envsForPult } = await import('../lib/pultBridge');
     const conn = { ...xxl, ui: 'new' as const, hub: hubUp };
+    const blocked = { ...xxl, id: 'c-vps', name: 'Полигон (стенд)', ui: 'old' as const, uiBlocked: true, transport: 'stdio' as const };
     expect(betaNewUi(conn)).toBe(true);
     expect(consoleWsUrl(conn)).toBe('ws://127.0.0.1:8793');
-    const out = withIpc(bridge, () => html(<V2Console conn={conn as never} envs={[xxl as never, conn as never]} {...noop} />));
-    const src = `app://perimeter/index.html?live=${encodeURIComponent('ws://127.0.0.1:8793')}&server=${encodeURIComponent('185.119.17.115')}&bridge=1&conn=c-xxl&env=${encodeURIComponent('xxl')}`;
+    const list = [blocked as never, xxl as never, conn as never];
+    const out = withIpc(bridge, () => html(<V2Console conn={conn as never} envs={list} {...noop} />));
+    // envs: включённые, что открываются новым интерфейсом, и «без портов» (ui old + blocked — серым в пульте); бета под общим «старым» без пометки — вне списка
+    expect(pultEnvs(list as never)).toEqual([{ id: 'c-vps', name: 'Полигон (стенд)', ui: 'old', blocked: true, product: 'beta' }, { id: 'c-xxl', name: 'xxl', ui: 'new', product: 'beta' }]);
+    expect(envsForPult([{ ...local, ui: 'old' }, { ...local, id: 'local-v2', product: 'v2' as const, name: 'Этот компьютер' }] as never)).toEqual([{ id: 'local-v2', name: 'Этот компьютер', ui: 'new', local: true, product: 'v2' }]);
+    const envs = encodeURIComponent(envsParam(list as never));
+    const src = `app://perimeter/index.html?live=${encodeURIComponent('ws://127.0.0.1:8793')}&server=${encodeURIComponent('185.119.17.115')}&bridge=1&conn=c-xxl&env=${encodeURIComponent('xxl')}&envs=${envs}`;
     expect(out).toContain(`src="${src.replace(/&/g, '&amp;')}"`);
     expect(out).toContain('partition="persist:v2-c-xxl"');
     expect(out).toContain('allowpopups=""');
-    // шапка продуктовой (владелец 24.12: «сверху залупа дебажная какая-то»): пока всё хорошо — ни адреса хаба, ни статуса, ни уведомления
-    expect(out).toContain('<header class="v2bar">');
-    expect(out).toContain('<select class="v2bar-env"');
+    expect(out).toContain('data-env="c-xxl"');
+    // шапки нет (владелец 25.12: «выбор сервера почему-то всё ещё сверху, будто часть старого запускается»): селектор сред — в сайдбаре пульта
+    expect(out).not.toContain('<header');
+    expect(out).not.toContain('v2bar');
+    expect(out).not.toContain('v2menu');
+    expect(out).not.toContain('Меню пульта');
+    expect(out).not.toContain('<select');
+    expect(out).not.toContain('role="menuitem"');
+    // пока всё хорошо — ни адреса хаба, ни статуса, ни уведомления
     expect(out).not.toContain('v2notice');
     expect(out).not.toContain('ws://127.0.0.1:8793');
     expect(out).not.toContain('Новый интерфейс ·');
     expect(out).not.toContain('ssh');
-    expect(out).toContain('<option value="c-xxl" selected="">xxl</option>');
-    expect(optionLabel({ ...xxl, ui: 'old', uiBlocked: true } as never)).toBe('xxl · старый интерфейс');
-    expect(optionLabel({ ...xxl, ui: 'new' } as never)).toBe('xxl');
-    // меню «…»: кнопка в разметке, пункты — по клику (в строку рендерятся закрытыми — сверяем источник)
-    expect(out).toContain('aria-label="Меню пульта" aria-haspopup="menu" aria-expanded="false"');
-    expect(out).not.toContain('role="menuitem"');
-    const srcText = readText(new URL('./V2Console.tsx', import.meta.url));
-    for (const item of ['Настройки приложения…', 'Старый интерфейс', 'Открыть в браузере', 'Перезагрузить пульт', 'Настройки сервера…']) expect(srcText).toContain(item);
-    expect(srcText).toContain("{betaNew && <button type=\"button\" role=\"menuitem\" onClick={() => { pop.setOpen(false); oldUi(); }}>");
-    expect(srcText).toContain("try { connections.setBetaUi('old'); } catch");
     expect(out).toContain('Открываю пульт');
     expect(out).not.toContain('Запустить');
+    // пункты бывшего меню «…» разошлись: интерфейс, настройки приложения и перезагрузка — «Настройки → Приложение» пульта (мост ui.set / app.settings / pult.reload),
+    // страница сервера — оттуда же (app.settings tab=servers → onSettings); выбор среды — env.switch → onSelectEnv (App.setActiveEnv)
+    const srcText = readText(new URL('./V2Console.tsx', import.meta.url));
+    for (const item of ['Настройки приложения…', 'Старый интерфейс', 'Открыть в браузере', 'Перезагрузить пульт', 'Настройки сервера…', 'Настройки этого компьютера…']) expect(srcText).not.toContain(item);
+    expect(srcText).toContain("openSettings: (tab) => (tab === 'servers' ? onSettings() : onGeneral()),");
+    expect(srcText).toContain("if (!envsRef.current.some((c) => c.id === id && c.enabled !== false)) throw new Error(`среды «${id}» нет в списке окна`);");
+    expect(srcText).toContain('onSelectEnv(id);');
+    expect(srcText).toContain('reload,');
+    expect(srcText).toContain("envs: () => envsGetterRef.current()");
+    expect(srcText).toContain("useEffect(() => { detachRef.current?.envs(); }, [envsJson]);");
+    expect(readText(new URL('../lib/pultBridge.ts', import.meta.url))).toContain("'perimeter:env.switch'");
     // старый интерфейс — та же запись без ui: адрес туннеля, клиент беты (V2Console её не показывает)
     expect(betaNewUi(xxl)).toBe(false);
     expect(consoleWsUrl(xxl)).toBe('ws://127.0.0.1:8801');
@@ -104,18 +118,22 @@ describe('пульт v2 для сервера беты с «новым инте�
     expect(oldBridge).not.toContain('Запустить');
   });
 
-  it('«этот компьютер» с новым интерфейсом: live — хаб-адаптер, bridge=local&conn=local, server — имя записи, селектор без суффикса; не запущен — «Запустить»', async () => {
+  it('«этот компьютер» с новым интерфейсом: live — хаб-адаптер, bridge=local&conn=local, server — имя записи, envs с local:true; шапки нет; не запущен — «Запустить»', async () => {
     const { V2Console } = await import('./V2Console');
     const conn = { ...local, ui: 'new' as const, hub: hubUp };
     const out = withIpc(bridge, () => html(<V2Console conn={conn as never} envs={[xxl as never, conn as never]} {...noop} />));
-    const src = `app://perimeter/index.html?live=${encodeURIComponent('ws://127.0.0.1:8793')}&server=${encodeURIComponent('Этот компьютер')}&bridge=local&conn=local&env=${encodeURIComponent('Этот компьютер')}`;
+    // envs: «этот компьютер» — с local:true (иконка ноутбука в пульте), сервер беты с «новым» — без пометок
+    // xxl без ui — бета под общим «старым»: пульту её не показываем (окно открыло бы старым интерфейсом)
+    const envs = encodeURIComponent(JSON.stringify([{ id: 'local', name: 'Этот компьютер', ui: 'new', local: true }]));
+    const src = `app://perimeter/index.html?live=${encodeURIComponent('ws://127.0.0.1:8793')}&server=${encodeURIComponent('Этот компьютер')}&bridge=local&conn=local&env=${encodeURIComponent('Этот компьютер')}&envs=${envs}`;
     expect(out).toContain(`src="${src.replace(/&/g, '&amp;')}"`);
     expect(out).toContain('partition="persist:v2-local"');
     expect(out).not.toContain('v2notice');
     expect(out).not.toContain('ws://127.0.0.1:8793');
-    expect(out).toContain('<option value="local" selected="">Этот компьютер</option>');
-    // меню: сервер «в шапке» — пункт «Настройки этого компьютера…» (страница локальной среды старого окна)
-    expect(readText(new URL('./V2Console.tsx', import.meta.url))).toContain("{local ? 'Настройки этого компьютера…' : 'Настройки сервера…'}");
+    expect(out).not.toContain('<header');
+    expect(out).toContain('data-env="local"');
+    // страницы сервера и настройки приложения открываются из пульта (мост app.settings: tab=servers → onSettings, иначе onGeneral)
+    expect(readText(new URL('./V2Console.tsx', import.meta.url))).toContain("openSettings: (tab) => (tab === 'servers' ? onSettings() : onGeneral()),");
     expect(out).not.toContain('Запустить'); // supervisor запущен — кнопке нечего делать
     const down = withIpc(bridge, () => html(<V2Console conn={{ ...conn, hub: { ...hubUp, status: 'не запущен: локальной бете с новым интерфейсом нужен транспорт «порт»', wsUrl: null } } as never} envs={[conn as never]} {...noop} />));
     expect(down).not.toContain('<webview');

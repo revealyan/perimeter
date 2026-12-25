@@ -7,7 +7,7 @@ import { renderToString } from 'react-dom/server';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { ConsoleProvider } from '../app/Console';
 import { LiveSource, type Change } from '../data/live';
-import { Feed } from './Feed';
+import { Feed, isNearBottom, NEAR_BOTTOM_PX, SCROLL_INTENT_MS } from './Feed';
 import { SessionHeader } from './SessionHeader';
 import { Composer } from './Composer';
 import type { FeedLevel } from '../data/types';
@@ -172,5 +172,23 @@ describe('шапка и композер в живом режиме: режим 
       expect(changes).toEqual([{ rows: false, feeds: ['other'] }]);
       off();
     });
+  });
+});
+
+describe('прилипание к низу (25.12: открытие сессии — вниз)', () => {
+  it('isNearBottom: ближе NEAR_BOTTOM_PX к концу — внизу; константы — как в хуке (порог 56 px, воля человека — 800 мс после колеса/пальца)', () => {
+    expect(NEAR_BOTTOM_PX).toBe(56);
+    expect(SCROLL_INTENT_MS).toBe(800);
+    expect(isNearBottom({ scrollHeight: 1000, scrollTop: 400, clientHeight: 600 })).toBe(true);
+    expect(isNearBottom({ scrollHeight: 1000, scrollTop: 345, clientHeight: 600 })).toBe(true); // 55 px от низа
+    expect(isNearBottom({ scrollHeight: 1000, scrollTop: 344, clientHeight: 600 })).toBe(false); // ровно 56 — уже не «внизу»
+    expect(isNearBottom({ scrollHeight: 600, scrollTop: 0, clientHeight: 600 })).toBe(true);
+  });
+  it('лента обёрнута в .feedwrap (кнопка «вниз» — поверх прокрутки); прилипли (по умолчанию) — кнопки нет; data-stuck', async () => {
+    const { source } = live('normal');
+    await source.open(sid);
+    const html = txt(renderToString(<ConsoleProvider live={source}><Feed /></ConsoleProvider>));
+    expect(html).toContain('<div class="feedwrap" data-stuck="1"><div class="feed"');
+    expect(html).not.toContain('data-live="feed-down"');
   });
 });

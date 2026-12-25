@@ -118,7 +118,7 @@ describe('окно сессии и «Новая сессия» в живом р�
     expect(html).toContain('1 из 2');
     expect(html).toContain('Пул тёплых процессов');
   });
-  it('«Настройки → Общие → Приложение» (24.12, владелец: «в настройках нового интерфейса отсутствует в принципе переключалка»): в окне приложения для беты с «новым» — «Интерфейс: старый | новый» (через мост), «Тема и палитра» → «Внешний вид», «Настройки приложения…» → «Открыть»; телефон, стенд и v2 — блока нет', async () => {
+  it('«Настройки → Общие → Приложение» (24.12, владелец: «в настройках нового интерфейса отсутствует в принципе переключалка»): в окне приложения для беты с «новым» — «Интерфейс: старый | новый» (через мост), «Тема и палитра» → «Внешний вид», «Настройки приложения…» → «Открыть», «Перезагрузить пульт»; телефон и стенд — блока нет; v2 — блок без «Интерфейса»', async () => {
     const { General, AppRows, APP_UI_HINT } = await import('./settings/General');
     const { applyAppUi, resetAppUi } = await import('../lib/bridge');
     // телефон (без bridge=): блока нет, что бы ни отвечало окно
@@ -148,9 +148,15 @@ describe('окно сессии и «Новая сессия» в живом р�
       applyAppUi({ ui: 'old' });
       expect(render(true, <AppRows />)).toContain('data-ui="old"');
       resetAppUi();
-      // v2 (switchable false, без ui) — блока нет
+      // v2 (switchable false, без ui) — блок есть (перезагрузка пульта, настройки окна, среда — тем и v2 нужны), без строки «Интерфейс» (25.12)
+      resetAppUi();
       applyAppUi({ toast: undefined });
-      expect(render(true, <AppRows />)).toBe('');
+      const v2 = render(true, <AppRows />);
+      expect(v2).not.toContain('data-live="app-ui"');
+      expect(v2).toContain('Настройки приложения…');
+      expect(v2).toContain('Перезагрузить пульт');
+      expect(v2).toContain('data-live="pult-reload"');
+      expect(v2).toMatch(/<b>Среда<\/b>/); // строка «Среда» — какая открыта (селектор — в сайдбаре)
     } finally { resetAppUi(); loc.search = ''; }
   });
 

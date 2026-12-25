@@ -394,27 +394,102 @@ function useChunks(items: FeedItem[]): Array<{ key: string; items: FeedItem[] }>
   }, [items]);
 }
 
-/** Прилип к низу: пока человек внизу — новая запись ведёт ленту вниз; ушёл вверх — не дёргает. */
-function useStickyBottom(ref: React.RefObject<HTMLDivElement | null>, signal: unknown) {
+/** Насколько от низа ещё «внизу» (px): строка-другая — прилипание не отпускаем. */
+export const NEAR_BOTTOM_PX = 56;
+/** Сколько после колеса/пальца/клика по ленте прокрутка считается волей человека (инерция пальца тянется дольше колеса). */
+export const SCROLL_INTENT_MS = 800;
+/** Сколько ждать scroll-события после колеса/пальца/клика: не было — жест не прокрутил (внизу вниз, тап), прилипание снова работает. */
+export const SCROLL_SETTLE_MS = 160;
+
+/** Скролл-контейнер, как его видит хук (для тестов — подставка). */
+export interface ScrollBox { scrollHeight: number; scrollTop: number; clientHeight: number }
+/** Внизу ли контейнер (ближе NEAR_BOTTOM_PX к концу). */
+export const isNearBottom = (el: ScrollBox): boolean => el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
+
+/**
+ * Прилип к низу (владелец 25.12: «при открытии сессии всё в начале или середине, доскролливать приходится»): лента
+ * открывается внизу и держится там, пока человек не уедет вверх. Прилипание удерживают: новая запись, догоняющие страницы
+ * истории сверху, шрифты, картинки и любой рост контента (ResizeObserver), сам контейнер встал на место или изменил размер
+ * (webview показался, окно сузилось). Волей человека считаем прокрутку, идущую следом за колесом, пальцем или кликом по
+ * ленте — программная (наша) и укладочная (scroll anchoring при вставке страницы сверху) «прилипание» не отпускают.
+ * key (сессия) сменился — снова к низу: «не дёргай» одной ленты не переносится на другую. hold — переход к элементу из
+ * поиска: не прилипаем, пока переход не разрулится. stuck — состояние для кнопки «вниз» (она же возвращает прилипание).
+ */
+export function useStickyBottom(ref: React.RefObject<HTMLElement | null>, signal: unknown, o: { key?: string | null; hold?: boolean; content?: React.RefObject<HTMLElement | null>; active?: boolean } = {}) {
   const stick = useRef(true);
+  const intent = useRef(0);
+  /** прокрутка человеком заявлена (колесо/палец/клик), но её scroll-событие ещё не пришло: автоприлипание молчит, иначе рост контента между колесом и scroll-событием вернул бы ленту вниз */
+  const pending = useRef(false);
+  const key = o.key ?? null;
+  const prevKey = useRef(key);
+  const holdRef = useRef(o.hold === true);
+  holdRef.current = o.hold === true;
+  const [stuck, setStuck] = useState(true);
+  const toBottom = useCallback((): void => {
+    const el = ref.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    stick.current = true;
+    setStuck(true);
+  }, [ref]);
+  // active — элемент смонтирован (телефон: вкладка «Лента»): слушатели вешаются, когда он появился
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const onScroll = (): void => { stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56; };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const mark = (): void => {
+      intent.current = Date.now();
+      if (pending.current) return;
+      pending.current = true;
+      // колесо/клик без прокрутки (внизу вниз, тап по шагу) — scroll-события не будет: флаг гаснет сам, прилипание — снова к низу
+      timer = setTimeout(() => { pending.current = false; if (stick.current && !holdRef.current) toBottom(); }, SCROLL_SETTLE_MS);
+    };
+    const onScroll = (): void => {
+      if (Date.now() - intent.current >= SCROLL_INTENT_MS) return; // наша прокрутка или укладка — не воля человека
+      clearTimeout(timer);
+      pending.current = false;
+      stick.current = isNearBottom(el);
+      setStuck(stick.current);
+    };
+    // инерция закончилась внизу — прилипаем снова (прокрутка пальцем до конца — это «доскроллить вниз»)
+    const onEnd = (): void => { if (isNearBottom(el)) { stick.current = true; setStuck(true); } };
     el.addEventListener('scroll', onScroll, { passive: true });
-    return () => el.removeEventListener('scroll', onScroll);
-  }, [ref]);
+    el.addEventListener('wheel', mark, { passive: true });
+    el.addEventListener('touchstart', mark, { passive: true });
+    el.addEventListener('touchmove', mark, { passive: true });
+    el.addEventListener('pointerdown', mark, { passive: true });
+    if ('onscrollend' in el) el.addEventListener('scrollend', onEnd);
+    const content = o.content?.current ?? el.firstElementChild;
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => { if (stick.current && !holdRef.current && !pending.current) toBottom(); });
+    ro?.observe(el);
+    if (content) ro?.observe(content);
+    return () => {
+      clearTimeout(timer);
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('wheel', mark);
+      el.removeEventListener('touchstart', mark);
+      el.removeEventListener('touchmove', mark);
+      el.removeEventListener('pointerdown', mark);
+      if ('onscrollend' in el) el.removeEventListener('scrollend', onEnd);
+      ro?.disconnect();
+    };
+  }, [ref, toBottom, key, o.content, o.active]);
   useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || !stick.current) return;
-    el.scrollTop = el.scrollHeight;
-  }, [ref, signal]);
+    // смена сессии — снова к низу: «не дёргай» одной ленты не переносится на другую (синхронно, до первой прокрутки новой ленты)
+    if (prevKey.current !== key) { prevKey.current = key; stick.current = true; pending.current = false; setStuck(true); }
+    if (holdRef.current) { stick.current = false; setStuck(false); return; }
+    // человек как раз крутит (scroll-событие ещё не пришло) — не перебиваем
+    if (stick.current && !pending.current) toBottom();
+  }, [ref, signal, key, o.hold, toBottom]);
   // шрифты догружаются позже и лента растёт — низ уезжает из виду (10.12: на телефоне обрезалась карточка разрешения)
   useEffect(() => {
     let alive = true;
-    document.fonts.ready.then(() => { const el = ref.current; if (alive && el && stick.current) el.scrollTop = el.scrollHeight; });
+    document.fonts.ready.then(() => { const el = ref.current; if (alive && el && stick.current && !holdRef.current && !pending.current) el.scrollTop = el.scrollHeight; });
     return () => { alive = false; };
-  }, [ref]);
+  }, [ref, key]);
+  /** Кнопка «вниз»: снова прилипнуть и уехать к последней записи. */
+  const stickAgain = useCallback((): void => toBottom(), [toBottom]);
+  return { stuck, toBottom: stickAgain };
 }
 
 /**
@@ -482,12 +557,14 @@ export function Feed() {
   const sid = c.view.kind === 'session' ? c.view.id : null;
   const items = useFeed(sid);
   const ref = useRef<HTMLDivElement>(null);
+  const colRef = useRef<HTMLDivElement>(null);
   const level = c.prefs.feedLevel;
   const [img, setImg] = useState<Img | null>(null);
   const chunks = useChunks(items);
   const last = items.at(-1);
   const signal = `${items.length}:${last ? ('id' in last && last.id ? last.id : '') : ''}:${last?.kind ?? ''}:${(last as { typing?: boolean } | undefined)?.typing === true}`;
-  useStickyBottom(ref, signal);
+  // открытие сессии — вниз (25.12): прилипание держится, пока человек не уедет вверх; переход из поиска — не прилипаем
+  const { stuck, toBottom } = useStickyBottom(ref, signal, { key: sid, hold: c.jump !== null, content: colRef });
   // из поиска (Э3-7a): встать на элемент, при необходимости подгрузив историю
   useItemJump(c, sid, items.length);
   const onImage = useCallback((x: Img) => setImg(x), []);
@@ -496,13 +573,19 @@ export function Feed() {
   const ctx = useMemo<RowCtx>(() => ({ sid, source: c.source, resolve: c.resolvePermission, canWrite: c.source?.can('write') ?? false, onImage, open: openSession, interrupt: c.interrupt, profiles: c.source?.profiles ?? [] }), [sid, c.source, c.resolvePermission, onImage, openSession, c.interrupt]);
   const moved = c.live && c.active?.movedFrom !== undefined ? c.active.movedFrom : undefined;
   return (
-    <div className="feed" ref={ref} data-feed-level={level} data-feed-count={items.length}>
-      {c.live && c.source && sid !== null && c.source.hasOlder(sid) && <OlderRow onLoad={() => c.source!.loadOlder(sid)} />}
-      <div className="fcol">
-        {moved !== undefined && <MovedLine item={{ kind: 'moved', from: moved }} />}
-        {c.live && items.length === 0 && <div className="emptyfeed" data-live="feed-empty">Напиши агенту — лента пустая</div>}
-        {chunks.map((chunk) => <FeedChunk key={chunk.key} items={chunk.items} level={level} ctx={ctx} contain={c.live} />)}
+    // обёртка — чтобы кнопка «вниз» стояла на месте поверх прокручиваемой ленты
+    <div className="feedwrap" data-stuck={stuck ? '1' : '0'}>
+      <div className="feed" ref={ref} data-feed-level={level} data-feed-count={items.length}>
+        {c.live && c.source && sid !== null && c.source.hasOlder(sid) && <OlderRow onLoad={() => c.source!.loadOlder(sid)} />}
+        <div className="fcol" ref={colRef}>
+          {moved !== undefined && <MovedLine item={{ kind: 'moved', from: moved }} />}
+          {c.live && items.length === 0 && <div className="emptyfeed" data-live="feed-empty">Напиши агенту — лента пустая</div>}
+          {chunks.map((chunk) => <FeedChunk key={chunk.key} items={chunk.items} level={level} ctx={ctx} contain={c.live} />)}
+        </div>
       </div>
+      {!stuck && items.length > 0 && (
+        <button type="button" className="feed-down" aria-label="Вниз" title="К последнему сообщению" data-live="feed-down" onClick={toBottom}><Icon n="d" /></button>
+      )}
       {img && <Lightbox src={img.src} alt={img.alt} onClose={() => setImg(null)} />}
     </div>
   );

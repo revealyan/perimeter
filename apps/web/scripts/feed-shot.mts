@@ -689,6 +689,32 @@ try {
     await cdp.send('Page.navigate', { url: `${base}/?live=${live}&view=session&id=${sidB}` }, sessionId);
     await p.wait(() => document.querySelectorAll('.fcol > *').length > 0, 'длинная лента открылась (снапшот)', 60000);
     await p.ev(async () => { await document.fonts.ready; });
+    // открытие сессии — вниз (25.12, владелец: «при открытии сессии всё в начале или середине, доскролливать приходится»):
+    // после открытия лента внизу и держится там, пока идёт поток (3 с, 10 с), — прокрутки человеком не было
+    const atBottom = (): Promise<{ top: number; max: number; stuck: string; down: boolean }> => p.ev(() => { const f = document.querySelector('.feed') as HTMLElement; return { top: Math.round(f.scrollTop), max: Math.round(f.scrollHeight - f.clientHeight), stuck: document.querySelector('.feedwrap')?.getAttribute('data-stuck') ?? '', down: document.querySelector('.feed-down') !== null }; });
+    const feedOpen0 = await atBottom();
+    check('длинная лента: после открытия — внизу (последняя запись над композером), прилипание держится, кнопки «вниз» нет', feedOpen0.stuck === '1' && Math.abs(feedOpen0.max - feedOpen0.top) < 4 && !feedOpen0.down, JSON.stringify(feedOpen0));
+    await new Promise((r) => setTimeout(r, 3000));
+    const feedOpen3 = await atBottom();
+    check('длинная лента: через 3 с потока — всё ещё внизу (лента растёт вниз, прокрутка следует)', feedOpen3.stuck === '1' && Math.abs(feedOpen3.max - feedOpen3.top) < 4, JSON.stringify(feedOpen3));
+    await new Promise((r) => setTimeout(r, 7000));
+    const feedOpen10 = await atBottom();
+    check('длинная лента: через 10 с — внизу', feedOpen10.stuck === '1' && Math.abs(feedOpen10.max - feedOpen10.top) < 4, JSON.stringify(feedOpen10));
+    await p.shot('feed-c-открытие-внизу');
+    // колесо вверх — прилипание отпущено, кнопка «вниз»; клик — снова вниз
+    await p.ev(() => { const f = document.querySelector('.feed') as HTMLElement; f.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true })); f.scrollTop = f.scrollTop - 400; });
+    await new Promise((r) => setTimeout(r, 400));
+    const feedUp = await atBottom();
+    check('длинная лента: прокрутка вверх — прилипание отпущено (data-stuck 0), появилась кнопка «вниз»', feedUp.stuck === '0' && feedUp.down && feedUp.top < feedUp.max, JSON.stringify(feedUp));
+    await p.ev(() => { (document.querySelector('.feed-down') as HTMLElement | null)?.click(); });
+    await new Promise((r) => setTimeout(r, 400));
+    const feedBack = await atBottom();
+    check('длинная лента: кнопка «вниз» — снова внизу, прилипание вернулось', feedBack.stuck === '1' && Math.abs(feedBack.max - feedBack.top) < 4 && !feedBack.down, JSON.stringify(feedBack));
+    // дальше стенду нужна прокрутка руками (A/B, подгрузка страниц кверху): уезжаем вверх и оставляем прилипание отпущенным
+    await p.ev(() => { const f = document.querySelector('.feed') as HTMLElement; f.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true })); f.scrollTop = Math.max(0, f.scrollTop - 400); });
+    await new Promise((r) => setTimeout(r, 400));
+    const feedUp2 = await atBottom();
+    check('длинная лента: снова прокрутка вверх — прилипание отпущено (стенд дальше листает руками)', feedUp2.stuck === '0', JSON.stringify(feedUp2));
     const open0 = Date.now();
     const countItems = (): Promise<number> => p.ev(() => document.querySelectorAll('.fchunk > *').length);
     // A/B среды: та же прокрутка на короткой ленте (снапшот, до подгрузки истории) — сколько стоит кадр без длинной ленты

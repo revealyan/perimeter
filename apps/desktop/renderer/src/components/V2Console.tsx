@@ -21,18 +21,19 @@
 // `bridge=local` («этот компьютер»: адреса открываются напрямую, мост на любой проброс отвечает «local»); без
 // параметра (телефон, стенд) пульт моста не ждёт. allowpopups: window.open / target=_blank пульта — во внешний
 // браузер (обработчик в main на webContents гостя).
-// Шапка — продуктовой (владелец 24.12: «сверху залупа дебажная какая-то»): тонкая строка с одним переключателем сред
-// («Этот компьютер ▾», список серверов) и меню «…» (настройки приложения, старый интерфейс, перезагрузить пульт, страница
-// сервера). Адрес хаба и его состояние, когда всё хорошо, — не показываются; «запускается… / упал / не запущен / нет связи» —
-// компактной строкой-уведомлением под шапкой с кнопкой действия («Запустить», «Повторить»), исчезает, когда всё хорошо.
-// «Настройки» пульта — его собственные; интерфейс приложения пульт переключает через мост (perimeter:ui.set → host.setUi),
-// настройки окна открывает тоже через мост (perimeter:app.settings) — «Открыть настройки приложения…» в его «Общих».
+// Шапки окна нет (владелец 25.12: «выбор сервера почему-то всё ещё сверху, будто часть старого запускается»): пульт
+// занимает всё окно; селектор сред («Этот компьютер ▾», список серверов) — в сайдбаре пульта: список окно передаёт
+// адресом (`envs=<json>`, обновление — событием моста perimeter:envs), выбор — мостом perimeter:env.switch →
+// App.setActiveEnv. Пункты бывшего меню «…» разошлись: настройки приложения, старый интерфейс и перезагрузка пульта —
+// «Настройки → Приложение» пульта (мост perimeter:app.settings / ui.set / pult.reload), страница сервера — оттуда же.
+// Адрес хаба и его состояние, когда всё хорошо, — не показываются; «запускается… / упал / не запущен / нет связи» —
+// компактной строкой-уведомлением над пультом с кнопкой действия («Запустить», «Повторить»), исчезает, когда всё хорошо.
+// «Настройки» пульта — его собственные; интерфейс приложения пульт переключает через мост (perimeter:ui.set → host.setUi).
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Conn } from '../connections';
 import { connections, takePultToast } from '../connections';
-import { attachPultBridge, type PultHost } from '../lib/pultBridge';
+import { attachPultBridge, envsForPult, type PultDetach, type PultEnv, type PultHost } from '../lib/pultBridge';
 import { Icon } from './Icon';
-import { usePopover } from './ui';
 
 type Webview = HTMLElement & { reloadIgnoringCache?: () => void; contentWindow: Window | null };
 
@@ -54,6 +55,12 @@ export const betaNewUi = (conn: Conn): boolean => conn.product !== 'v2' && conn.
 /** Куда пульт подключается: хаб v2 (туннель подключения / V2Local) или хаб-адаптер беты (вид BetaHub). */
 export const consoleWsUrl = (conn: Conn): string | null => (betaNewUi(conn) ? conn.hub?.wsUrl ?? null : conn.wsUrl);
 
+/** Список сред для селектора пульта (в адресе страницы и событием моста): открываемые новым интерфейсом и «без портов». */
+export const pultEnvs = (envs: Conn[]): PultEnv[] => envsForPult(envs);
+
+/** `envs=<json>` — список сред в адресе страницы пульта (стартовый; свежий — событием моста после handshake). */
+export const envsParam = (envs: Conn[]): string => JSON.stringify(pultEnvs(envs));
+
 export function v2ConsoleUrl(conn: Conn, envs?: Conn[]): string | null {
   try {
     const ws = consoleWsUrl(conn);
@@ -67,7 +74,7 @@ export function v2ConsoleUrl(conn: Conn, envs?: Conn[]): string | null {
     const base = `app://perimeter/index.html?live=${encodeURIComponent(`ws://127.0.0.1:${port}`)}&server=${encodeURIComponent(server)}&bridge=${bridge.bridge}&conn=${encodeURIComponent(bridge.conn)}`;
     if (!envs) return base;
     const targets = v2TransferTargets(conn, envs);
-    return `${base}&env=${encodeURIComponent(conn.name)}${targets.length > 0 ? `&targets=${encodeURIComponent(JSON.stringify(targets))}` : ''}`;
+    return `${base}&env=${encodeURIComponent(conn.name)}${targets.length > 0 ? `&targets=${encodeURIComponent(JSON.stringify(targets))}` : ''}&envs=${encodeURIComponent(envsParam(envs))}`;
   } catch {
     return null;
   }
@@ -81,11 +88,9 @@ export const v2LocalDown = (conn: Conn): boolean => conn.status === undefined ||
 /** Откуда статус хаба: «этот компьютер» на v2 — сама запись (вид V2Local), сервер беты с новым интерфейсом — вид хаба-адаптера. */
 const hubStatusOf = (conn: Conn): { status: string | undefined; wsUrl: string | null } => (betaNewUi(conn) ? { status: conn.hub?.status, wsUrl: conn.hub?.wsUrl ?? null } : { status: conn.status, wsUrl: conn.wsUrl });
 
-/** Строка-уведомление под шапкой (только когда что-то не так): тон, слова, действие; detail — сырой статус целиком (подсказкой). */
-export interface V2Notice { tone: 'info' | 'warn'; text: string; detail?: string; action?: { label: string; run: () => void } }
 
-/** Подпись варианта селектора сред: только то, что объясняет разницу, — «· v2» у сервера v2 и «· старый интерфейс» у сервера, что остался в старом (транспорт «без портов»); «· новый UI» — не пишем: новый и так у всех. */
-export const optionLabel = (c: Conn): string => `${c.name}${c.product === 'v2' ? (c.kind === 'local' ? '' : ' · v2') : c.uiBlocked ? ' · старый интерфейс' : ''}`;
+/** Строка-уведомление над пультом (только когда что-то не так): тон, слова, действие; detail — сырой статус целиком (подсказкой). */
+export interface V2Notice { tone: 'info' | 'warn'; text: string; detail?: string; action?: { label: string; run: () => void } }
 
 export function V2Console({ conn, envs, onSelectEnv, onSettings, onGeneral }: { conn: Conn; envs: Conn[]; onSelectEnv: (id: string) => void; onSettings: () => void; onGeneral: () => void }) {
   const ipcM = typeof window === 'undefined' ? undefined : window.perimeterIPC;
@@ -114,27 +119,47 @@ export function V2Console({ conn, envs, onSelectEnv, onSettings, onGeneral }: { 
   // адрес изменился (хаб перезапустился на другом порту) или webview ушёл и вернулся — прежние «готово»/«не загрузился» не про эту страницу
   useEffect(() => { setReady(false); setFailed(''); }, [src, showWebview]);
   const reload = (): void => (ref.current as Webview | null)?.reloadIgnoringCache?.();
-  // мост проброса портов (Э3-4) и мост к самому приложению (интерфейс, настройки окна) — на webview открытой среды; при смене
-  // адреса или среды пересоздаётся (dom-ready нового документа — новый порт). Без forwardPort в мосте (стенд без Electron)
-  // не цепляем — пульту там отвечать нечем. host — через ref: мост живёт с дом-реди, а props (настройки окна) — каждый рендер новые
+  // мост проброса портов (Э3-4) и мост к самому приложению (интерфейс, настройки окна, среды, перезагрузка) — на webview
+  // открытой среды; при смене адреса или среды пересоздаётся (dom-ready нового документа — новый порт). Без forwardPort
+  // в мосте (стенд без Electron) не цепляем — пульту там отвечать нечем. host — через ref: мост живёт с дом-реди, а props
+  // (настройки окна, список сред) — каждый рендер новые
   const hostRef = useRef<PultHost>({ setUi: () => undefined, ui: () => null, openSettings: () => undefined });
+  const envsRef = useRef(envs);
+  envsRef.current = envs;
   hostRef.current = {
     setUi: (ui) => connections.setBetaUi(ui),
     ui: () => (betaNew ? (conn.ui === 'old' ? 'old' : 'new') : null),
     openSettings: (tab) => (tab === 'servers' ? onSettings() : onGeneral()),
+    switchEnv: (id) => {
+      // среда — только из списка окна (включённая); остальное — отказ словами, пульт покажет тост
+      if (!envsRef.current.some((c) => c.id === id && c.enabled !== false)) throw new Error(`среды «${id}» нет в списке окна`);
+      onSelectEnv(id);
+    },
+    reload,
   };
   const host: PultHost = useMemo(() => ({
     setUi: (ui) => hostRef.current.setUi(ui),
     ui: () => hostRef.current.ui(),
     openSettings: (tab) => hostRef.current.openSettings(tab),
+    switchEnv: (id) => hostRef.current.switchEnv!(id),
+    reload: () => hostRef.current.reload!(),
   }), []);
+  // список сред пульту: событием после handshake и при каждом изменении списка (имя, «без портов», включена) — без
+  // перезагрузки страницы; в адресе `envs` — та же копия для первой загрузки (список меняют со страницы настроек окна,
+  // где пульт не смонтирован, — так что смена адреса и перезагрузка webview на практике не случаются)
+  const envsJson = envsParam(envs);
+  const detachRef = useRef<PultDetach | null>(null);
+  const envsGetterRef = useRef<() => PultEnv[]>(() => pultEnvs(envsRef.current));
+  envsGetterRef.current = () => pultEnvs(envsRef.current);
   useEffect(() => {
     const w = ref.current as Webview | null;
     const i = ipcM;
-    if (!w || !i?.forwardPort) return;
-    return attachPultBridge(w, { connId: conn.id, local, ipc: i, host, toast: takePultToast });
+    if (!w || !i?.forwardPort) { detachRef.current = null; return; }
+    const detach = attachPultBridge(w, { connId: conn.id, local, ipc: i, host, toast: takePultToast, envs: () => envsGetterRef.current() });
+    detachRef.current = detach;
+    return () => { detachRef.current = null; detach(); };
   }, [src, showWebview, conn.id, local, ipcM, host]);
-  const url = conn.publicDomain ? `https://${conn.publicDomain}` : '';
+  useEffect(() => { detachRef.current?.envs(); }, [envsJson]);
   const status = betaNew
     ? (hub.status ?? 'не запущен')
     : local ? (conn.status ?? 'не запущен') : conn.status === 'подключён' ? 'ssh ✓' : conn.status ? `ssh: ${conn.status}` : 'ssh';
@@ -166,38 +191,16 @@ export function V2Console({ conn, envs, onSelectEnv, onSettings, onGeneral }: { 
           : !ownHub && conn.status !== 'подключён'
             ? { tone: 'warn', text: conn.status ? `Нет связи с сервером — ${conn.status}.` : 'Нет связи с сервером.', ...(ipcM?.transportOpen ? { action: { label: 'Повторить', run: () => void ipcM.transportOpen?.(conn.id).catch(() => undefined) } } : {}) }
             : null;
-  // заглушка без webview (хаб из main не запущен): заголовок и одна строка — кнопка уже в уведомлении под шапкой
+  // заглушка без webview (хаб из main не запущен): заголовок и одна строка — кнопка уже в уведомлении над пультом
   const idleTitle = supDown ? 'Пульт не запущен' : crashed ? `${what} перезапускается…` : down ? `${what} не запущен` : `${what} запускается…`;
   const idleText = supDown
     ? 'Новому интерфейсу нужен supervisor этого компьютера — «Запустить» поднимет его.'
     : starting ? 'Пульт откроется здесь сам.' : crashed ? 'Перезапускаю сам, с паузой до 30 с.' : 'Пульт откроется здесь, когда запустится.';
   const title = betaNew ? 'Новый интерфейс' : 'Perimeter v2'; // заглушки ниже
-  const pop = usePopover<HTMLDivElement>();
-  const oldUi = (): void => { try { connections.setBetaUi('old'); } catch { /* без моста (стенд) переключатель и так не действует */ } };
   return (
-    <div className="work v2-work" aria-label={`Пульт ${conn.name}`}>
-      <header className="v2bar">
-        <Icon name={local ? 'laptop' : 'server'} size={14} />
-        <select className="v2bar-env" value={conn.id} onChange={(e) => onSelectEnv(e.target.value)} aria-label="Сервер">
-          {envs.map((c) => <option key={c.id} value={c.id}>{optionLabel(c)}</option>)}
-        </select>
-        <span className="spacer" />
-        <div className="v2menu" ref={pop.ref}>
-          <button type="button" className="v2menu-btn" aria-label="Меню пульта" aria-haspopup="menu" aria-expanded={pop.open} data-tip="Меню пульта" onClick={() => pop.setOpen(!pop.open)}>
-            <Icon name="more" size={16} />
-          </button>
-          {pop.open && (
-            <div className="menu v2menu-pop" role="menu">
-              <button type="button" role="menuitem" onClick={() => { pop.setOpen(false); onGeneral(); }}><Icon name="settings" size={14} />Настройки приложения…</button>
-              {betaNew && <button type="button" role="menuitem" onClick={() => { pop.setOpen(false); oldUi(); }}><Icon name="appWindow" size={14} />Старый интерфейс</button>}
-              {url && <button type="button" role="menuitem" onClick={() => { pop.setOpen(false); void ipcM?.openExternal?.(url); }}><Icon name="externalLink" size={14} />Открыть в браузере</button>}
-              <button type="button" role="menuitem" onClick={() => { pop.setOpen(false); reload(); }}><Icon name="refresh" size={14} />Перезагрузить пульт</button>
-              <div className="menu-sep" />
-              <button type="button" role="menuitem" onClick={() => { pop.setOpen(false); onSettings(); }}><Icon name={local ? 'laptop' : 'server'} size={14} />{local ? 'Настройки этого компьютера…' : 'Настройки сервера…'}</button>
-            </div>
-          )}
-        </div>
-      </header>
+    // шапки нет (25.12): селектор сред и всё меню «…» — в сайдбаре и настройках пульта; над webview — только уведомление,
+    // когда что-то не так; всё остальное место — пульт
+    <div className="work v2-work" aria-label={`Пульт ${conn.name}`} data-env={conn.id}>
       {notice && (
         <div className={`v2notice ${notice.tone}`} role="status" data-tip={notice.detail}>
           <Icon name={notice.tone === 'info' ? 'loader' : 'alert'} size={14} />
@@ -213,7 +216,7 @@ export function V2Console({ conn, envs, onSelectEnv, onSettings, onGeneral }: { 
       ) : ownHub && !running ? (
         // хаб из main не запущен (или запускается, или упал — перезапустит с паузой): пульт не открываем — его
         // первая попытка соединения с ещё не слушающим хабом стоит дорого (список сессий пульт запрашивает один раз),
-        // откроем при «запущен». Что происходит — уведомлением под шапкой (с кнопкой); здесь — заголовок и строка
+        // откроем при «запущен». Что происходит — уведомлением (с кнопкой); здесь — заголовок и строка
         <div className="empty v2-local" role="status" data-v2-status={status}>
           <h2>{idleTitle}</h2>
           <p className="dim">{idleText}</p>

@@ -30,11 +30,13 @@ describe('пульт v2 в рабочей области', () => {
     const app = fs.readFileSync(new URL('../../App.tsx', import.meta.url), 'utf8');
     expect(app).toContain('onOpenV2={setActiveEnv}');
   });
-  it('без Electron — заглушка; с мостом — webview с адресом и своим разделом хранения, шапка тихая (без статуса ssh и уведомления), публичный адрес — пунктом меню «…»', async () => {
+  it('без Electron — заглушка; с мостом — webview с адресом и своим разделом хранения, шапки окна нет (без статуса ssh и уведомления), список сред — адресом', async () => {
     const { V2Console } = await import('../V2Console');
     const props = { envs: [v2 as never], onSelectEnv: () => undefined, onGeneral: () => undefined };
     const html = renderToString(<V2Console conn={v2 as never} onSettings={() => undefined} {...props} />);
-    expect(html).toContain('<select class="v2bar-env"');
+    expect(html).not.toContain('<select');
+    expect(html).not.toContain('<header');
+    expect(html).toContain('data-env="c-v2"');
     expect(html).toContain('Пульт v2 открывается в приложении');
     expect(html).not.toContain('v2notice');
     expect(html).not.toContain('ssh');
@@ -43,14 +45,15 @@ describe('пульт v2 в рабочей области', () => {
     try {
       const withIpc = renderToString(<V2Console conn={v2 as never} onSettings={() => undefined} {...props} />);
       // envs = [conn] — других сред v2 нет: цели не передаются, env (метка этой среды) — есть
-      expect(withIpc).toContain(`src="app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8801&amp;server=ab12cd.185.119.17.62.sslip.io&amp;bridge=1&amp;conn=c-v2&amp;env=${encodeURIComponent('Полигон')}"`);
+      const envs = encodeURIComponent(JSON.stringify([{ id: 'c-v2', name: 'Полигон', ui: 'new', product: 'v2' }]));
+      expect(withIpc).toContain(`src="app://perimeter/index.html?live=ws%3A%2F%2F127.0.0.1%3A8801&amp;server=ab12cd.185.119.17.62.sslip.io&amp;bridge=1&amp;conn=c-v2&amp;env=${encodeURIComponent('Полигон')}&amp;envs=${envs}"`);
       expect(withIpc).not.toContain('targets=');
       expect(withIpc).toContain('partition="persist:v2-c-v2"');
-      // всё хорошо (туннель подключён): ни «ssh ✓», ни адреса, ни уведомления; «Открыть в браузере» — в меню
+      // всё хорошо (туннель подключён): ни «ssh ✓», ни адреса, ни уведомления; меню «…» нет (25.12) — «в браузер» из пульта не открывают
       expect(withIpc).not.toContain('v2notice');
       expect(withIpc).not.toContain('ssh');
       expect(withIpc).not.toContain('В браузере');
-      expect(readFileSync(new URL('../V2Console.tsx', import.meta.url), 'utf8')).toContain('<Icon name="externalLink" size={14} />Открыть в браузере</button>');
+      expect(readFileSync(new URL('../V2Console.tsx', import.meta.url), 'utf8')).not.toContain('Открыть в браузере');
       expect(withIpc).toContain('Открываю пульт');
     } finally { w.perimeterIPC = undefined; }
   });

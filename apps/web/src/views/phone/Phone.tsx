@@ -1,7 +1,7 @@
 // Телефон · PWA (до 640px): та же раскладка, что кадры М1–М3 — сессии, лента с разрешением, задачи, «Ещё».
 // Внизу — стеклянные вкладки; колонки карточек и кольца контекста нет. ?chrome=1 — рамка с «островком» и строкой
 // состояния, как на кадрах (для сверки), в настоящем PWA её нет.
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { FeedItem } from '../../data/types';
 import { SEARCH_DOCS, SECTIONS, kbPagesAfter, type SectionId } from '../../data/mock';
 import { PROJECTS, timeLabel } from '../../data/sessions';
@@ -20,6 +20,7 @@ import { cx } from '../../lib/cx';
 import { useConsole, useFeed, type ItemJump } from '../../app/Console';
 import { PhoneProvider } from '../../app/layout';
 import { tasksSubtitle, TasksPhoneView, useSessionPlan } from '../../components/LiveTasksCard';
+import { useStickyBottom } from '../../components/Feed';
 import { GROUP_ICON, LiveHitRow } from '../SearchPage';
 import type { SearchHit as HubHit } from '@perimeter/protocol';
 import { Markdown } from '../../lib/markdown';
@@ -385,7 +386,7 @@ function PSettings({ section, setSection }: { section: SectionId | null; setSect
     return (
       <>
         <PHeader title="Настройки" back={() => setSection('general')} />
-        <div className="pbody">
+        <div className="pbody pscroll">
           <div className="pnav">
             {sections.map((s) => (
               <button type="button" className="pni" key={s.id} onClick={() => setSection(s.id)}><Icon n={s.icon as IconName} />{s.name}</button>
@@ -442,7 +443,7 @@ function PMore({ go, onOpen, screen, setScreen, section, setSection }: { go: (t:
   return (
     <>
       <PHeader title="Ещё" sub={<span>{dotOk} {c.live ? accessText(c.source?.access ?? 'connecting') : '2 среды на связи · синк в порядке'}</span>} />
-      <div className="pbody">
+      <div className="pbody pscroll">
         {c.live ? (
           <div className="pcard" data-live="server">
             <div className="t">Сервер</div><span className="mono">{serverLabel()}</span>
@@ -477,6 +478,7 @@ export function Phone({ chrome }: { chrome: boolean }) {
   const [moreScreen, setMoreScreen] = useState<MoreScreen>(() => parseMoreScreen(new URLSearchParams(location.search).get('pscreen')));
   const [settingsSection, setSettingsSection] = useState<SectionId | null>(null);
   const pfeedRef = useState(() => ({ current: null as HTMLDivElement | null }))[0];
+  const pcolRef = useRef<HTMLDivElement>(null);
   const open = (id: string, jump?: ItemJump | null): void => { c.go({ kind: 'session', id }, jump); setTab('f'); };
   // «Ещё → Настройки → раздел» одной ссылкой (из новой сессии — «Проекты», когда проектов на сервере нет)
   const openSettings = (section: SectionId): void => { setSettingsSection(section); setMoreScreen('settings'); setDraft(false); setTab('m'); };
@@ -487,9 +489,15 @@ export function Phone({ chrome }: { chrome: boolean }) {
   const liveFeed = useFeed(c.live && tab === 'f' && row ? id : null);
   const feed = c.live ? liveFeed : (data?.feed ?? []);
   const liveProject = c.live ? (c.source?.projects ?? []).find((p) => p.id === c.liveProject)?.name : undefined;
-  // новое в ленте (запись или ещё напечатанная строка) — лента вниз, сообщение всегда видно над композером;
-  // шрифты догружаются позже и лента растёт — низ ещё раз (как в ленте окна). Из поиска (Э3-7a) — встать на элемент:
-  // пока снапшот не применён — ждать, элемента нет — подгрузить страницу истории, история кончилась — просто открыть
+  // новое в ленте (запись или ещё напечатанная строка) — лента вниз, сообщение всегда видно над композером; прилипание (25.12,
+  // как в окне: lib Feed useStickyBottom) держится, пока человек не уедет вверх, — шрифты, картинки и рост контента не уводят низ.
+  // Из поиска (Э3-7a) — встать на элемент: пока снапшот не применён — ждать, элемента нет — подгрузить страницу истории,
+  // история кончилась — просто открыть
+  const feedShown = tab === 'f' && (draft || row !== undefined);
+  const last = feed.at(-1);
+  const feedSignal = `${feed.length}:${last ? ('id' in last && last.id ? last.id : '') : ''}:${(last as { typing?: boolean } | undefined)?.typing === true}`;
+  const { stuck, toBottom } = useStickyBottom(pfeedRef, feedSignal, { key: id, hold: c.jump !== null, content: pcolRef, active: feedShown });
+  useEffect(() => { if (feedShown) toBottom(); }, [feedShown, toBottom]);
   useEffect(() => {
     const el = pfeedRef.current;
     if (!el || tab !== 'f') return;
@@ -500,11 +508,6 @@ export function Phone({ chrome }: { chrome: boolean }) {
       if (c.source.hasOlder(row.id)) { void c.source.loadOlder(row.id).catch(() => c.clearJump()); return; }
       c.clearJump();
     }
-    const down = (): void => { el.scrollTop = el.scrollHeight; };
-    down();
-    let alive = true;
-    document.fonts.ready.then(() => { if (alive) down(); });
-    return () => { alive = false; };
   }, [feed, tab, c.jump, c.live, c.source, c.clearJump, row]);
   return (
     <PhoneProvider>
@@ -524,11 +527,14 @@ export function Phone({ chrome }: { chrome: boolean }) {
                   onClick={() => { if (window.confirm(`Удалить сессию «${row.name}»? Переписка и журнал уйдут с сервера.`)) c.deleteSession(row.id); }}><Icon n="trash" s /></button>
               : <span className="btn ghost" style={{ padding: '0 8px' }}><Icon n="spark" s />{MODE[c.mode] ?? 'Normal'} <Icon n="d" s /></span>} />
           <div className="pbody">
-            <div className="pfeed" ref={pfeedRef}>
-              {(feed.length ? feed : [{ kind: 'you' as const, paragraphs: [['Напиши агенту — лента пустая']] }]).map((item, i) => (
-                <PFeedItem key={'id' in item && item.id !== undefined ? item.id : `k${i}`} item={item} onResolve={(it, r) => c.resolvePermission(it, r)} />
-              ))}
+            <div className="pfeed" ref={pfeedRef} data-stuck={stuck ? '1' : '0'}>
+              <div className="pcol" ref={pcolRef}>
+                {(feed.length ? feed : [{ kind: 'you' as const, paragraphs: [['Напиши агенту — лента пустая']] }]).map((item, i) => (
+                  <PFeedItem key={'id' in item && item.id !== undefined ? item.id : `k${i}`} item={item} onResolve={(it, r) => c.resolvePermission(it, r)} />
+                ))}
+              </div>
             </div>
+            {!stuck && feed.length > 0 && <button type="button" className="feed-down pfeed-down" aria-label="Вниз" title="К последнему сообщению" data-live="feed-down" onClick={toBottom}><Icon n="d" /></button>}
             <PComposer mode="session" onSent={() => undefined} />
           </div>
         </>

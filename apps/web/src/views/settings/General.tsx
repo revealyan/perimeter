@@ -19,7 +19,7 @@ import type { SysStats } from '../../lib/panels';
 import { serverLabel } from '../../lib/liveUi';
 import { accessLabel, rightsLabel } from '../../lib/access';
 import { browserPermission, permissionText } from '../../lib/notify';
-import { appCall, appUi, inAppWindow, subscribeAppUi, type UiPref } from '../../lib/bridge';
+import { appCall, appUi, appUiAnswered, inAppWindow, reloadPult, subscribeAppUi, type UiPref } from '../../lib/bridge';
 import { useConsole } from '../../app/Console';
 import { Icon } from '../../components/Icon';
 import { PageHead, SecHead, Seg, Select, SetRow, Switch } from '../../components/primitives';
@@ -85,36 +85,60 @@ export function useAppUi(): UiPref | null {
   return useSyncExternalStore(subscribeAppUi, appUi, appUi);
 }
 
+/** Окно ответило на ui.get — мост работает (в окне приложения); иначе блок «Приложение» не показываем (телефон, стенд). */
+export function useAppUiAnswered(): boolean {
+  return useSyncExternalStore(subscribeAppUi, appUiAnswered, appUiAnswered);
+}
+
 /** Подсказка под строкой «Интерфейс»: что меняется и где ещё переключатель. */
 export const APP_UI_HINT = 'новый — этот пульт в окне приложения; старый — прежний вид. Переключатель — и в настройках приложения, «Общие»';
 
-/** «Общие → Приложение»: интерфейс старый | новый через мост; тема и палитра — в «Внешнем виде»; «Настройки приложения…» — страница окна. */
+/**
+ * «Общие → Приложение» (в окне приложения): интерфейс старый | новый через мост (только когда этой среде есть что
+ * переключать — бета; у v2 пульт и есть интерфейс); тема и палитра — в «Внешнем виде»; «Настройки приложения…» — страница
+ * окна; «Перезагрузить пульт» — мелкой кнопкой (бывший пункт меню «…» шапки, 25.12 — шапки нет). Среда — селектором в сайдбаре.
+ */
 export function AppRows() {
   const c = useConsole();
   const ui = useAppUi();
+  const answered = useAppUiAnswered();
   const [err, setErr] = useState('');
   const fail = (r: { ok: boolean; message?: string } | null): void => setErr(r?.message ?? 'Окно приложения не ответило — попробуйте ещё раз.');
   const setUi = (v: UiPref): void => {
     setErr('');
     void appCall('perimeter:ui.set', { ui: v }).then((r) => { if (!r || !r.ok) fail(r); }, () => fail(null));
   };
-  const openApp = (): void => {
+  /** открыть настройки окна: без tab — общие; 'servers' — страница текущей среды (бывший пункт «Настройки этого компьютера…»). */
+  const openApp = (tab?: string): void => {
     setErr('');
-    void appCall('perimeter:app.settings', {}).then((r) => { if (!r || !r.ok) fail(r); }, () => fail(null));
+    void appCall('perimeter:app.settings', tab ? { tab } : {}).then((r) => { if (!r || !r.ok) fail(r); }, () => fail(null));
   };
-  // только в окне приложения (мост обещан адресом) и когда окно ответило, что этой среде есть что переключать
-  if (ui === null || !inAppWindow()) return null;
+  const reload = (): void => {
+    setErr('');
+    void reloadPult().then((r) => { if (!r || !r.ok) fail(r); }, () => fail(null));
+  };
+  // только в окне приложения (мост обещан адресом) и когда окно ответило
+  if (!answered || !inAppWindow()) return null;
   return (
     <>
       <SecHead style={{ marginTop: 4 }}>Приложение</SecHead>
-      <SetRow title="Интерфейс" sub={APP_UI_HINT} data-live="app-ui" data-ui={ui}>
-        <Seg ariaLabel="Интерфейс" options={[['old', 'старый'], ['new', 'новый']]} value={ui} onChange={setUi} />
-      </SetRow>
+      {ui !== null && (
+        <SetRow title="Интерфейс" sub={APP_UI_HINT} data-live="app-ui" data-ui={ui}>
+          <Seg ariaLabel="Интерфейс" options={[['old', 'старый'], ['new', 'новый']]} value={ui} onChange={setUi} />
+        </SetRow>
+      )}
       <SetRow title="Тема и палитра" sub="тёмная или светлая, стекло, обои и палитра — в «Внешний вид»">
         <button type="button" className="btn sm" onClick={() => c.go({ kind: 'settings', section: 'appearance' })}>Внешний вид</button>
       </SetRow>
+      <SetRow title="Среда" sub="какой компьютер или сервер открыт — селектор вверху сайдбара; его страница (транспорт, продукт, установка) — «Настроить»">
+        <span className="st">{c.env}</span>
+        <button type="button" className="btn sm" data-live="env-settings" title="Настройки этого компьютера или сервера — страница окна приложения" onClick={() => openApp('servers')}>Настроить…</button>
+      </SetRow>
       <SetRow title="Настройки приложения…" sub="серверы и подключения, аккаунты беты, переезд, обновления — страница окна приложения">
-        <button type="button" className="btn sm" onClick={openApp}>Открыть</button>
+        <button type="button" className="btn sm" onClick={() => openApp()}>Открыть</button>
+      </SetRow>
+      <SetRow title="Перезагрузить пульт" sub="если пульт ведёт себя странно — перезагрузить страницу в окне; сессии на сервере не пострадают" data-live="pult-reload">
+        <button type="button" className="btn sm" onClick={reload}>Перезагрузить</button>
       </SetRow>
       {err && <div role="alert" style={{ padding: '6px 2px 0', fontSize: 13, color: 'var(--err)' }}>{err}</div>}
     </>

@@ -3,8 +3,9 @@
 // Интерфейс приложения (24.12): ui.get / ui.set / app.settings — обе стороны моста (appCall), ответ ui.get несёт выбор и
 // подсказку первого включения — стор + тост (раньше подписчика — догоняется), пульт спрашивает окно сам после handshake.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRIDGE_TIMEOUT_MS, HANDSHAKE, HANDSHAKE_WAIT_MS, NOTIFY_MAX, appCall, appUi, applyAppUi, bridgeCall, bridgeInfo, createBridgeClient, inAppWindow, installBridge, isHandshake, notifyBridge, parseReply, resetAppUi, setBridgePort, subscribeAppToast, subscribeAppUi, waitForBridge } from './bridge';
+import { BRIDGE_TIMEOUT_MS, HANDSHAKE, HANDSHAKE_WAIT_MS, NOTIFY_MAX, appCall, appEnvs, appEnvsKnown, appUi, applyAppEnvs, applyAppUi, bridgeCall, bridgeInfo, createBridgeClient, inAppWindow, installBridge, isHandshake, notifyBridge, parseReply, reloadPult, resetAppEnvs, resetAppUi, setBridgePort, subscribeAppEnvs, subscribeAppToast, subscribeAppUi, switchEnv, waitForBridge } from './bridge';
 import type { PortLike } from './bridge';
+import type { PultEnv } from './url';
 
 /** Порт-подставка: postMessage пишет в sent, ответ окно шлёт через deliver(). */
 function fakePort(): PortLike & { sent: unknown[]; deliver: (data: unknown) => void; started: boolean } {
@@ -13,8 +14,8 @@ function fakePort(): PortLike & { sent: unknown[]; deliver: (data: unknown) => v
 }
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
-beforeEach(() => { setBridgePort(null); resetAppUi(); });
-afterEach(() => { setBridgePort(null); resetAppUi(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+beforeEach(() => { setBridgePort(null); resetAppUi(); resetAppEnvs(); });
+afterEach(() => { setBridgePort(null); resetAppUi(); resetAppEnvs(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('разбор кадров моста', () => {
   it('parseReply: id (число или null) + известный тип + логический ok; forwards — только целые записи; чужое — null', () => {
@@ -159,7 +160,7 @@ describe('bridgeCall страницы', () => {
     expect(bridgeInfo()).toBeNull();
     expect(await bridgeCall('perimeter:forward', { port: 3000 })).toBeNull();
     stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8792&bridge=local&conn=local-v2');
-    expect(bridgeInfo()).toEqual({ kind: 'local' });
+    expect(bridgeInfo()).toEqual({ kind: 'local', conn: 'local-v2' }); // conn — какой записью открыта, для селектора сред (25.12)
     expect(await bridgeCall('perimeter:forwards')).toBeNull();
     stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8801&bridge=1&conn=c-v2');
     expect(bridgeInfo()).toEqual({ kind: 'app', conn: 'c-v2' });
@@ -277,5 +278,58 @@ describe('интерфейс приложения через мост (24.12: п
     stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8792');
     expect(await appCall('perimeter:ui.set', { ui: 'old' })).toBeNull();
     expect(inAppWindow()).toBe(false);
+  });
+});
+
+describe('среды приложения через мост (25.12: селектор сред в сайдбаре пульта, шапки окна нет)', () => {
+  const stubLocation = (search: string): void => { vi.stubGlobal('location', { search, host: '127.0.0.1:5174', origin: 'http://127.0.0.1:5174', href: `http://127.0.0.1:5174/${search}`, protocol: 'http:', pathname: '/' }); };
+  const ENVS = [{ id: 'local', name: 'Этот компьютер', ui: 'new', local: true }, { id: 'c-vps', name: 'Полигон', ui: 'old', blocked: true, product: 'beta' }];
+
+  it('parseReply: env.switch несёт env, событие envs — список (целые записи, мусор и дубли — игнор), pult.reload — только ok', () => {
+    expect(parseReply({ id: 1, type: 'perimeter:env.switch', ok: true, env: 'c-vps' })).toEqual({ id: 1, type: 'perimeter:env.switch', ok: true, env: 'c-vps' });
+    expect(parseReply({ id: 2, type: 'perimeter:env.switch', ok: false, reason: 'error', message: 'среды «x» нет в списке окна' })).toMatchObject({ ok: false, message: 'среды «x» нет в списке окна' });
+    expect(parseReply({ id: 3, type: 'perimeter:pult.reload', ok: true })).toEqual({ id: 3, type: 'perimeter:pult.reload', ok: true });
+    const e = parseReply({ id: null, type: 'perimeter:envs', ok: true, envs: [...ENVS, { id: 'local', name: 'дубль', ui: 'new' }, { id: '', name: 'x', ui: 'new' }, { id: 'y', name: 'y', ui: 'glass' }, 'junk'] });
+    expect(e?.envs).toEqual(ENVS);
+    expect(parseReply({ id: null, type: 'perimeter:envs', ok: true, envs: 'nope' })).toEqual({ id: null, type: 'perimeter:envs', ok: true });
+  });
+
+  it('событие envs по порту — в стор (подписчики зовутся, тот же список — без события); applyAppEnvs; switchEnv — кадр { env } и ответ; reloadPult', async () => {
+    stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8793&bridge=local&conn=local');
+    resetAppEnvs();
+    expect(appEnvs()).toEqual([]);
+    expect(appEnvsKnown()).toBe(false);
+    const port = fakePort();
+    setBridgePort(port, 'local');
+    const seen: PultEnv[][] = [];
+    const off = subscribeAppEnvs(() => seen.push(appEnvs()));
+    port.deliver({ id: null, type: 'perimeter:envs', ok: true, envs: ENVS });
+    expect(appEnvs()).toEqual(ENVS);
+    expect(appEnvsKnown()).toBe(true);
+    expect(seen).toEqual([ENVS]);
+    port.deliver({ id: null, type: 'perimeter:envs', ok: true, envs: ENVS }); // тот же список — без перерисовки
+    expect(seen).toHaveLength(1);
+    port.deliver({ id: null, type: 'perimeter:envs', ok: true, envs: [ENVS[0]] });
+    expect(seen).toHaveLength(2);
+    applyAppEnvs([{ id: 'z', name: 'z', ui: 'new' }]);
+    expect(appEnvs()).toEqual([{ id: 'z', name: 'z', ui: 'new' }]);
+    off();
+    // смена среды: кадр уходит с env, ответ ок с env — пульт ничего не показывает
+    const p = switchEnv('local');
+    expect(port.sent.at(-1)).toEqual({ id: 1, type: 'perimeter:env.switch', env: 'local' });
+    port.deliver({ id: 1, type: 'perimeter:env.switch', ok: true, env: 'local' });
+    await expect(p).resolves.toMatchObject({ ok: true, env: 'local' });
+    const r = reloadPult();
+    expect(port.sent.at(-1)).toEqual({ id: 2, type: 'perimeter:pult.reload' });
+    port.deliver({ id: 2, type: 'perimeter:pult.reload', ok: true });
+    await expect(r).resolves.toMatchObject({ ok: true });
+    // отказ словами — пульт покажет тост
+    const q = switchEnv('nope');
+    port.deliver({ id: 3, type: 'perimeter:env.switch', ok: false, reason: 'error', message: 'среды «nope» нет в списке окна' });
+    await expect(q).resolves.toMatchObject({ ok: false, message: 'среды «nope» нет в списке окна' });
+    // вне окна — null
+    stubLocation('?live=ws%3A%2F%2F127.0.0.1%3A8792');
+    expect(await switchEnv('local')).toBeNull();
+    expect(await reloadPult()).toBeNull();
   });
 });

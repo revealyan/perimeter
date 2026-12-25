@@ -231,7 +231,7 @@ function LiveProjects({ live }: { live: LiveSource }) {
       {!write && <div className="dimnote"><Icon n="info" s /> Проекты меняет соединение с правом записи — этот пульт только читает</div>}
       <SecHead small="клик по строке — папка, git и действия">Проекты</SecHead>
       <table className="t" data-live="project-table">
-        <thead><tr><th style={{ width: '20%' }}>Проект</th><th>Путь</th><th style={{ width: 84 }}>Папка</th><th style={{ width: 160 }}>Git</th><th style={{ width: 120 }} className="n"></th></tr></thead>
+        <thead><tr><th style={{ width: '20%' }}>Проект</th><th>Путь</th><th style={{ width: 84 }}>Папка</th><th style={{ width: 160 }}>Git</th><th style={{ width: 150 }} className="n">Хранилище</th></tr></thead>
         <tbody>
           {projects.map((p) => {
             const s = scan?.projects.find((x) => x.id === p.id);
@@ -295,7 +295,7 @@ export function ProjectRow({ p, isOpen, exists, git, inStorage, onToggle, childr
         <td className="path" title={p.path}><code>{p.path}</code></td>
         <td>{exists === undefined ? <span className="dim">…</span> : exists ? <span className="st ok"><Icon n="check" s />есть</span> : <span className="st w"><Icon n="warn" s />нет</span>}</td>
         <td>{gitText(git)}</td>
-        <td className="n">{inStorage === false ? <span className="dim">вне хранилища</span> : null}</td>
+        <td className="n" title={inStorage === false ? 'Папка проекта лежит вне хранилища — добавлена источником «Существующая папка»' : undefined}>{inStorage === false ? <span className="dim">вне хранилища</span> : null}</td>
       </tr>
       {isOpen && <tr className="detail"><td colSpan={5}>{children}</td></tr>}
     </>

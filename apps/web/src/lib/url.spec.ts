@@ -1,7 +1,7 @@
 // Адрес страницы: по нему открывается то же состояние; неизвестный раздел настроек — «Общие». Цели переноса и метка
 // среды (Э2-7) — из параметров targets/env, что передало приложение; мост к окну для проброса портов (Э3-4) — bridge/conn.
 import { describe, expect, it } from 'vitest';
-import { navOf, parseBridge, parseTargets, parseView, viewParams } from './url';
+import { navOf, parseBridge, parseEnvList, parseEnvs, parseTargets, parseView, viewParams, ENVS_MAX } from './url';
 
 describe('адрес страницы', () => {
   it('по умолчанию — последняя сессия', () => {
@@ -54,9 +54,23 @@ describe('мост к окну приложения из адреса (Э3-4)', 
     expect(parseBridge(new URLSearchParams(`bridge=1&conn=${'x'.repeat(200)}`))).toEqual({ kind: 'app', conn: 'x'.repeat(120) });
   });
   it('«этот компьютер»: bridge=local — адреса напрямую; без bridge, bridge=0, true, другой текст — моста нет', () => {
-    expect(parseBridge(new URLSearchParams('bridge=local&conn=local-v2'))).toEqual({ kind: 'local' });
+    expect(parseBridge(new URLSearchParams('bridge=local&conn=local-v2'))).toEqual({ kind: 'local', conn: 'local-v2' });
+    expect(parseBridge(new URLSearchParams('bridge=local'))).toEqual({ kind: 'local' });
     expect(parseBridge(new URLSearchParams(''))).toBeNull();
     expect(parseBridge(new URLSearchParams('conn=c-v2'))).toBeNull();
     for (const v of ['0', 'true', 'yes', 'app', 'LOCAL']) expect(parseBridge(new URLSearchParams(`bridge=${v}&conn=c-v2`))).toBeNull();
+  });
+});
+
+describe('список сред приложения из адреса (25.12: селектор сред в сайдбаре пульта)', () => {
+  const list = [{ id: 'local', name: 'Этот компьютер', ui: 'new', local: true }, { id: 'c-vps', name: 'Полигон', ui: 'old', blocked: true, product: 'beta' }, { id: 'c-v2', name: 'xxl', ui: 'new', product: 'v2' }];
+  it('envs=<json>: целые записи [{id, name, ui, blocked, local, product}]; битое, не массив, записи без id/имени/с ui не old|new — игнор; дубли по id — один; без параметра — пусто', () => {
+    expect(parseEnvs(new URLSearchParams(`envs=${encodeURIComponent(JSON.stringify(list))}`))).toEqual(list);
+    expect(parseEnvs(new URLSearchParams('envs=%7Bnope'))).toEqual([]);
+    expect(parseEnvs(new URLSearchParams(`envs=${encodeURIComponent('{"id":"x"}')}`))).toEqual([]);
+    expect(parseEnvs(new URLSearchParams(''))).toEqual([]);
+    expect(parseEnvList([list[0], list[0], { id: '', name: 'x', ui: 'new' }, { id: 'y', name: '', ui: 'new' }, { id: 'z', name: 'z', ui: 'glass' }, { id: 'w', name: 'w' }, { id: 'v', name: 'v', ui: 'old', blocked: 'yes' }, null, 'junk'])).toEqual([list[0], { id: 'v', name: 'v', ui: 'old' }]); // blocked не true — без пометки
+    expect(parseEnvList([{ id: 'x'.repeat(121), name: 'n', ui: 'new' }])).toEqual([]);
+    expect(parseEnvList(Array.from({ length: ENVS_MAX + 5 }, (_, i) => ({ id: `e${i}`, name: `e${i}`, ui: 'new' })))).toHaveLength(ENVS_MAX);
   });
 });

@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, 
 import { cx } from '../lib/cx';
 import { Icon, type IconName } from './Icon';
 
-/** Клик мимо, Esc — закрыть. */
+/** Клик мимо, Esc — закрыть (Esc возвращает фокус кнопке-якорю — клавиатура остаётся в композере). */
 export function useDismiss(ref: RefObject<HTMLElement | null>, onClose: () => void, also?: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const down = (e: MouseEvent): void => {
@@ -12,7 +12,12 @@ export function useDismiss(ref: RefObject<HTMLElement | null>, onClose: () => vo
       if (ref.current?.contains(t) || also?.current?.contains(t)) return;
       onClose();
     };
-    const key = (e: KeyboardEvent): void => { if (e.key === 'Escape') onClose(); };
+    const key = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return;
+      onClose();
+      const a = also?.current as HTMLElement | null | undefined;
+      if (a && typeof a.focus === 'function') a.focus({ preventScroll: true });
+    };
     document.addEventListener('mousedown', down);
     document.addEventListener('keydown', key);
     return () => { document.removeEventListener('mousedown', down); document.removeEventListener('keydown', key); };
@@ -33,10 +38,17 @@ export interface AnchoredMenuProps {
   children: ReactNode;
 }
 
-export function AnchoredMenu({ anchor, onClose, placement = 'bottom', align = 'left', className, width, role, children, ...rest }: AnchoredMenuProps) {
+export function AnchoredMenu({ anchor, onClose, placement = 'bottom', align = 'left', className, width, role = 'menu', children, ...rest }: AnchoredMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [style, setStyle] = useState<CSSProperties | undefined>(width ? { width } : undefined);
   useDismiss(ref, onClose, { current: anchor });
+  // клавиатура: меню открывается с фокусом на текущем пункте (или первом) — стрелки/Enter работают сразу
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const first = el.querySelector<HTMLElement>('[role="menuitem"].hot:not(:disabled)') ?? el.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled), input, .menu-gtoggle');
+    first?.focus({ preventScroll: true });
+  }, [ref]);
   useLayoutEffect(() => {
     const el = ref.current;
     const parent = el?.offsetParent as HTMLElement | null;
@@ -58,10 +70,10 @@ export function AnchoredMenu({ anchor, onClose, placement = 'bottom', align = 'l
   );
 }
 
-/** Пункт меню: иконка, текст, справа — подсказка. */
-export function MenuItem({ icon, hot, right, onSelect, children, danger }: { icon?: IconName; hot?: boolean; right?: ReactNode; onSelect?: () => void; children: ReactNode; danger?: boolean }) {
+/** Пункт меню: иконка, текст, справа — подсказка; disabled — серым, не выбирается (с подсказкой title). */
+export function MenuItem({ icon, hot, right, onSelect, children, danger, disabled, title }: { icon?: IconName; hot?: boolean; right?: ReactNode; onSelect?: () => void; children: ReactNode; danger?: boolean; disabled?: boolean; title?: string }) {
   return (
-    <button type="button" className={cx('mi', hot && 'hot', danger && 'danger')} role="menuitem" onClick={onSelect}>
+    <button type="button" className={cx('mi', hot && 'hot', danger && 'danger', disabled && 'dis')} role="menuitem" aria-disabled={disabled || undefined} title={title} disabled={disabled} onClick={disabled ? undefined : onSelect}>
       {icon && <Icon n={icon} />}<b>{children}</b>{right && <span className="r">{right}</span>}
     </button>
   );

@@ -1814,22 +1814,12 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 .sv-new-actions { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); }
 
 /* ─── Perimeter v2: пульт в рабочей области, сервер v2 в настройках, спаривание по QR ─── */
-.v2-work { flex-direction: column; }
-/* шапка пульта — тонкая и тихая (владелец 24.12: «сверху залупа дебажная какая-то»): переключатель сред как подпись с
-   шевроном, справа — «…»; адрес и состояние хаба, когда всё хорошо, не показываются */
-.v2bar { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px 0 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex: none; color: var(--dim); position: relative; z-index: 61; }
-.v2bar > .ic { flex: none; }
-.v2bar-env { appearance: none; -webkit-appearance: none; border: 0; color: var(--fg); font: inherit; font-size: var(--fs-sm); font-weight: 600; padding: 3px 20px 3px 6px; border-radius: 6px; max-width: 280px; min-width: 0; text-overflow: ellipsis; cursor: pointer; background-color: transparent; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' width='12' height='12' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 4px center; }
-.v2bar-env:hover, .v2bar-env:focus-visible { background-color: var(--hover); outline: none; }
-.v2bar-env option { background: var(--surface); color: var(--fg); font-weight: 400; }
-.v2menu { position: relative; flex: none; }
-.v2menu-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--dim); cursor: pointer; }
-.v2menu-btn:hover, .v2menu-btn[aria-expanded='true'] { background: var(--hover); color: var(--fg); }
-.v2menu-pop { right: 0; top: calc(100% + 4px); left: auto; min-width: 260px; }
-.v2menu-pop > button { font-size: var(--fs-sm); }
-/* уведомление под шапкой — только когда что-то не так (запускается, упал, нет связи): компактная строка с кнопкой действия,
+.v2-work { flex-direction: column; position: relative; }
+/* шапки окна нет (владелец 25.12: «выбор сервера почему-то всё ещё сверху, будто часть старого запускается»): пульт занимает
+   всё окно; селектор сред и меню «…» — в сайдбаре и настройках пульта. Над webview — только уведомление, когда что-то не так */
+/* уведомление над пультом — только когда что-то не так (запускается, упал, нет связи): компактная строка с кнопкой действия,
    исчезает, когда всё хорошо */
-.v2notice { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 10px 4px 12px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: var(--fs-sm); color: var(--fg-2); flex: none; }
+.v2notice { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 10px 4px 12px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: var(--fs-sm); color: var(--fg-2); flex: none; position: relative; z-index: 61; }
 .v2notice .ic { flex: none; color: var(--dim); }
 .v2notice.warn { color: var(--fg); background: var(--warn-soft); }
 .v2notice.warn .ic { color: var(--warn); }
@@ -1838,7 +1828,8 @@ kbd { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg-2); }
 @keyframes v2spin { to { transform: rotate(360deg); } }
 .v2-webview { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; display: none; }
 .v2-webview.is-ready { display: flex; }
-.v2-hint { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; }
+/* «Открываю пульт…» — поверх места webview (не делит с ним высоту): webview скрыт до dom-ready, подсказка — по центру */
+.v2-hint { position: absolute; inset: 36px 0 0; display: flex; align-items: center; justify-content: center; gap: 8px; pointer-events: none; }
 .sv2-services { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .sv2-service { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: var(--fs-sm); }
 .sv2-card .ui-h { justify-content: flex-start; }

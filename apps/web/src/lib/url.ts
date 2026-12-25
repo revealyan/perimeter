@@ -70,16 +70,49 @@ export function parseTargets(params: URLSearchParams): { env: string | null; tar
   return { env, targets };
 }
 
-/** Мост к окну приложения (Э3-4): 'app' — проброс портов делает окно, среда conn; 'local' — «этот компьютер», адреса открываются напрямую. */
-export type BridgeInfo = { kind: 'app'; conn: string } | { kind: 'local' };
+/** Мост к окну приложения (Э3-4): 'app' — проброс портов делает окно, среда conn; 'local' — «этот компьютер», адреса открываются напрямую (conn — id записи, «local»). */
+export type BridgeInfo = { kind: 'app'; conn: string } | { kind: 'local'; conn?: string };
 /**
  * Мост из адреса страницы: `bridge=1&conn=<id>` (сервер v2 — окно передаёт id открытой среды; без conn — мост есть,
- * среда неизвестна), `bridge=local` («этот компьютер»); иначе — моста нет (телефон по ключу, стенд без приложения).
+ * среда неизвестна), `bridge=local&conn=local` («этот компьютер»; conn — какой записью она открыта, для селектора сред);
+ * иначе — моста нет (телефон по ключу, стенд без приложения).
  */
 export function parseBridge(params: URLSearchParams): BridgeInfo | null {
   const b = params.get('bridge');
-  if (b === 'local') return { kind: 'local' };
+  const conn = params.get('conn')?.trim().slice(0, 120) ?? '';
+  if (b === 'local') return { kind: 'local', ...(conn ? { conn } : {}) };
   if (b !== '1') return null;
-  const conn = params.get('conn')?.trim() ?? '';
-  return { kind: 'app', conn: conn.slice(0, 120) };
+  return { kind: 'app', conn };
+}
+
+/** Среда приложения в селекторе сайдбара (25.12): ui 'new' — открывается пультом; blocked — сервер «без портов» под новым интерфейсом, остался в старом (серым, не выбирается); local — «этот компьютер», product — Perimeter v2 или бета. */
+export interface PultEnv { id: string; name: string; ui: 'new' | 'old'; blocked?: boolean; local?: boolean; product?: 'beta' | 'v2' }
+/** Сред в списке — не больше (окно режет так же: apps/desktop/renderer/src/lib/pultBridge.ts ENV_LIST_MAX). */
+export const ENVS_MAX = 32;
+const ENV_ID_MAX = 120;
+const ENV_NAME_MAX = 120;
+
+/** Целые записи списка сред (адрес страницы или событие моста): id и имя — непустые строки до 120 знаков, ui — 'new' | 'old'; дубликаты по id и мусор — игнор. */
+export function parseEnvList(data: unknown): PultEnv[] {
+  if (!Array.isArray(data)) return [];
+  const out: PultEnv[] = [];
+  for (const e of data) {
+    if (!e || typeof e !== 'object') continue;
+    const { id, name, ui, blocked, local, product } = e as Record<string, unknown>;
+    if (typeof id !== 'string' || id === '' || id.length > ENV_ID_MAX || typeof name !== 'string' || name === '' || name.length > ENV_NAME_MAX || (ui !== 'new' && ui !== 'old')) continue;
+    if (out.some((x) => x.id === id)) continue;
+    out.push({ id, name, ui, ...(blocked === true ? { blocked: true } : {}), ...(local === true ? { local: true } : {}), ...(product === 'beta' || product === 'v2' ? { product } : {}) });
+    if (out.length >= ENVS_MAX) break;
+  }
+  return out;
+}
+
+/**
+ * Список сред приложения из адреса страницы (шапки окна нет — селектор сред в сайдбаре пульта): `envs` — json-массив
+ * [{id, name, ui, blocked}] от окна; битое — пусто (телефон, стенд): селектора нет. Свежий список окно шлёт событием моста.
+ */
+export function parseEnvs(params: URLSearchParams): PultEnv[] {
+  const raw = params.get('envs');
+  if (!raw) return [];
+  try { return parseEnvList(JSON.parse(raw)); } catch { return []; }
 }
