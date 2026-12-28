@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { ProfileInfo, SessionView, SupervisorClient } from '../supervisor';
 import { profileLabel } from '../supervisor';
 import { fmtCost, fmtDuration, fmtTokens, shortPath, type CtxView } from '../lib/toolFormat';
-import { changesTotal, mergePatches, runningCommands, sessionCost, type FileChange, type Plan, type RunningCmd } from '../lib/feedModel';
+import { changesTotal, mergePatches, runningCommands, sessionCost, sessionUsage, usageLabel, type FileChange, type Plan, type RunningCmd } from '../lib/feedModel';
 import { clock, countOf } from '../lib/ru';
 import { DiffView } from './DiffView';
 import { Icon, type IconName } from './Icon';
@@ -169,6 +169,9 @@ export function TasksTab({ session, client, plan, onReveal }: { session: Session
 export function ContextTab({ session, client, ctx }: { session?: SessionView | undefined; client: SupervisorClient; ctx: CtxView | null }) {
   const profile = session?.profile ? client.profiles.find((p) => p.name === session.profile) : undefined;
   const cost = session ? sessionCost(session) : undefined;
+  // токены сессии целиком и последнего хода (вход · кэш · выход) — под стоимостью
+  const tok = session ? sessionUsage(session.items) : undefined;
+  const lastTok = session?.lastResult?.usage;
   const project = session?.projectId ? client.projects.find((p) => p.id === session.projectId) : undefined;
   // способности — с сервера (hello.harnesses), таблица — запасная для старого supervisor
   const provider = harnessOf(session, client.harnesses);
@@ -190,6 +193,10 @@ export function ContextTab({ session, client, ctx }: { session?: SessionView | u
             <dt>Режим</dt><dd>{modeLabel(session.permissionMode)}</dd>
             {project && <><dt>Папка</dt><dd className="mono" title={project.path}>{project.path}</dd></>}
             <dt>Стоимость</dt><dd className="mono">{cost !== undefined ? fmtCost(cost) : '—'}</dd>
+            {tok && (
+              <dt title="Сумма по итогам ходов — по ответам модели в ленте (запросы классификатора авто-режима и повторы на шлюзе не входят)">Токены</dt>
+            )}
+            {tok && <dd className="mono">{usageLabel({ inputTokens: tok.input, cacheReadTokens: tok.cacheRead, cacheCreationTokens: tok.cacheCreate, outputTokens: tok.output }, fmtTokens)}</dd>}
           </dl>
         </section>
       )}
@@ -200,6 +207,7 @@ export function ContextTab({ session, client, ctx }: { session?: SessionView | u
             <dt>Итог</dt><dd>{session.lastResult.subtype === 'success' || !session.lastResult.subtype ? 'завершён' : 'прерван'}</dd>
             <dt>Время</dt><dd>{session.lastResult.durationMs !== undefined ? fmtDuration(session.lastResult.durationMs) : '—'}</dd>
             <dt>Шагов</dt><dd>{session.lastResult.numTurns ?? '—'}</dd>
+            {lastTok && <><dt>Токены</dt><dd className="mono">{usageLabel(lastTok, fmtTokens)}</dd></>}
           </dl>
         </section>
       )}

@@ -395,6 +395,50 @@ export function sessionCost(s: { lastResult?: { costUsd?: number }; items: FeedI
   return undefined;
 }
 
+/** Токены одного хода из итога (event:turn.result → usage): вход некэшированный, чтение кэша, запись кэша, выход. */
+export interface TurnUsage { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number }
+/** Сумма по сессии: вход · кэш · запись кэша · выход и число ходов с цифрами. */
+export interface SessionUsage { input: number; cacheRead: number; cacheCreate: number; output: number; turns: number }
+
+/** usage из элемента итога хода; нет цифр (старый supervisor, ход без запросов) — undefined. */
+export function turnUsageOf(it: Pick<FeedItem, 'kind' | 'data'>): TurnUsage | undefined {
+  if (it.kind !== 'turn' || typeof it.data['usage'] !== 'object' || it.data['usage'] === null) return undefined;
+  const u = it.data['usage'] as Record<string, unknown>;
+  const num = (k: string): number | undefined => (typeof u[k] === 'number' && Number.isFinite(u[k]) ? (u[k] as number) : undefined);
+  const out: TurnUsage = { inputTokens: num('inputTokens'), outputTokens: num('outputTokens'), cacheReadTokens: num('cacheReadTokens'), cacheCreationTokens: num('cacheCreationTokens') };
+  return out.inputTokens === undefined && out.outputTokens === undefined && out.cacheReadTokens === undefined && out.cacheCreationTokens === undefined ? undefined : out;
+}
+
+/**
+ * Токены сессии целиком — сумма по итогам ходов (usage в итоге — за свой ход, не накопительный; сверено с транскриптом:
+ * равен сумме ответов модели этого хода). Это то, что сессия потратила по ответам модели в ленте: запросы классификатора
+ * авто-режима и повторы на шлюзе в итоги не входят.
+ */
+export function sessionUsage(items: FeedItem[]): SessionUsage | undefined {
+  let out: SessionUsage | undefined;
+  for (const it of items) {
+    const u = turnUsageOf(it);
+    if (u === undefined) continue;
+    out ??= { input: 0, cacheRead: 0, cacheCreate: 0, output: 0, turns: 0 };
+    out.input += u.inputTokens ?? 0;
+    out.cacheRead += u.cacheReadTokens ?? 0;
+    out.cacheCreate += u.cacheCreationTokens ?? 0;
+    out.output += u.outputTokens ?? 0;
+    out.turns += 1;
+  }
+  return out;
+}
+
+/** Токены одной строкой: «вход 46k · кэш 5.5M · выход 29k» (запись кэша — только когда была). fmt — как в статусбаре. */
+export function usageLabel(u: TurnUsage, fmt: (n: number) => string = String): string {
+  const parts: string[] = [];
+  if (u.inputTokens !== undefined) parts.push(`вход ${fmt(u.inputTokens)}`);
+  if (u.cacheReadTokens !== undefined) parts.push(`кэш ${fmt(u.cacheReadTokens)}`);
+  if (u.cacheCreationTokens !== undefined && u.cacheCreationTokens > 0) parts.push(`запись кэша ${fmt(u.cacheCreationTokens)}`);
+  if (u.outputTokens !== undefined) parts.push(`выход ${fmt(u.outputTokens)}`);
+  return parts.join(' · ');
+}
+
 /** Последнее действие работающей сессии — для строки в сайдбаре. */
 export function lastAction(items: FeedItem[], printing: string | null): string {
   for (let k = items.length - 1; k >= 0; k--) {

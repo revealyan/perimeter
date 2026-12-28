@@ -8,8 +8,8 @@ import { AskPrompt } from './Ask';
 import { Icon } from './Icon';
 import { Lightbox } from './Lightbox';
 import { FullText } from './ui';
-import { compactJson, fmtCost, fmtDuration, inputDiff, resultView, shortPath, toolHead, type ResultView } from '../lib/toolFormat';
-import { bindDelegateWorkers, changedRange, feedBlocks, internalBody, internalTitle, isInternalItem, isRunning, lastAction, releaseNoteOf, retryPrompt, segments, stepResult, stepsSummary, type FeedBlock } from '../lib/feedModel';
+import { compactJson, fmtCost, fmtDuration, fmtTokens, inputDiff, resultView, shortPath, toolHead, type ResultView } from '../lib/toolFormat';
+import { bindDelegateWorkers, changedRange, feedBlocks, internalBody, internalTitle, isInternalItem, isRunning, lastAction, releaseNoteOf, retryPrompt, segments, stepResult, stepsSummary, turnUsageOf, usageLabel, type FeedBlock } from '../lib/feedModel';
 import { compactLine, compactingText } from '../lib/compactLine';
 import { lineSummary, moreLines } from '../lib/multiline';
 import { clock, countOf } from '../lib/ru';
@@ -299,6 +299,9 @@ function AgentBlock({ block, model, live, printing, compact, waiting, onOpenChan
   else if (typeof turn?.data['durationMs'] === 'number') meta.push(fmtDuration(turn.data['durationMs']));
   // total_cost_usd в потоковой сессии накопительный — это стоимость сессии на конец хода
   const cost = typeof turn?.data['costUsd'] === 'number' ? fmtCost(turn.data['costUsd']) : null;
+  // токены этого хода: вход / кэш / выход (в подсказке — длинно)
+  const turnUsage = turn ? turnUsageOf(turn) : undefined;
+  const turnTokens = turnUsage ? `${fmtTokens(turnUsage.inputTokens ?? 0)}/${fmtTokens(turnUsage.cacheReadTokens ?? 0)}/${fmtTokens(turnUsage.outputTokens ?? 0)}` : null;
 
   return (
     <div className={`block agent tone-${tone}`}>
@@ -307,6 +310,7 @@ function AgentBlock({ block, model, live, printing, compact, waiting, onOpenChan
         <b>агент</b>
         {meta.length > 0 && <span className="block-meta mono">{meta.join(' · ')}</span>}
         {cost && <span className="block-meta mono" data-tip="Стоимость сессии на конец этого хода"> · {cost}</span>}
+        {turnTokens && <span className="block-meta mono" data-tip={`Токены этого хода: ${turnUsage ? usageLabel(turnUsage, fmtTokens) : ''} (вход / кэш / выход)`}> · {turnTokens}</span>}
       </div>
       {segments(block.items).map((seg) => (seg.kind === 'steps'
         ? <StepsGroup key={seg.key} items={seg.items} compact={compact} waiting={waiting} onOpenChange={onOpenChange} delegateTools={delegateTools} />

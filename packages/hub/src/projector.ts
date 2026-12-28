@@ -182,6 +182,8 @@ export class Projector {
           ...(e.subtype !== 'success' ? { subtype: e.subtype } : {}),
           interrupted: e.interrupted === true, isError: e.isError === true,
           ...(e.totalCostUsd !== undefined ? { costUsd: e.totalCostUsd } : {}),
+          // токены хода (вход · кэш · выход): сумма по сессии в окне — из итогов, и после подгрузки истории из журнала
+          ...(e.usage !== undefined ? { usage: e.usage } : {}),
           ...(e.numTurns !== undefined ? { numTurns: e.numTurns } : {}),
           ...(e.durationMs !== undefined ? { durationMs: e.durationMs } : {}),
           ...(e.isError && e.result ? { error: clip(e.result).text } : {}),

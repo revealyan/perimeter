@@ -12,7 +12,7 @@
 import { z } from 'zod';
 // Имена своих экспортов не пересекаются с frames.ts: index.ts перепродаёт оба файла через `export *`.
 import {
-  PROTOCOL_VERSION, EffortLevelSchema, eventHello, eventPermissionRequest, eventSessionCreated, harnessInfoSchema, modelInfoSchema, permissionDiffSchema, permissionOptionSchema, poolStatsSchema, profileInfo, projectInfoSchema, sanitizeLastSeq, serverSettingsSchema,
+  PROTOCOL_VERSION, EffortLevelSchema, eventHello, eventPermissionRequest, eventSessionCreated, usage, harnessInfoSchema, modelInfoSchema, permissionDiffSchema, permissionOptionSchema, poolStatsSchema, profileInfo, projectInfoSchema, sanitizeLastSeq, serverSettingsSchema,
   type HarnessInfo, type ModelInfoFrame, type PoolStats, type ServerSettings,
 } from './frames.js';
 
@@ -666,6 +666,8 @@ const turnItem = feedItemBase.extend({
     interrupted: flag,
     isError: flag,
     costUsd: z.number().nonnegative().optional(),
+    /** токены этого хода (вход · кэш · выход): окно суммирует по сессии; после ресинка — из журнала/снапшота */
+    usage: usage.optional(),
     numTurns: int.optional(),
     durationMs: int.optional(),
     error: textMax.optional(),

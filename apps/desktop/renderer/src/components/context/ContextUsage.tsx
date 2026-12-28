@@ -3,7 +3,8 @@
 // контекста не увидит и её. Первый ломтик дизайн-системы (кит components/ui) — docs/design/design-system.md.
 import type { SessionView, SupervisorClient } from '../../supervisor';
 import type { CtxView } from '../../lib/toolFormat';
-import { fmtTokens } from '../../lib/toolFormat';
+import { fmtCost, fmtTokens } from '../../lib/toolFormat';
+import { sessionCost, sessionUsage } from '../../lib/feedModel';
 import type { ProviderInfo } from '../../lib/providers';
 import { SlotVariants } from '../../lib/providerSlot';
 import { compactOptions, inheritedCompactLabel } from '../../lib/compactWindow';
@@ -24,6 +25,7 @@ const BUSY: ReadonlySet<string> = new Set(['creating', 'initializing', 'working'
 export function ContextUsageGeneric({ session, client, ctx, provider }: ContextUsageProps) {
   const locked = BUSY.has(session.state) || client.status !== 'live';
   return (
+    <>
     <Card title="Контекст" icon="gauge" aside={provider.name}>
       {ctx ? (
         <div className="ui-row">
@@ -54,6 +56,8 @@ export function ContextUsageGeneric({ session, client, ctx, provider }: ContextU
         </Button>
       )}
     </Card>
+    <SessionTokens session={session} />
+    </>
   );
 }
 
@@ -102,7 +106,7 @@ function sourceText(a: NonNullable<SessionView['autoCompact']>): string {
   return 'решает Claude Code — сжатие у края окна модели';
 }
 
-/** Claude: общая часть + свои детали. */
+/** Claude: общая часть (с токенами сессии) + свои детали. */
 export function ContextUsageClaude(props: ContextUsageProps) {
   return (
     <>
@@ -110,6 +114,37 @@ export function ContextUsageClaude(props: ContextUsageProps) {
       <ClaudeContextDetails {...props} />
       <LaunchDetails {...props} />
     </>
+  );
+}
+
+/**
+ * Токены сессии целиком по итогам ходов — вход · кэш · запись кэша · выход, рядом со стоимостью (владелец 28.12:
+ * «надо выводить, сколько сессия потратила тотал инпут/кэш/аутпут там, где бабки»). Сумма — из usage итогов ходов
+ * (каждый итог — за свой ход; сверен с транскриптом). Классификатор авто-режима и повторы шлюза в итоги не входят —
+ * об этом подсказка, чтобы с планом z.ai не сверяли в лоб.
+ */
+function SessionTokens({ session }: { session: SessionView }) {
+  const tok = sessionUsage(session.items);
+  if (!tok) return null;
+  const cost = sessionCost(session);
+  return (
+    <Card title="Токены сессии" icon="activity" aside={cost !== undefined ? fmtCost(cost) : undefined}>
+      <div className="ui-row" data-tip="Некэшированный вход: модель прочитала заново — после простоя (кэш шлюза живёт минуты), сжатия, новой сессии">
+        <span className="dim">вход</span><span className="sp" /><span className="mono">{fmtTokens(tok.input)}</span>
+      </div>
+      <div className="ui-row" data-tip="Чтение из кэша промпта: основная часть расхода длинной сессии — каждый ход перечитывает весь контекст">
+        <span className="dim">кэш</span><span className="sp" /><span className="mono">{fmtTokens(tok.cacheRead)}</span>
+      </div>
+      {tok.cacheCreate > 0 && (
+        <div className="ui-row" data-tip="Запись в кэш промпта (у Anthropic — отдельный тариф; шлюзы обычно пишут 0)">
+          <span className="dim">запись кэша</span><span className="sp" /><span className="mono">{fmtTokens(tok.cacheCreate)}</span>
+        </div>
+      )}
+      <div className="ui-row" data-tip="Ответы модели: текст, размышления, аргументы инструментов">
+        <span className="dim">выход</span><span className="sp" /><span className="mono">{fmtTokens(tok.output)}</span>
+      </div>
+      <Note>Сумма по {tok.turns} итогам ходов — по ответам модели в ленте. Запросы классификатора авто-режима и повторы на шлюзе в неё не входят.</Note>
+    </Card>
   );
 }
 

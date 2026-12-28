@@ -31,7 +31,7 @@ vi.stubGlobal('requestAnimationFrame', () => 0);
 
 const { SupervisorClient, computeSyncSuggestions } = await import('./supervisor');
 const { groupSessions } = await import('./lib/sessionGroups');
-const { retryPrompt, turnFailed, isInternalItem } = await import('./lib/feedModel');
+const { retryPrompt, turnFailed, isInternalItem, sessionUsage } = await import('./lib/feedModel');
 
 const S1 = '11111111-1111-4111-8111-111111111111';
 const S2 = '22222222-2222-4222-8222-222222222222';
@@ -356,6 +356,20 @@ describe('SupervisorClient', () => {
     expect(c.sessions.get(S1)!.printing).toBe('недопеч');
     ws.recv({ type: 'event:turn.result', sessionId: S1, seq: 2, subtype: 'error_during_execution' });
     expect(c.sessions.get(S1)!.printing).toBeNull();
+  });
+
+  it('итог хода несёт токены (usage) — в lastResult и в элементе ленты: сумма по сессии считается из них', () => {
+    const { c, ws } = connected();
+    ws.recv(hello([{ id: S1, name: 'a', state: 'working' }]));
+    const v = c.sessions.get(S1)!;
+    ws.recv({ type: 'event:turn.result', sessionId: S1, seq: 1, subtype: 'success', totalCostUsd: 0.47, usage: { inputTokens: 46526, outputTokens: 5121, cacheReadTokens: 625216, cacheCreationTokens: 0 } });
+    expect(v.lastResult?.usage).toEqual({ inputTokens: 46526, outputTokens: 5121, cacheReadTokens: 625216, cacheCreationTokens: 0 });
+    expect(v.items.at(-1)).toMatchObject({ kind: 'turn', data: { costUsd: 0.47, usage: { inputTokens: 46526, cacheReadTokens: 625216 } } });
+    expect(sessionUsage(v.items)).toEqual({ input: 46526, cacheRead: 625216, cacheCreate: 0, output: 5121, turns: 1 });
+    // ход без usage (старый supervisor) — цифры не появляются, прошлого итога не портят
+    ws.recv({ type: 'event:turn.result', sessionId: S1, seq: 2, subtype: 'success', totalCostUsd: 0.5 });
+    expect(v.lastResult?.usage).toBeUndefined();
+    expect(sessionUsage(v.items)?.turns).toBe(1);
   });
 
   it('сжатие контекста: «сжимаю» на время сжатия, строка с цифрами в ленте, изложение под ней; «ход упал» после /compact не показывается', () => {

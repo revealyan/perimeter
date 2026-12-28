@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { FeedItem } from '../supervisor';
 import {
   bindDelegateWorkers, changedRange, changesTotal, extractPlan, feedBlocks, fileChanges, lastAction, mergePatches, retryPrompt, runningCommands, segments,
-  sessionCost, stepResult, stepsSummary,
+  sessionCost, sessionUsage, stepResult, stepsSummary, turnUsageOf, usageLabel,
 } from './feedModel';
+import { fmtTokens } from './toolFormat';
 
 let n = 0;
 const it_ = (kind: FeedItem['kind'], data: Record<string, unknown> = {}, ts?: number): FeedItem => ({ id: `x${++n}`, kind, data, ...(ts !== undefined ? { ts } : {}) });
@@ -164,6 +165,25 @@ describe('сессия целиком', () => {
     expect(sessionCost({ lastResult: { costUsd: 0.5 }, items: [] })).toBe(0.5);
     expect(sessionCost({ items: [it_('turn', { costUsd: 0.1 }), it_('turn', { costUsd: 0.2 })] })).toBe(0.2);
     expect(sessionCost({ items: [] })).toBeUndefined();
+  });
+  it('токены сессии: сумма по итогам ходов (usage в итоге — за свой ход), без цифр — undefined, не-итоги не считаются', () => {
+    expect(sessionUsage([])).toBeUndefined();
+    expect(sessionUsage([it_('turn', { subtype: 'success' }), it_('text', { text: 'x' })])).toBeUndefined();
+    const u1 = { inputTokens: 46526, outputTokens: 5121, cacheReadTokens: 625216, cacheCreationTokens: 0 };
+    const u2 = { inputTokens: 85770, outputTokens: 29394, cacheReadTokens: 5509632 };
+    const got = sessionUsage([it_('user', {}), it_('turn', { costUsd: 0.47, usage: u1 }), tool('Bash', { command: 'ls' }, 'ok'), it_('turn', { costUsd: 2.5, usage: u2 }), it_('turn', { interrupted: true })]);
+    expect(got).toEqual({ input: 132296, cacheRead: 6134848, cacheCreate: 0, output: 34515, turns: 2 });
+    // usage без единого числа — не цифры
+    expect(turnUsageOf(it_('turn', { usage: {} }))).toBeUndefined();
+    expect(turnUsageOf(it_('turn', { usage: null }))).toBeUndefined();
+    expect(turnUsageOf(it_('text', { usage: u1 }))).toBeUndefined();
+    expect(turnUsageOf(it_('turn', { usage: { inputTokens: '12' } }))).toBeUndefined();
+  });
+  it('строка токенов: вход · кэш · выход, запись кэша — только когда была', () => {
+    expect(usageLabel({ inputTokens: 46526, cacheReadTokens: 625216, outputTokens: 5121 }, fmtTokens)).toBe('вход 47k · кэш 625k · выход 5.1k');
+    expect(usageLabel({ inputTokens: 10, cacheReadTokens: 20, cacheCreationTokens: 300, outputTokens: 4 }, fmtTokens)).toBe('вход 10 · кэш 20 · запись кэша 300 · выход 4');
+    expect(usageLabel({ cacheReadTokens: 142400 }, fmtTokens)).toBe('кэш 142k');
+    expect(usageLabel({ inputTokens: 1234 })).toBe('вход 1234');
   });
   it('последнее действие работающей сессии: первая строка команды или короткий путь', () => {
     expect(lastAction([it_('user', {}), tool('Bash', { command: 'npm run build \\\n -w x' })], null)).toBe('npm run build \\');

@@ -44,7 +44,7 @@ function turn(s: SessionStream, tag: string): void {
   s.emit({ type: 'event:permission.request', requestId: `r-${tag}`, toolName: 'Edit', input: { file_path: 'a.ts' } });
   s.emit({ type: 'event:permission.result', requestId: `r-${tag}`, behavior: 'allow' });
   s.emit({ type: 'event:message.user', toolUseId: `t-${tag}`, toolName: 'Edit', result: { filePath: 'a.ts', structuredPatch: [] } });
-  s.emit({ type: 'event:turn.result', subtype: 'success', numTurns: 1, durationMs: 1200 });
+  s.emit({ type: 'event:turn.result', subtype: 'success', numTurns: 1, durationMs: 1200, usage: { inputTokens: 4200, outputTokens: 980, cacheReadTokens: 17_400 } });
 }
 
 const journalSeqs = (s: SessionStream, dir: string): number[] => readFileSync(join(dir, `${s.sessionId}.jsonl`), 'utf8').trim().split('\n').map((l) => (JSON.parse(l) as { seq: number }).seq);
@@ -91,6 +91,8 @@ describe('поток сессии хаба', () => {
     const items = live.items();
     for (const f of live.of('event:feed.item')) expect(eventFeedItem.safeParse(f).success).toBe(true);
     expect(items.map((i) => i.kind)).toEqual(['user', 'thinking', 'text', 'tool', 'permission', 'tool', 'turn']);
+    // токены хода — в элементе итога (сумма по сессии в окне считает по ним, и после подгрузки истории из журнала)
+    expect(items.at(-1)!.data).toMatchObject({ numTurns: 1, durationMs: 1200, usage: { inputTokens: 4200, outputTokens: 980, cacheReadTokens: 17_400 } });
     const textItem = items[2]!;
     expect(textItem.data).toEqual({ text: 'Привет, мир' });
     expect((text['parts'] as Array<{ itemId: string }>)[0]!.itemId).toBe(textItem.id);

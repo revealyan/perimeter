@@ -296,7 +296,8 @@ export type Question = z.infer<typeof QuestionSchema>;
 
 // ─── Метрики хода (result) ─────────────────────────────────────────────────
 
-const usage = z.object({
+/** Токены ответа/хода: вход некэшированный, выход, чтение и запись кэша (той же формы — usage элемента итога хода в ленте v2). */
+export const usage = z.object({
   inputTokens: z.number().nonnegative(),
   outputTokens: z.number().nonnegative(),
   cacheReadTokens: z.number().nonnegative().optional(),

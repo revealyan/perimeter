@@ -135,8 +135,11 @@ export interface SessionView {
   retry?: { attempt: number; maxRetries: number; delayMs: number; status: number | null; error: string; at: number };
   /** человек нажал Esc и итог ещё не пришёл: ближайший «ошибочный» итог — это стоп, а не падение (для старого supervisor) */
   stopAsked?: boolean;
-  lastResult?: { costUsd?: number; numTurns?: number; durationMs?: number; subtype?: string; isError?: boolean };
+  lastResult?: { costUsd?: number; numTurns?: number; durationMs?: number; subtype?: string; isError?: boolean; interrupted?: boolean; usage?: TurnUsageLike };
 }
+
+/** Токены итога хода (event:turn.result.usage — за свой ход): вход некэшированный, чтение/запись кэша, выход. */
+export interface TurnUsageLike { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number }
 
 export interface ProjectInfo {
   id: string;
@@ -2390,6 +2393,8 @@ export class SupervisorClient {
           ...(e.totalCostUsd !== undefined ? { costUsd: e.totalCostUsd } : {}),
           ...(e.numTurns !== undefined ? { numTurns: e.numTurns } : {}),
           ...(e.durationMs !== undefined ? { durationMs: e.durationMs } : {}),
+          // токены хода (вход · кэш · выход): сумма по сессии — в статусбаре и «Контексте»
+          ...(e.usage !== undefined ? { usage: e.usage } : {}),
         };
         s.items.push({ id: `i${e.seq}`, kind: 'turn', data: { ...s.lastResult }, ts: e.ts });
         // не взятые за ход реплики Claude Code возьмёт следующим ходом — встают после итога этого хода

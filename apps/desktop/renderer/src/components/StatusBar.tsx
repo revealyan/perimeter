@@ -5,7 +5,7 @@ import { ports } from '../ports';
 import type { SessionView, SupervisorClient } from '../supervisor';
 import { envLabel } from '../supervisor';
 import { sessionCtx, fmtBytes, fmtCost, fmtDuration, fmtTokens } from '../lib/toolFormat';
-import { changesTotal, fileChanges, sessionCost } from '../lib/feedModel';
+import { changesTotal, fileChanges, sessionCost, sessionUsage } from '../lib/feedModel';
 import { tokensLabel } from '../lib/outputLimit';
 import { effectiveLabel } from '../lib/compactWindow';
 import { barWindows, resetIn, shortLabel, usageTone } from '../lib/usageModel';
@@ -63,6 +63,13 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings, onNotes 
   const usageTip = usage ? `Лимиты аккаунта: ${usage.windows.map((w) => `${w.label} — ${Math.round(w.pct)}%${w.resetsAt ? `, сброс ${resetIn(w.resetsAt)}` : ''}`).join('; ')}` : '';
   const ch = session ? changesTotal(fileChanges(session.items)) : null;
   const cost = session ? sessionCost(session) : undefined;
+  // токены сессии целиком (вход · кэш · выход) — рядом со стоимостью: владелец 28.12, «надо выводить, сколько сессия потратила»
+  const tok = session ? sessionUsage(session.items) : undefined;
+  const tokTip = tok
+    ? `Токены сессии по итогам ходов (${tok.turns}): вход ${tok.input.toLocaleString('ru-RU')} · кэш ${tok.cacheRead.toLocaleString('ru-RU')}`
+      + `${tok.cacheCreate > 0 ? ` · запись кэша ${tok.cacheCreate.toLocaleString('ru-RU')}` : ''} · выход ${tok.output.toLocaleString('ru-RU')}.`
+      + ' По ответам модели в ленте; запросы классификатора авто-режима и повторы на шлюзе не входят'
+    : '';
   const ipc = typeof window !== 'undefined' && window.perimeterIPC !== undefined;
   // канал до supervisor: на VPS — ssh-туннель приложения; без Electron (браузер) — прямой адрес;
   // «этот компьютер» на v2 — статус хоста и хаба из main (не ssh и не клиент беты)
@@ -124,6 +131,16 @@ export function StatusBar({ client, session, tunnel, onTab, onSettings, onNotes 
             </>
           )}
           {cost !== undefined && <><span className="sb-sep">·</span><span data-tip="Стоимость сессии">{fmtCost(cost)}</span></>}
+          {tok && (
+            <>
+              <span className="sb-sep">·</span>
+              <span className="sb-tokens" data-tip={tokTip} aria-label="Токены сессии">
+                <span className="dim">вход</span> {fmtTokens(tok.input)}
+                {' · '}<span className="dim">кэш</span> {fmtTokens(tok.cacheRead)}
+                {' · '}<span className="dim">выход</span> {fmtTokens(tok.output)}
+              </span>
+            </>
+          )}
         </>
       )}
       <span className="spacer" />
