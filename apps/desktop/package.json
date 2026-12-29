@@ -1,6 +1,6 @@
 {
   "name": "@perimeter/desktop",
-  "version": "0.3.47",
+  "version": "0.3.48",
   "type": "module",
   "private": true,
   "main": "main/index.mjs",

@@ -142,7 +142,11 @@ describe('cmd:watch.release на настоящих сокетах', () => {
       if ('type' in f && f.type === 'event:watch') states.push(((f as { watch: ReleaseWatch }).watch.state));
       return 'type' in f && f.type === 'event:message.user' && (f as { internal?: boolean }).internal === true;
     }, 'internal-реплика');
-    expect(states).toEqual(['queued', 'success']);
+    // состояние — по возрастанию без возвратов; подряд одинаковые сняты: второй «queued» — то же состояние с новым
+    // detail (ошибка API или «прогона ещё нет» — событие клиенту уходит, сторож повторяет через опрос). Под
+    // windows-latest релизы 0.3.39 и 0.3.47 падали здесь ровно на [queued, queued, success], хотя итог верный
+    const statesUnique = states.filter((s, i) => i === 0 || s !== states[i - 1]);
+    expect(statesUnique).toEqual(['queued', 'success']);
     const msg = internal as unknown as { sessionId: string; seq: number; text: string; internal: boolean; release: { tag: string; url: string; ok: boolean }; toolUseId?: string };
     expect(msg.sessionId).toBe(sid);
     expect(msg.internal).toBe(true);
